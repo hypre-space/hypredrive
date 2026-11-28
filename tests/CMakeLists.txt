@@ -193,6 +193,12 @@ add_executable_test(vector_mpi_2proc test_vector_mpi 2 RUN_SERIAL)
 setup_test_executable(test_lsseq_mpi test_lsseq_mpi.c)
 add_executable_test(lsseq_mpi_2proc test_lsseq_mpi 2 RUN_SERIAL)
 
+# Native Struct/SStruct interfaces: the same executable on one and two ranks.
+setup_test_executable(test_native test_native.c)
+add_executable_test(native_1proc test_native 1 RUN_SERIAL)
+add_executable_test(native_2proc test_native 2 RUN_SERIAL)
+set_property(TEST native_1proc native_2proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+
 setup_test_executable(test_args_mpi test_args_mpi.c)
 add_executable_test(args_mpi_2proc test_args_mpi 2 RUN_SERIAL)
 add_executable_test(args_mpi_4proc test_args_mpi 4 RUN_SERIAL)

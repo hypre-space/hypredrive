@@ -79,6 +79,13 @@ void hypredrv_InputArgsParseWithObjectName(MPI_Comm, bool, int, char **, input_a
  * Variant and preset selection validate their inputs and selected methods
  * collectively before changing configuration or native consumers. Preset kind
  * is supplied by the public API. These operations preserve the diagnostic scope. */
+/* Check a complete configuration against an attachment interface: the
+ * solver/preconditioner combination table, standalone-method options, and the
+ * IJ-only features a native (Struct/SStruct) interface rejects when enabled.
+ * Rank-local; records every violation and returns false when any exists.
+ * Parsing runs it on the candidate before publication, and solver workflows
+ * run it again at create/setup. */
+bool     hypredrv_InputArgsValidateInterface(const input_args *, hypredrv_Interface);
 uint32_t hypredrv_InputArgsParseObject(hypredrv_t *, int, char **);
 uint32_t hypredrv_InputArgsSetPreconVariant(hypredrv_t *, int);
 uint32_t hypredrv_InputArgsSetPreset(hypredrv_t *, hypredrv_PresetKind, const char *);

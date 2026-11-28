@@ -125,7 +125,7 @@ hypredrv_GeneralSetDefaultArgs(General_args *args)
 }
 
 static input_args *
-InputArgsCreate(bool lib_mode)
+InputArgsCreate(bool lib_mode, hypredrv_Interface iface)
 {
    input_args *iargs = hypredrv_Malloc(sizeof(*iargs), "input arguments");
    if (!iargs)
@@ -141,9 +141,14 @@ InputArgsCreate(bool lib_mode)
    hypredrv_LinearSystemSetDefaultArgs(&iargs->ls);
    iargs->ls.exec_policy = iargs->general.exec_policy;
 
-   /* Set default preconditioner and solver */
+   iargs->ls.iface = (HYPRE_Int)iface;
+
+   /* Set default preconditioner and solver. BoomerAMG is invalid under a native
+    * interface, where the default is no preconditioner; a native multigrid is
+    * never substituted implicitly. */
    iargs->solver_method = SOLVER_PCG;
-   iargs->precon_method = PRECON_BOOMERAMG;
+   iargs->precon_method =
+      hypredrv_InterfaceIsNative(iface) ? PRECON_NONE : PRECON_BOOMERAMG;
    hypredrv_SolverArgsSetDefaultsForMethod(iargs->solver_method, &iargs->solver);
    hypredrv_PreconArgsSetDefaultsForMethod(iargs->precon_method, &iargs->precon);
    hypredrv_PreconReuseSetDefaultArgs(&iargs->precon_reuse);
@@ -293,6 +298,140 @@ RanksAgreeOnInts(MPI_Comm comm, const int *values, int count)
       if (minimum[i] != maximum[i]) return false;
    }
    return true;
+}
+
+/*-----------------------------------------------------------------------------
+ * Interface validation
+ *-----------------------------------------------------------------------------*/
+
+/* Valid combinations:
+ *
+ *   interface | standalone solver     | Krylov solver | preconditioner
+ *   ij        | (none)                | all four      | ParCSR methods, none
+ *   struct    | pfmg, smg             | all four      | pfmg, smg, none
+ *   sstruct   | syspfmg, split, ssamg | all four      | syspfmg, split, ssamg, none
+ *
+ * A standalone method additionally takes no preconditioner. */
+static bool
+InterfaceCheckSolver(hypredrv_Interface kind, solver_t method, const solver_args *args)
+{
+   bool               standalone = false;
+   hypredrv_Interface required   = hypredrv_SolverMethodInterface(method, &standalone);
+   if (!standalone) return true;
+   const char *name = hypredrv_SolverMethodName(method);
+   if (required != kind)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("solver '%s' requires linear_system.interface: %s, but the "
+                           "interface is '%s'",
+                           name, hypredrv_InterfaceName(required),
+                           hypredrv_InterfaceName(kind));
+      return false;
+   }
+   const char *problem = hypredrv_SolverArgsProblem(method, args);
+   if (problem)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd("solver.%s: %s", name, problem);
+      return false;
+   }
+   return true;
+}
+
+static bool
+InterfaceCheckPrecon(hypredrv_Interface kind, solver_t solver_method, precon_t method,
+                     const precon_args *args)
+{
+   bool               any = false, standalone = false;
+   hypredrv_Interface required = hypredrv_PreconMethodInterface(method, &any);
+   const char        *name     = hypredrv_PreconMethodName(method);
+   if (any) return true;
+   hypredrv_SolverMethodInterface(solver_method, &standalone);
+   if (required != kind)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd(
+         "preconditioner '%s' is not available with linear_system.interface: %s (%s)",
+         name, hypredrv_InterfaceName(kind),
+         kind == HYPREDRV_INTERFACE_STRUCT    ? "valid: pfmg, smg, none"
+         : kind == HYPREDRV_INTERFACE_SSTRUCT ? "valid: syspfmg, split, ssamg, none"
+                                              : "it requires a native interface");
+      return false;
+   }
+   if (standalone)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("solver '%s' is a standalone native solver and takes no "
+                           "preconditioner; remove preconditioner '%s' or select a "
+                           "Krylov solver",
+                           hypredrv_SolverMethodName(solver_method), name);
+      return false;
+   }
+   const char *problem = hypredrv_PreconArgsProblem(method, args);
+   if (problem)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd("preconditioner.%s: %s", name, problem);
+      return false;
+   }
+   return true;
+}
+
+/* Explicitly requested IJ-only behavior fails with an actionable message
+ * naming the interface; disabled features stay silent. */
+static bool
+InterfaceCheckNativeFeatures(const input_args *iargs, hypredrv_Interface kind)
+{
+   const char *unsupported = NULL;
+   if (iargs->general.exec_policy)
+      unsupported = "general.exec_policy: device (native interfaces run on the host)";
+   else if (iargs->scaling.enabled) unsupported = "solver.scaling";
+   else if (iargs->ls.print_system.enabled) unsupported = "linear_system.print_system";
+   else if (iargs->ls.eigspec.enable) unsupported = "linear_system.eigspec";
+   else if (iargs->ls.x0_filename[0] || iargs->ls.init_guess_mode == 2 ||
+            iargs->ls.init_guess_mode == 3)
+      unsupported = "file and random initial guesses (use init_guess_mode zeros, ones "
+                    "or previous)";
+   else if (iargs->ls.dofmap_filename[0] || iargs->ls.dofmap_basename[0])
+      unsupported = "linear_system.dofmap_filename";
+   else if (iargs->precon_reuse.enabled &&
+            iargs->precon_reuse.policy == PRECON_REUSE_POLICY_ADAPTIVE)
+      unsupported = "preconditioner.reuse with an adaptive policy";
+   if (!unsupported) return true;
+   hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+   hypredrv_ErrorMsgAdd("%s is not supported with linear_system.interface: %s",
+                        unsupported, hypredrv_InterfaceName(kind));
+   return false;
+}
+
+bool
+hypredrv_InputArgsValidateInterface(const input_args *iargs, hypredrv_Interface kind)
+{
+   if (!iargs) return true;
+   if (!hypredrv_InterfaceIsAvailable(kind))
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd("linear_system.interface: %s requires hypre >= 3.0.0, but "
+                           "hypredrive was built with an older hypre; use interface: ij "
+                           "or rebuild against hypre 3.0.0 or newer",
+                           hypredrv_InterfaceName(kind));
+      return false;
+   }
+   bool valid = InterfaceCheckSolver(kind, iargs->solver_method, &iargs->solver);
+   valid &= (int)InterfaceCheckPrecon(kind, iargs->solver_method, iargs->precon_method,
+                                      &iargs->precon);
+   for (int i = 0;
+        iargs->precon_methods && iargs->precon_variants && i < iargs->num_precon_variants;
+        i++)
+   {
+      if (i == iargs->active_precon_variant) continue;
+      valid &=
+         (int)InterfaceCheckPrecon(kind, iargs->solver_method, iargs->precon_methods[i],
+                                   &iargs->precon_variants[i]);
+   }
+   if (hypredrv_InterfaceIsNative(kind))
+      valid &= (int)InterfaceCheckNativeFeatures(iargs, kind);
+   return valid;
 }
 
 static YAMLnode *
@@ -628,6 +767,15 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
    hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
    if (!parent)
    {
+      /* An omitted section resolves to no preconditioner under a native
+       * interface, for every solver. The IJ section stays required. */
+      if (!hypredrv_ErrorCodeActive() &&
+          hypredrv_InterfaceIsNative((hypredrv_Interface)iargs->ls.iface))
+      {
+         iargs->precon_method = PRECON_NONE;
+         hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, &iargs->precon);
+         goto cleanup;
+      }
       if (!hypredrv_ErrorCodeActive())
       {
          hypredrv_ErrorCodeSet(ERROR_MISSING_KEY);
@@ -847,9 +995,11 @@ InputArgsReportInvalidTree(int myid, YAMLtree *tree, const char *log_object_name
  * Parse one complete configuration, including source ingress and overrides.
  *-----------------------------------------------------------------------------*/
 
-void
-hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, char **argv,
-                                      input_args **args_ptr, const char *log_object_name)
+/* `bound_iface` is the interface an omitted linear_system.interface inherits:
+ * the one already bound to the object being configured. */
+static void
+InputArgsParse(MPI_Comm comm, bool lib_mode, hypredrv_Interface bound_iface, int argc,
+               char **argv, input_args **args_ptr, const char *log_object_name)
 {
    input_args *iargs                           = NULL;
    char       *text                            = NULL;
@@ -901,11 +1051,14 @@ hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, ch
    free(text);
    text = NULL;
 
-   iargs = InputArgsCreate(lib_mode);
+   iargs = InputArgsCreate(lib_mode, bound_iface);
    if (iargs)
    {
       hypredrv_InputArgsParseGeneral(iargs, tree);
       hypredrv_InputArgsParseLinearSystem(iargs, tree);
+      /* The effective interface (explicit, or inherited from the object) is
+       * known before the solver and preconditioner sections are resolved. */
+      if (!iargs->ls.iface_explicit) iargs->ls.iface = (HYPRE_Int)bound_iface;
       InputArgsParseSolver(iargs, tree);
       hypredrv_InputArgsParsePrecon(iargs, tree);
    }
@@ -916,6 +1069,16 @@ hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, ch
    {
       InputArgsReportInvalidTree(myid, tree, log_object_name,
                                  "args parse failed during post-parse validation");
+      goto cleanup;
+   }
+   /* Check the complete candidate against its interface before publication. */
+   hypredrv_InputArgsValidateInterface(iargs, (hypredrv_Interface)iargs->ls.iface);
+   if (hypredrv_DistributedErrorStateSync(comm))
+   {
+      hypredrv_ErrorReportSetCollective(true);
+      HYPREDRV_LOGF(2, myid, log_object_name, 0,
+                    "args parse failed: configuration is invalid for interface '%s'",
+                    hypredrv_InterfaceName((hypredrv_Interface)iargs->ls.iface));
       goto cleanup;
    }
    if (!myid && iargs->general.print_config_params)
@@ -940,6 +1103,14 @@ cleanup:
    hypredrv_InputArgsDestroy(&iargs);
 }
 
+void
+hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, char **argv,
+                                      input_args **args_ptr, const char *log_object_name)
+{
+   InputArgsParse(comm, lib_mode, HYPREDRV_INTERFACE_IJ, argc, argv, args_ptr,
+                  log_object_name);
+}
+
 uint32_t
 hypredrv_InputArgsParseObject(hypredrv_t *hypredrv, int argc, char **argv)
 {
@@ -949,10 +1120,23 @@ hypredrv_InputArgsParseObject(hypredrv_t *hypredrv, int argc, char **argv)
    PreconReuseState    *reuse_state         = NULL;
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_InputArgsParse begin (argc=%d)", argc);
 
-   hypredrv_InputArgsParseWithObjectName(
-      hypredrv->comm, hypredrv->lib_mode, argc, argv, &replacement,
+   InputArgsParse(
+      hypredrv->comm, hypredrv->lib_mode, hypredrv->iface, argc, argv, &replacement,
       hypredrv_ResolveLogObjectName(hypredrv, log_object_name, sizeof(log_object_name)));
    if (hypredrv_ErrorCodeGet()) goto cleanup;
+
+   /* The interface of existing attachments is fixed: reject an explicit change
+    * before publishing configuration or destroying any existing state. */
+   if ((hypredrv_Interface)replacement->ls.iface != hypredrv->iface &&
+       hypredrv_ObjectHasAttachmentsOrSolvers(hypredrv))
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd(
+         "linear_system.interface cannot change from '%s' to '%s' while matrices, "
+         "vectors or solvers are attached; detach them or use a new HYPREDRV object",
+         hypredrv_InterfaceName(hypredrv->iface),
+         hypredrv_InterfaceName((hypredrv_Interface)replacement->ls.iface));
+   }
 
    /* A complete candidate owns its schedules and parsed method storage. Finish
     * input validation on every rank before changing any live object state. */
@@ -990,6 +1174,7 @@ hypredrv_InputArgsParseObject(hypredrv_t *hypredrv, int argc, char **argv)
    hypredrv_InputArgsDestroy(&hypredrv->iargs);
    hypredrv->iargs = replacement;
    replacement     = NULL;
+   hypredrv->iface = (hypredrv_Interface)hypredrv->iargs->ls.iface;
    hypredrv_IntArrayDestroy(&hypredrv->precon_reuse_timesteps.ids);
    hypredrv_IntArrayDestroy(&hypredrv->precon_reuse_timesteps.starts);
    hypredrv->precon_reuse_timesteps = timesteps;
@@ -1055,6 +1240,11 @@ hypredrv_InputArgsSetPreconVariant(hypredrv_t *hypredrv, int variant_idx)
       method          = (int)(variant_changed ? iargs->precon_methods[variant_idx]
                                               : iargs->precon_method);
 
+      /* Validate the variant against the bound interface before retiring the
+       * existing runtime. */
+      if (variant_changed)
+         InterfaceCheckPrecon(hypredrv->iface, iargs->solver_method, (precon_t)method,
+                              &iargs->precon_variants[variant_idx]);
 #ifdef HYPRE_USING_GPU
       if (variant_changed && !hypredrv_ErrorCodeActive())
          InputArgsValidateDevicePreconditioner(hypredrv, (bool)iargs->general.exec_policy,
@@ -1150,6 +1340,9 @@ PresetPreparePrecon(hypredrv_t *hypredrv, input_args *iargs, const char *preset,
    PreconPresetBuildArgs(preset, &precon_method, precon_replacement);
    hypredrv_MGRSetDofLabels(NULL);
    repl->method = (int)precon_method;
+   if (!hypredrv_ErrorCodeActive())
+      InterfaceCheckPrecon(hypredrv->iface, iargs->solver_method, precon_method,
+                           precon_replacement);
 #ifdef HYPRE_USING_GPU
    if (!hypredrv_ErrorCodeActive())
       InputArgsValidateDevicePreconditioner(hypredrv, (bool)iargs->general.exec_policy,
@@ -1176,6 +1369,12 @@ PresetPrepareReplacement(hypredrv_t *hypredrv, input_args *iargs,
       solver_t solver_method = SOLVER_PCG;
       hypredrv_SolverArgsFromPreset(preset, &solver_method, &repl->solver);
       repl->method = (int)solver_method;
+      /* A standalone method also has to agree with the installed
+       * preconditioner configuration, which this preset leaves in place. */
+      if (!hypredrv_ErrorCodeActive() &&
+          InterfaceCheckSolver(hypredrv->iface, solver_method, &repl->solver))
+         InterfaceCheckPrecon(hypredrv->iface, solver_method, iargs->precon_method,
+                              &iargs->precon);
    }
    else
    {
@@ -1241,7 +1440,7 @@ hypredrv_InputArgsSetPreset(hypredrv_t *hypredrv, hypredrv_PresetKind kind,
                            kind == HYPREDRV_PRESET_PRECON ? "Preconditioner" : "Solver");
    }
    if (!iargs && !hypredrv_ErrorCodeActive())
-      iargs = created = InputArgsCreate(hypredrv->lib_mode);
+      iargs = created = InputArgsCreate(hypredrv->lib_mode, hypredrv->iface);
    if (!hypredrv_ErrorCodeActive())
       PresetPrepareReplacement(hypredrv, iargs, kind, preset, &repl);
 

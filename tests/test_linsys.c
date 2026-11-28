@@ -33,15 +33,16 @@ build_test_rhs(MPI_Comm comm, const LS_args *args, HYPRE_IJMatrix matrix,
    ASSERT_NOT_NULL(inputs);
    inputs->ls                     = *args;
    inputs->general.exec_policy    = args->exec_policy;
-   struct hypredrv_struct fixture = {.comm     = comm,
-                                     .iargs    = inputs,
-                                     .stats    = stats,
-                                     .mat_A    = {matrix, false},
-                                     .vec_b    = {*rhs, true},
-                                     .vec_xref = {*reference, true}};
+   struct hypredrv_struct fixture = {
+      .comm     = comm,
+      .iargs    = inputs,
+      .stats    = stats,
+      .mat_A    = {(HYPRE_Matrix)(matrix), false, HYPREDRV_INTERFACE_IJ},
+      .vec_b    = {(HYPRE_Vector)(*rhs), true, HYPREDRV_INTERFACE_IJ},
+      .vec_xref = {(HYPRE_Vector)(*reference), true, HYPREDRV_INTERFACE_IJ}};
    hypredrv_LinearSystemSetRHS(&fixture, NULL);
-   *rhs       = fixture.vec_b.handle;
-   *reference = fixture.vec_xref.handle;
+   *rhs       = hypredrv_VectorSlotIJ(&fixture.vec_b);
+   *reference = hypredrv_VectorSlotIJ(&fixture.vec_xref);
    free(inputs);
 }
 
@@ -54,9 +55,12 @@ read_test_reference(MPI_Comm comm, const LS_args *args, HYPRE_IJVector *referenc
    inputs->ls                     = *args;
    inputs->general.exec_policy    = args->exec_policy;
    struct hypredrv_struct fixture = {
-      .comm = comm, .iargs = inputs, .stats = stats, .vec_xref = {*reference, true}};
+      .comm     = comm,
+      .iargs    = inputs,
+      .stats    = stats,
+      .vec_xref = {(HYPRE_Vector)(*reference), true, HYPREDRV_INTERFACE_IJ}};
    hypredrv_LinearSystemSetReferenceSolution(&fixture, NULL);
-   *reference = fixture.vec_xref.handle;
+   *reference = hypredrv_VectorSlotIJ(&fixture.vec_xref);
    free(inputs);
 }
 

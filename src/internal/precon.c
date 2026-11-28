@@ -80,7 +80,7 @@ hypredrv_PreconSetDiscreteOperator(hypredrv_t *hypredrv, hypredrv_DiscreteOperat
    if (!status && matrix) status = hypredrv_IJMatrixValidate(matrix, "Discrete operator");
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
-   hypredrv_ObjectPrepareExecution(hypredrv, matrix, 1);
+   hypredrv_ObjectPrepareIJMatrix(hypredrv, matrix);
    status = PreconOperatorRecordError(HYPRE_GetError(), "Discrete operator migration");
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
@@ -88,9 +88,10 @@ hypredrv_PreconSetDiscreteOperator(hypredrv_t *hypredrv, hypredrv_DiscreteOperat
       kind == PRECON_OPERATOR_GRADIENT ? &hypredrv->mat_G : &hypredrv->mat_C;
    unsigned consumers =
       (1u << PRECON_ADS) | (kind == PRECON_OPERATOR_GRADIENT ? (1u << PRECON_AMS) : 0u);
-   PreconOperatorInvalidate(hypredrv, slot->handle != matrix, consumers);
-   hypredrv_ObjectReplaceMatrix(hypredrv, slot, matrix,
-                                hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
+   PreconOperatorInvalidate(hypredrv, slot->handle != (HYPRE_Matrix)matrix, consumers);
+   hypredrv_ObjectReplaceMatrix(hypredrv, slot, (HYPRE_Matrix)matrix,
+                                hypredrv_AttachmentIsOwned(hypredrv->lib_mode),
+                                HYPREDRV_INTERFACE_IJ);
    return ERROR_NONE;
 }
 
@@ -152,7 +153,7 @@ hypredrv_PreconSetCoordinates(hypredrv_t *hypredrv, HYPRE_IJVector x, HYPRE_IJVe
    int              base = -1, changed = 0;
    for (int i = 0; i < 3 && !status; i++)
    {
-      changed |= vectors[i] != hypredrv->vec_coord[i].handle;
+      changed |= vectors[i] != hypredrv_VectorSlotIJ(&hypredrv->vec_coord[i]);
       if (!vectors[i]) continue;
       status = PreconCoordinateInspect(vectors[i], &first[i], &last[i], &par[i]);
       if (status) break;
@@ -161,15 +162,18 @@ hypredrv_PreconSetCoordinates(hypredrv_t *hypredrv, HYPRE_IJVector x, HYPRE_IJVe
    }
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
-   for (int i = 0; i < 3; i++) hypredrv_ObjectPrepareExecution(hypredrv, vectors[i], 0);
+   for (int i = 0; i < 3; i++) hypredrv_ObjectPrepareIJVector(hypredrv, vectors[i]);
    status = PreconOperatorRecordError(HYPRE_GetError(), "Coordinate migration");
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
    PreconOperatorInvalidate(hypredrv, changed, (1u << PRECON_AMS) | (1u << PRECON_ADS));
    const hypredrv_VectorUpdate updates[] = {
-      {&hypredrv->vec_coord[0], x, hypredrv_AttachmentIsOwned(hypredrv->lib_mode)},
-      {&hypredrv->vec_coord[1], y, hypredrv_AttachmentIsOwned(hypredrv->lib_mode)},
-      {&hypredrv->vec_coord[2], z, hypredrv_AttachmentIsOwned(hypredrv->lib_mode)}};
+      {&hypredrv->vec_coord[0], (HYPRE_Vector)x,
+       hypredrv_AttachmentIsOwned(hypredrv->lib_mode), HYPREDRV_INTERFACE_IJ},
+      {&hypredrv->vec_coord[1], (HYPRE_Vector)y,
+       hypredrv_AttachmentIsOwned(hypredrv->lib_mode), HYPREDRV_INTERFACE_IJ},
+      {&hypredrv->vec_coord[2], (HYPRE_Vector)z,
+       hypredrv_AttachmentIsOwned(hypredrv->lib_mode), HYPREDRV_INTERFACE_IJ}};
    hypredrv_ObjectInstallVectors(hypredrv, 3, updates);
    return ERROR_NONE;
 }
@@ -183,7 +187,8 @@ hypredrv_PreconSetCoarseSchur(hypredrv_t *hypredrv, int level, HYPRE_IJMatrix ma
       status = hypredrv_IJMatrixValidate(matrix, "Coarse Schur operator");
       for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
       {
-         if (i != level && matrix == hypredrv->mat_coarse_schur[i].handle)
+         if (i != level &&
+             matrix == hypredrv_MatrixSlotIJ(&hypredrv->mat_coarse_schur[i]))
          {
             hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
             hypredrv_ErrorMsgAdd(
@@ -194,15 +199,17 @@ hypredrv_PreconSetCoarseSchur(hypredrv_t *hypredrv, int level, HYPRE_IJMatrix ma
    }
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
-   hypredrv_ObjectPrepareExecution(hypredrv, matrix, 1);
+   hypredrv_ObjectPrepareIJMatrix(hypredrv, matrix);
    status =
       PreconOperatorRecordError(HYPRE_GetError(), "Coarse Schur operator migration");
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
-   PreconOperatorInvalidate(hypredrv, hypredrv->mat_coarse_schur[level].handle != matrix,
-                            1u << PRECON_MGR);
-   hypredrv_ObjectReplaceMatrix(hypredrv, &hypredrv->mat_coarse_schur[level], matrix,
-                                hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
+   PreconOperatorInvalidate(
+      hypredrv, hypredrv_MatrixSlotIJ(&hypredrv->mat_coarse_schur[level]) != matrix,
+      1u << PRECON_MGR);
+   hypredrv_ObjectReplaceMatrix(
+      hypredrv, &hypredrv->mat_coarse_schur[level], (HYPRE_Matrix)matrix,
+      hypredrv_AttachmentIsOwned(hypredrv->lib_mode), HYPREDRV_INTERFACE_IJ);
    return ERROR_NONE;
 }
 
@@ -225,6 +232,12 @@ hypredrv_PreconGetValidTypeIntMap(void)
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
       {"schwarz", (int)PRECON_SCHWARZ},
 #endif
+      {"pfmg", (int)PRECON_PFMG},
+      {"smg", (int)PRECON_SMG},
+      {"syspfmg", (int)PRECON_SYSPFMG},
+      {"split", (int)PRECON_SPLIT},
+      {"ssamg", (int)PRECON_SSAMG},
+      {"none", (int)PRECON_NONE},
    };
 
    return STR_INT_MAP_ARRAY_CREATE(map);
@@ -243,7 +256,46 @@ typedef struct PreconOps_struct
    PreconParFn     setup;
    PreconParFn     solve;
    PreconDestroyFn destroy;
+   /* Native Struct/SStruct methods use generic operands instead of the ParCSR
+    * entries above, and are recreated from their arguments before a repeated
+    * setup (Split allocates in setup without releasing earlier state). */
+   void (*native_create)(MPI_Comm, const precon_args *, HYPRE_Solver *);
+   HYPRE_PtrToSolverFcn native_setup;
+   HYPRE_PtrToSolverFcn native_solve;
+   const char *(*args_problem)(const precon_args *);
+   const char *(*matrix_problem)(HYPRE_Matrix);
+   hypredrv_Interface interface_kind;
 } PreconOps;
+
+/* Preconditioner-role thunks over the shared implementation in structured.c. */
+#define PRECON_DEFINE_NATIVE(_Name, _field)                                              \
+   static void Precon##_Name##Create(MPI_Comm comm, const precon_args *args,             \
+                                     HYPRE_Solver *solver)                               \
+   {                                                                                     \
+      hypredrv_##_Name##Create(comm, &args->_field, HYPREDRV_STRUCTURED_PRECON, solver); \
+   }                                                                                     \
+   static const char *Precon##_Name##ArgsProblem(const precon_args *args)                \
+   {                                                                                     \
+      return hypredrv_##_Name##ArgsProblem(&args->_field, HYPREDRV_STRUCTURED_PRECON);   \
+   }
+
+// clang-format off
+PRECON_DEFINE_NATIVE(PFMG, pfmg)
+PRECON_DEFINE_NATIVE(SMG, smg)
+PRECON_DEFINE_NATIVE(SysPFMG, syspfmg)
+PRECON_DEFINE_NATIVE(Split, split)
+PRECON_DEFINE_NATIVE(SSAMG, ssamg)
+// clang-format on
+
+#define PRECON_NATIVE_OPS(_Name, _yaml, _field, _interface, _matrix_problem)            \
+   {                                                                                    \
+      .name = (_yaml), .parse_args = hypredrv_##_Name##SetArgsFromYAML,                 \
+      .args_offset = offsetof(precon_args, _field),                                     \
+      .destroy = hypredrv_##_Name##Destroy, .native_create = Precon##_Name##Create,     \
+      .native_setup = hypredrv_##_Name##Setup, .native_solve = hypredrv_##_Name##Solve, \
+      .args_problem = Precon##_Name##ArgsProblem, .matrix_problem = (_matrix_problem),  \
+      .interface_kind = (_interface),                                                   \
+   }
 
 static const PreconOps precon_ops[] = {
    [PRECON_BOOMERAMG] = {.name        = "boomeramg",
@@ -305,7 +357,16 @@ static const PreconOps precon_ops[] = {
                        .solve       = HYPRE_SchwarzSolve,
                        .destroy     = HYPRE_SchwarzDestroy},
 #endif
-   [PRECON_NONE] = {.name = "none", .setup = NULL, .solve = NULL, .destroy = NULL},
+   [PRECON_PFMG] = PRECON_NATIVE_OPS(PFMG, "pfmg", pfmg, HYPREDRV_INTERFACE_STRUCT, NULL),
+   [PRECON_SMG]  = PRECON_NATIVE_OPS(SMG, "smg", smg, HYPREDRV_INTERFACE_STRUCT, NULL),
+   [PRECON_SYSPFMG] =
+      PRECON_NATIVE_OPS(SysPFMG, "syspfmg", syspfmg, HYPREDRV_INTERFACE_SSTRUCT,
+                        hypredrv_SysPFMGMatrixProblem),
+   [PRECON_SPLIT] =
+      PRECON_NATIVE_OPS(Split, "split", split, HYPREDRV_INTERFACE_SSTRUCT, NULL),
+   [PRECON_SSAMG] = PRECON_NATIVE_OPS(SSAMG, "ssamg", ssamg, HYPREDRV_INTERFACE_SSTRUCT,
+                                      hypredrv_SSAMGMatrixProblem),
+   [PRECON_NONE]  = {.name = "none", .setup = NULL, .solve = NULL, .destroy = NULL},
 };
 
 /* Parser names follow the method table, with BoomerAMG's shorter YAML key.
@@ -331,16 +392,70 @@ PreconOpsLookup(precon_t method)
    return &precon_ops[method];
 }
 
+hypredrv_Interface
+hypredrv_PreconMethodInterface(precon_t method, bool *any)
+{
+   const PreconOps *ops = PreconOpsLookup(method);
+   if (any) *any = (bool)(method == PRECON_NONE);
+   return ops ? ops->interface_kind : HYPREDRV_INTERFACE_IJ;
+}
+
+const char *
+hypredrv_PreconMethodName(precon_t method)
+{
+   const PreconOps *ops = PreconOpsLookup(method);
+   return ops ? ops->name : "unknown";
+}
+
+const char *
+hypredrv_PreconArgsProblem(precon_t method, const precon_args *args)
+{
+   const PreconOps *ops = PreconOpsLookup(method);
+   return (ops && ops->args_problem && args) ? ops->args_problem(args) : NULL;
+}
+
+const char *
+hypredrv_PreconMatrixProblem(precon_t method, HYPRE_Matrix matrix)
+{
+   const PreconOps *ops = PreconOpsLookup(method);
+   return (ops && ops->matrix_problem && matrix) ? ops->matrix_problem(matrix) : NULL;
+}
+
 /* Setup has already passed collective admission. Keep native setup, timing and
  * its ownership transition together for standalone and both Krylov paths. */
 HYPRE_Int
-hypredrv_PreconKrylovSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix A, HYPRE_ParVector b,
-                           HYPRE_ParVector x)
+hypredrv_PreconKrylovSetup(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
+                           HYPRE_Vector x)
 {
    HYPRE_Precon precon = (HYPRE_Precon)solver;
    if (!precon || precon->method == PRECON_NONE)
    {
       return 0;
+   }
+   if (precon->ops->native_setup)
+   {
+      /* A rebuild recreates the native object, uniformly for every method. */
+      if (precon->setup_called)
+      {
+         if (precon->main) precon->ops->destroy(precon->main);
+         precon->main         = NULL;
+         precon->setup_called = 0;
+         precon->ops->native_create(precon->comm, precon->args, &precon->main);
+         if (!precon->main || hypredrv_ErrorCodeActive()) return HYPRE_ERROR_GENERIC;
+      }
+      if (precon->stats)
+      {
+         hypredrv_StatsAnnotate(precon->stats, HYPREDRV_ANNOTATE_BEGIN, "prec");
+      }
+      /* The bound preconditioning matrix replaces the Krylov solver's operand. */
+      HYPRE_Int native_ierr = precon->ops->native_setup(
+         precon->main, precon->bound_matrix ? precon->bound_matrix : A, b, x);
+      if (precon->stats)
+      {
+         hypredrv_StatsAnnotate(precon->stats, HYPREDRV_ANNOTATE_END, "prec");
+      }
+      precon->setup_called = 1;
+      return native_ierr;
    }
 #if !HYPRE_CHECK_MIN_VERSION(30000, 0)
    if (precon->method == PRECON_MGR && precon->setup_called)
@@ -358,7 +473,8 @@ hypredrv_PreconKrylovSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix A, HYPRE_ParV
    {
       hypredrv_StatsAnnotate(precon->stats, HYPREDRV_ANNOTATE_BEGIN, "prec");
    }
-   HYPRE_Int ierr = precon->ops->setup(precon->main, A, b, x);
+   HYPRE_Int ierr = precon->ops->setup(precon->main, (HYPRE_ParCSRMatrix)A,
+                                       (HYPRE_ParVector)b, (HYPRE_ParVector)x);
    if (precon->stats)
    {
       hypredrv_StatsAnnotate(precon->stats, HYPREDRV_ANNOTATE_END, "prec");
@@ -368,17 +484,22 @@ hypredrv_PreconKrylovSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix A, HYPRE_ParV
 }
 
 HYPRE_Int
-hypredrv_PreconKrylovSolve(HYPRE_Solver solver, HYPRE_ParCSRMatrix A, HYPRE_ParVector b,
-                           HYPRE_ParVector x)
+hypredrv_PreconKrylovSolve(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
+                           HYPRE_Vector x)
 {
    HYPRE_Precon precon = (HYPRE_Precon)solver;
    if (!precon || precon->method == PRECON_NONE)
    {
       return 0;
    }
+   if (precon->ops->native_solve)
+      return precon->ops->native_solve(
+         precon->main, precon->bound_matrix ? precon->bound_matrix : A, b, x);
    if (precon->method == PRECON_MGR)
-      return hypredrv_MGRSolve(&precon->args->mgr, precon->main, A, b, x);
-   return precon->ops->solve(precon->main, A, b, x);
+      return hypredrv_MGRSolve(&precon->args->mgr, precon->main, (HYPRE_ParCSRMatrix)A,
+                               (HYPRE_ParVector)b, (HYPRE_ParVector)x);
+   return precon->ops->solve(precon->main, (HYPRE_ParCSRMatrix)A, (HYPRE_ParVector)b,
+                             (HYPRE_ParVector)x);
 }
 
 /*-----------------------------------------------------------------------------
@@ -426,6 +547,21 @@ hypredrv_PreconArgsSetDefaultsForMethod(precon_t method, precon_args *args)
          hypredrv_SchwarzSetDefaultArgs(&args->schwarz);
          break;
 #endif
+      case PRECON_PFMG:
+         hypredrv_PFMGSetDefaultArgs(&args->pfmg, HYPREDRV_STRUCTURED_PRECON);
+         break;
+      case PRECON_SMG:
+         hypredrv_SMGSetDefaultArgs(&args->smg, HYPREDRV_STRUCTURED_PRECON);
+         break;
+      case PRECON_SYSPFMG:
+         hypredrv_SysPFMGSetDefaultArgs(&args->syspfmg, HYPREDRV_STRUCTURED_PRECON);
+         break;
+      case PRECON_SPLIT:
+         hypredrv_SplitSetDefaultArgs(&args->split, HYPREDRV_STRUCTURED_PRECON);
+         break;
+      case PRECON_SSAMG:
+         hypredrv_SSAMGSetDefaultArgs(&args->ssamg, HYPREDRV_STRUCTURED_PRECON);
+         break;
       case PRECON_NONE:
       default:
          break;
@@ -618,7 +754,17 @@ PreconCreateCheckMethod(precon_t precon_method, const PreconOps *method_ops,
       hypredrv_ErrorMsgAdd("Invalid preconditioner method (%d)", (int)precon_method);
       return 0;
    }
-   if (precon_method != PRECON_NONE && (!method_ops->setup || !method_ops->solve))
+   if (method_ops->native_setup)
+   {
+      if (!HYPREDRV_HAVE_NATIVE_STRUCT)
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+         hypredrv_ErrorMsgAdd("Preconditioner '%s' requires hypre >= 3.0.0",
+                              method_ops->name);
+         return 0;
+      }
+   }
+   else if (precon_method != PRECON_NONE && (!method_ops->setup || !method_ops->solve))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
       hypredrv_ErrorMsgAdd("FSAI requires hypre >= 2.25.0");
@@ -683,6 +829,9 @@ PreconCreateMain(MPI_Comm comm, precon_t precon_method, precon_args *args,
          break;
 
       default:
+         /* Native Struct/SStruct methods share one creation path. */
+         if (precon_ops[precon_method].native_create)
+            precon_ops[precon_method].native_create(comm, args, main);
          break;
    }
 }
@@ -746,6 +895,8 @@ hypredrv_PreconCreate(MPI_Comm comm, precon_t precon_method, precon_args *args,
    precon->args         = args;
    precon->operators_ok = 1;
    precon->stats        = NULL;
+   precon->kind         = method_ops->interface_kind;
+   precon->bound_matrix = NULL;
 
    PreconCreateMain(comm, precon_method, args, dofmap, vec_nn, stats, next_ls_id, ops,
                     &precon->main);
@@ -875,6 +1026,18 @@ hypredrv_PreconSupportsDevice(precon_t precon_method, const precon_args *args,
       return 1;
    }
 
+   /* Native Struct/SStruct methods are host-only until a device run of each
+    * method has been validated. */
+   const PreconOps *native_ops = PreconOpsLookup(precon_method);
+   if (native_ops && native_ops->native_setup)
+   {
+      hypredrv_FormatReason(
+         reason, reason_size,
+         "the native %s preconditioner currently runs on the host only",
+         native_ops->name);
+      return 0;
+   }
+
    if (precon_method == PRECON_BOOMERAMG)
    {
       int interp_type = args->amg.interpolation.prolongation_type;
@@ -984,7 +1147,8 @@ hypredrv_PreconSetup(HYPRE_Precon precon, HYPRE_IJMatrix A)
    }
 #endif
 
-   hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, par_A, par_b, par_x);
+   hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                              (HYPRE_Vector)par_b, (HYPRE_Vector)par_x);
 
    hypredrv_HypreConsumeErrors(hypre_ParCSRMatrixComm(par_A));
 #if HYPREDRV_HYPRE_RELEASE_NUMBER == 22800
@@ -1030,6 +1194,108 @@ hypredrv_PreconApply(HYPRE_Precon precon, HYPRE_IJMatrix A, HYPRE_IJVector b,
 }
 
 /*-----------------------------------------------------------------------------
+ * Native (Struct/SStruct) setup preflight, setup and apply
+ *-----------------------------------------------------------------------------*/
+
+int
+hypredrv_PreconBindMatrix(HYPRE_Precon precon, hypredrv_Interface kind,
+                          HYPRE_Matrix matrix)
+{
+   if (!precon)
+   {
+      return 1;
+   }
+
+   /* Hypre can ignore a setup callback's return value and continue into
+    * collective work. Agree on failures before entering any such callback. */
+   hypredrv_HypreConsumeErrors(precon->comm);
+   if (precon->method != PRECON_NONE && precon->kind != kind)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("Preconditioner '%s' requires linear_system.interface: %s "
+                           "(the system uses '%s')",
+                           precon->ops->name, hypredrv_InterfaceName(precon->kind),
+                           hypredrv_InterfaceName(kind));
+   }
+   if (!matrix)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd("Preconditioner setup requires a matrix");
+   }
+   if (hypredrv_DistributedErrorStateSync(precon->comm))
+   {
+      return 0;
+   }
+   precon->bound_matrix = matrix;
+   return 1;
+}
+
+void
+hypredrv_PreconSetupSystem(HYPRE_Precon precon, hypredrv_Interface kind, HYPRE_Matrix A,
+                           HYPRE_Vector b, HYPRE_Vector x)
+{
+   if (kind == HYPREDRV_INTERFACE_IJ)
+   {
+      hypredrv_PreconSetup(precon, (HYPRE_IJMatrix)A);
+      return;
+   }
+   if (!precon)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("Preconditioner setup requested with null preconditioner");
+      return;
+   }
+   if (precon->method == PRECON_NONE)
+   {
+      return;
+   }
+   if (!b || !x)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd("Native preconditioner setup requires right-hand side and "
+                           "solution vectors");
+   }
+   if (!hypredrv_PreconBindMatrix(precon, kind, A))
+   {
+      return;
+   }
+   hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, A, b, x);
+   hypredrv_HypreConsumeErrors(precon->comm);
+}
+
+void
+hypredrv_PreconApplySystem(HYPRE_Precon precon, hypredrv_Interface kind, HYPRE_Matrix A,
+                           HYPRE_Vector b, HYPRE_Vector x)
+{
+   if (kind == HYPREDRV_INTERFACE_IJ)
+   {
+      hypredrv_PreconApply(precon, (HYPRE_IJMatrix)A, (HYPRE_IJVector)b,
+                           (HYPRE_IJVector)x);
+      return;
+   }
+   if (!precon)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("Preconditioner apply requested with null preconditioner");
+      return;
+   }
+   if (precon->method == PRECON_NONE)
+   {
+      return;
+   }
+   if (!precon->ops->native_solve || !precon->bound_matrix || !precon->setup_called)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("Native preconditioner apply requires a completed setup");
+      return;
+   }
+   (void)A;
+   /* Each application starts from a zero guess, as a Krylov solver provides. */
+   hypredrv_AlgebraVectorFill(kind, x, 0.0);
+   precon->ops->native_solve(precon->main, precon->bound_matrix, b, x);
+}
+
+/*-----------------------------------------------------------------------------
  * hypredrv_PreconDestroy
  *-----------------------------------------------------------------------------*/
 
@@ -1069,7 +1335,7 @@ hypredrv_PreconDestroy(HYPRE_Precon *precon_ptr, const Stats *stats, int ls_id)
       }
       else
       {
-         if (precon->ops->destroy)
+         if (precon->ops->destroy && precon->main)
          {
             precon->ops->destroy(precon->main);
          }

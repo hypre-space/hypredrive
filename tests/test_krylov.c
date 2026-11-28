@@ -393,10 +393,45 @@ test_nested_krylov_solver_method_parsing(void)
          case SOLVER_GMRES: ASSERT_EQ(nk.solver.gmres.max_iter, 17); break;
          case SOLVER_FGMRES: ASSERT_EQ(nk.solver.fgmres.max_iter, 17); break;
          case SOLVER_BICGSTAB: ASSERT_EQ(nk.solver.bicgstab.max_iter, 17); break;
+         default:
+            break;
       }
       hypredrv_NestedKrylovDestroy(&nk);
       hypredrv_YAMLnodeDestroy(node);
    }
+}
+
+/* Nested runtimes are ParCSR-only: standalone native solvers and native
+ * preconditioners are rejected at parse, leaving the arguments unset. */
+static void
+test_nested_krylov_rejects_native_methods(void)
+{
+   const char *solvers[] = {"pfmg", "smg", "syspfmg", "split", "ssamg"};
+   for (size_t i = 0; i < sizeof(solvers) / sizeof(solvers[0]); i++)
+   {
+      NestedKrylov_args nk;
+      hypredrv_NestedKrylovSetDefaultArgs(&nk);
+      YAMLnode *node = hypredrv_YAMLnodeCreate(solvers[i], "", 0);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_NestedKrylovSetArgsFromYAML(&nk, node);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(nk.is_set, 0);
+      hypredrv_NestedKrylovDestroy(&nk);
+      hypredrv_YAMLnodeDestroy(node);
+
+      /* The same name as the preconditioner of a nested Krylov solver. */
+      hypredrv_NestedKrylovSetDefaultArgs(&nk);
+      node = hypredrv_YAMLnodeCreate("gmres", "", 0);
+      add_yaml_child(node, "preconditioner", solvers[i], 1);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_NestedKrylovSetArgsFromYAML(&nk, node);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(nk.is_set, 0);
+      ASSERT_EQ(nk.has_precon, 0);
+      hypredrv_NestedKrylovDestroy(&nk);
+      hypredrv_YAMLnodeDestroy(node);
+   }
+   hypredrv_ErrorCodeResetAll();
 }
 
 /* The reserved preconditioner can appear anywhere without changing the tree. */
@@ -769,6 +804,7 @@ main(int argc, char **argv)
    RUN_TEST(test_nested_krylov_null_and_invalid_paths);
    RUN_TEST(test_nested_krylov_solver_matrix_no_precon);
    RUN_TEST(test_nested_krylov_solver_method_parsing);
+   RUN_TEST(test_nested_krylov_rejects_native_methods);
    RUN_TEST(test_nested_krylov_yaml_preserves_children);
    RUN_TEST(test_nested_krylov_setup_without_vectors);
    RUN_TEST(test_nested_krylov_precon_missing_operators);

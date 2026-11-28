@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "HYPREDRV_python.h"
+#include "internal/bridge_interface.h"
 #include "internal/bridge_row_bounds.h"
 
 static int HYPREDRV_python_mpi_owned = 0;
@@ -297,6 +298,11 @@ HYPREDRV_PythonGetMatrixRowRange(HYPREDRV_t hypredrv, int64_t *row_start,
    HYPRE_Matrix mat  = NULL;
    uint32_t     code = HYPREDRV_LinearSystemGetMatrix(hypredrv, &mat);
    if (code) return code;
+   /* Only an IJ handle may be read as an IJ matrix. */
+   code =
+      hypredrv_BridgeRequireIJ(HYPREDRV_LinearSystemCopySolutionValues(hypredrv, 0, NULL),
+                               HYPREDRV_ErrorCodeClear);
+   if (code) return code;
    HYPRE_BigInt ilower = 0, iupper = -1, jlower = 0, jupper = -1;
    if (!mat || HYPRE_IJMatrixGetLocalRange((HYPRE_IJMatrix)mat, &ilower, &iupper, &jlower,
                                            &jupper))
@@ -315,6 +321,11 @@ HYPREDRV_PythonGetRHSLength(HYPREDRV_t hypredrv, size_t *length)
 {
    HYPRE_Vector rhs  = NULL;
    uint32_t     code = HYPREDRV_LinearSystemGetRHS(hypredrv, &rhs);
+   if (code) return code;
+   /* Only an IJ handle may be read as an IJ vector. */
+   code =
+      hypredrv_BridgeRequireIJ(HYPREDRV_LinearSystemCopySolutionValues(hypredrv, 0, NULL),
+                               HYPREDRV_ErrorCodeClear);
    if (code) return code;
    return HYPREDRV_PythonVectorLocalLength((HYPRE_IJVector)rhs, length);
 }

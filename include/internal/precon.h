@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "internal/ads.h"
+#include "internal/algebra.h"
 #include "internal/amg.h"
 #include "internal/ams.h"
 #include "internal/compatibility.h"
@@ -25,7 +26,13 @@
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
 #include "internal/schwarz.h"
 #endif
+#include "internal/pfmg.h"
+#include "internal/smg.h"
+#include "internal/split.h"
+#include "internal/ssamg.h"
 #include "internal/stats.h"
+#include "internal/structured.h"
+#include "internal/syspfmg.h"
 #include "internal/yaml.h"
 
 /*--------------------------------------------------------------------------
@@ -43,6 +50,12 @@ typedef enum precon_type_enum
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
    PRECON_SCHWARZ,
 #endif
+   /* Native multigrid, one cycle per application from a zero guess. */
+   PRECON_PFMG,    /* interface: struct */
+   PRECON_SMG,     /* interface: struct */
+   PRECON_SYSPFMG, /* interface: sstruct */
+   PRECON_SPLIT,   /* interface: sstruct */
+   PRECON_SSAMG,   /* interface: sstruct */
    PRECON_NONE,
 } precon_t;
 
@@ -91,6 +104,11 @@ typedef struct precon_args_struct
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
       Schwarz_args schwarz;
 #endif
+      PFMG_args    pfmg;
+      SMG_args     smg;
+      SysPFMG_args syspfmg;
+      Split_args   split;
+      SSAMG_args   ssamg;
    };
    int reuse;
 } precon_args;
@@ -119,6 +137,13 @@ typedef struct hypre_Precon_struct
     * That storage must remain live until this wrapper is destroyed. */
    precon_args         *args;
    struct Stats_struct *stats;
+   /* Interface of the method's operands (IJ for every ParCSR method). */
+   hypredrv_Interface kind;
+   /* Native methods only: the borrowed preconditioning matrix bound at setup.
+    * Both Krylov callbacks pass it and ignore the matrix they are handed,
+    * because a native multigrid apply rebinds its finest operator to whatever
+    * it receives. Refreshed by every setup; never owned. */
+   HYPRE_Matrix bound_matrix;
 } hypre_Precon;
 
 typedef hypre_Precon *HYPRE_Precon;
@@ -151,13 +176,35 @@ int hypredrv_PreconValidateSetup(HYPRE_Precon, HYPRE_ParCSRMatrix);
 /* Setup callbacks follow collective PreconValidateSetup admission. They receive
  * the wrapper so timing and native ownership state apply equally to standalone,
  * ordinary Krylov and nested Krylov setup. */
-HYPRE_Int hypredrv_PreconKrylovSetup(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
-                                     HYPRE_ParVector);
-HYPRE_Int hypredrv_PreconKrylovSolve(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
-                                     HYPRE_ParVector);
+HYPRE_Int hypredrv_PreconKrylovSetup(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
+                                     HYPRE_Vector);
+HYPRE_Int hypredrv_PreconKrylovSolve(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
+                                     HYPRE_Vector);
 
 void hypredrv_PreconSetup(HYPRE_Precon, HYPRE_IJMatrix);
 void hypredrv_PreconApply(HYPRE_Precon, HYPRE_IJMatrix, HYPRE_IJVector, HYPRE_IJVector);
+
+/* Interface a method's operands use. PRECON_NONE runs on any interface and
+ * reports `any` true. */
+hypredrv_Interface hypredrv_PreconMethodInterface(precon_t, bool *any);
+const char        *hypredrv_PreconMethodName(precon_t);
+/* NULL, or a static description of an invalid option of a native method. */
+const char *hypredrv_PreconArgsProblem(precon_t, const precon_args *);
+/* Rank-local admission of the operator for a native method; NULL when
+ * admissible. */
+const char *hypredrv_PreconMatrixProblem(precon_t, HYPRE_Matrix);
+
+/* Native (Struct/SStruct) counterparts of ValidateSetup/Setup/Apply.
+ * BindMatrix is the collective setup preflight: it rejects a method of another
+ * interface or a missing matrix on every rank, then records the borrowed
+ * preconditioning matrix. Structured hierarchy setup reads the layouts of real
+ * vectors, so SetupSystem takes compatible b/x. ApplySystem starts from a zero
+ * guess and requires vectors laid out like the setup vectors. */
+int  hypredrv_PreconBindMatrix(HYPRE_Precon, hypredrv_Interface, HYPRE_Matrix);
+void hypredrv_PreconSetupSystem(HYPRE_Precon, hypredrv_Interface, HYPRE_Matrix,
+                                HYPRE_Vector, HYPRE_Vector);
+void hypredrv_PreconApplySystem(HYPRE_Precon, hypredrv_Interface, HYPRE_Matrix,
+                                HYPRE_Vector, HYPRE_Vector);
 void hypredrv_PreconDestroy(HYPRE_Precon *, const Stats *, int);
 
 #endif /* PRECON_HEADER */

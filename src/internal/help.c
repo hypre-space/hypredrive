@@ -360,6 +360,11 @@ static const HelpNode NodePCG;
 static const HelpNode NodeGMRES;
 static const HelpNode NodeFGMRES;
 static const HelpNode NodeBiCGSTAB;
+static const HelpNode NodePFMG;
+static const HelpNode NodeSMG;
+static const HelpNode NodeSysPFMG;
+static const HelpNode NodeSplit;
+static const HelpNode NodeSSAMG;
 static const HelpNode NodePrecon;
 static const HelpNode NodeAMG;
 static const HelpNode NodeAMGInterpolation;
@@ -406,10 +411,9 @@ static const HelpChild PrintSystemChildren[] = {
 };
 
 static const HelpChild SolverChildren[] = {
-   {"pcg", &NodePCG},
-   {"gmres", &NodeGMRES},
-   {"fgmres", &NodeFGMRES},
-   {"bicgstab", &NodeBiCGSTAB},
+   {"pcg", &NodePCG},           {"gmres", &NodeGMRES}, {"fgmres", &NodeFGMRES},
+   {"bicgstab", &NodeBiCGSTAB}, {"pfmg", &NodePFMG},   {"smg", &NodeSMG},
+   {"syspfmg", &NodeSysPFMG},   {"split", &NodeSplit}, {"ssamg", &NodeSSAMG},
 };
 
 static const HelpChild NestedKrylovPCGChildren[] = {
@@ -429,12 +433,13 @@ static const HelpChild NestedKrylovBiCGSTABChildren[] = {
 };
 
 static const HelpChild PreconChildren[] = {
-   {"amg", &NodeAMG},         {"mgr", &NodeMGR}, {"ilu", &NodeILU},
-   {"fsai", &NodeFSAI},       {"ams", &NodeAMS}, {"ads", &NodeADS},
+   {"amg", &NodeAMG},         {"mgr", &NodeMGR},     {"ilu", &NodeILU},
+   {"fsai", &NodeFSAI},       {"ams", &NodeAMS},     {"ads", &NodeADS},
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
    {"schwarz", &NodeSchwarz},
 #endif
-   {"reuse", &NodeReuse},
+   {"pfmg", &NodePFMG},       {"smg", &NodeSMG},     {"syspfmg", &NodeSysPFMG},
+   {"split", &NodeSplit},     {"ssamg", &NodeSSAMG}, {"reuse", &NodeReuse},
 };
 
 static const HelpChild AMGChildren[] = {
@@ -594,6 +599,47 @@ static const HelpNode NodeBiCGSTAB = {"bicgstab",
                                       hypredrv_BiCGSTABGetValidValues,
                                       NestedKrylovBiCGSTABChildren,
                                       ARRAY_SIZE(NestedKrylovBiCGSTABChildren),
+                                      0};
+/* Native multigrid: standalone solvers and preconditioners share one schema. */
+static const HelpNode NodePFMG     = {"pfmg",
+                                      "Struct PFMG (interface: struct)",
+                                      "<value>",
+                                      hypredrv_PFMGGetValidKeys,
+                                      hypredrv_PFMGGetValidValues,
+                                      NULL,
+                                      0,
+                                      0};
+static const HelpNode NodeSMG      = {"smg",
+                                      "Struct SMG (interface: struct)",
+                                      "<value>",
+                                      hypredrv_SMGGetValidKeys,
+                                      hypredrv_SMGGetValidValues,
+                                      NULL,
+                                      0,
+                                      0};
+static const HelpNode NodeSysPFMG  = {"syspfmg",
+                                      "SStruct SysPFMG (interface: sstruct)",
+                                      "<value>",
+                                      hypredrv_SysPFMGGetValidKeys,
+                                      hypredrv_SysPFMGGetValidValues,
+                                      NULL,
+                                      0,
+                                      0};
+static const HelpNode NodeSplit    = {"split",
+                                      "SStruct Split (interface: sstruct)",
+                                      "<value>",
+                                      hypredrv_SplitGetValidKeys,
+                                      hypredrv_SplitGetValidValues,
+                                      NULL,
+                                      0,
+                                      0};
+static const HelpNode NodeSSAMG    = {"ssamg",
+                                      "SStruct SSAMG (interface: sstruct)",
+                                      "<value>",
+                                      hypredrv_SSAMGGetValidKeys,
+                                      hypredrv_SSAMGGetValidValues,
+                                      NULL,
+                                      0,
                                       0};
 static const HelpNode NodePrecon   = {
    "preconditioner",           "Preconditioner settings",
@@ -877,6 +923,7 @@ static const HelpKeyDoc LinearSystemKeyDocs[] = {
    {"init_suffix", "First suffix in a linear-system sequence"},
    {"last_suffix", "Last suffix in a linear-system sequence"},
    {"set_suffix", "Explicit list of suffixes to solve"},
+   {"interface", "Attachment interface of the matrices/vectors: ij, struct or sstruct"},
    {"init_guess_mode", "How to initialize the solution vector"},
    {"rhs_mode", "How to provide or generate the right-hand side"},
    {"print_system", "Nested scheduled linear-system dump options"},
@@ -915,6 +962,11 @@ static const HelpKeyDoc SolverSectionKeyDocs[] = {
    {"gmres", "Generalized Minimal RESidual solver block"},
    {"fgmres", "Flexible Generalized Minimal RESidual solver block"},
    {"bicgstab", "Bi-Conjugate Gradient Stabilized solver block"},
+   {"pfmg", "Standalone Struct PFMG multigrid solver block (interface: struct)"},
+   {"smg", "Standalone Struct SMG multigrid solver block (interface: struct)"},
+   {"syspfmg", "Standalone SStruct SysPFMG solver block (interface: sstruct)"},
+   {"split", "Standalone SStruct Split solver block (interface: sstruct)"},
+   {"ssamg", "Standalone SStruct SSAMG solver block (interface: sstruct)"},
 };
 
 static const HelpKeyDoc PreconSectionKeyDocs[] = {
@@ -925,6 +977,11 @@ static const HelpKeyDoc PreconSectionKeyDocs[] = {
    {"ams", "Auxiliary-space Maxwell solver preconditioner block"},
    {"ads", "Auxiliary-space divergence solver preconditioner block"},
    {"schwarz", "Schwarz preconditioner block"},
+   {"pfmg", "Struct PFMG preconditioner block (interface: struct)"},
+   {"smg", "Struct SMG preconditioner block (interface: struct)"},
+   {"syspfmg", "SStruct SysPFMG preconditioner block (interface: sstruct)"},
+   {"split", "SStruct Split preconditioner block (interface: sstruct)"},
+   {"ssamg", "SStruct SSAMG preconditioner block (interface: sstruct)"},
    {"reuse", "Preconditioner reuse policy block"},
 };
 
@@ -993,6 +1050,28 @@ static const HelpKeyDoc ILUKeyDocs[] = {
    {"schur_max_iter", "Maximum iterations for Schur complement solve"},
    {"droptol", "Drop tolerance for ILUT factorization"},
    {"nsh_droptol", "Drop tolerance for NSH Schur inverse"},
+};
+
+static const HelpKeyDoc StructuredKeyDocs[] = {
+   {"max_iter", "Maximum cycles (solver default 100; preconditioner default 1)"},
+   {"relative_tol",
+    "Relative residual tolerance (solver default 1e-6; preconditioner default 0)"},
+   {"rel_change", "Also require a small relative change of the iterate"},
+   {"relax_type", "Relaxation method"},
+   {"jacobi_weight", "Jacobi relaxation weight (negative: computed by hypre)"},
+   {"relax_weight", "Jacobi relaxation weight (negative: hypre default)"},
+   {"rap_type", "Coarse-grid operator type"},
+   {"num_pre_relax", "Relaxation sweeps before coarse-grid correction"},
+   {"num_post_relax", "Relaxation sweeps after coarse-grid correction"},
+   {"num_coarse_relax", "Relaxation sweeps on the coarsest grid (-1: hypre default)"},
+   {"skip_relax", "Skip relaxation on some grids for isotropic problems"},
+   {"memory_use", "SMG memory-use parameter"},
+   {"struct_solver", "Struct solver for the diagonal blocks: smg, pfmg or jacobi"},
+   {"interp_type", "Interpolation: structured only, or with unstructured coupling"},
+   {"coarse_solver_type", "Coarsest-level solver: weighted-jacobi or boomeramg"},
+   {"max_coarse_size", "Maximum coarse-grid size (0: no limit)"},
+   {"non_galerkin_rap", "Use the non-Galerkin coarse-grid operator"},
+   {"print_freq", "Print frequency of the native convergence output"},
 };
 
 static const HelpKeyDoc FSAIKeyDocs[] = {
@@ -1177,6 +1256,11 @@ HelpFindDoc(const HelpNode *node, const char *key)
    HELP_TRY_DOCS(NodeAMGSmoother, AMGSmootherKeyDocs);
    HELP_TRY_DOCS(NodeCheby, ChebyKeyDocs);
    HELP_TRY_DOCS(NodeILU, ILUKeyDocs);
+   HELP_TRY_DOCS(NodePFMG, StructuredKeyDocs);
+   HELP_TRY_DOCS(NodeSMG, StructuredKeyDocs);
+   HELP_TRY_DOCS(NodeSysPFMG, StructuredKeyDocs);
+   HELP_TRY_DOCS(NodeSplit, StructuredKeyDocs);
+   HELP_TRY_DOCS(NodeSSAMG, StructuredKeyDocs);
    HELP_TRY_DOCS(NodeFSAI, FSAIKeyDocs);
    HELP_TRY_DOCS(NodeAMS, AMSKeyDocs);
    HELP_TRY_DOCS(NodeADS, ADSKeyDocs);

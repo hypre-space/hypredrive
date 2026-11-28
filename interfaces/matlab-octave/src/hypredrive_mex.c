@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "HYPREDRV.h"
+#include "internal/bridge_interface.h"
 #include "internal/compatibility.h"
 
 static const char *HYPREDRV_MATLAB_DEFAULT_YAML = "solver:\n"
@@ -1776,15 +1777,20 @@ HYPREDRV_MatlabCmdGetRhsValues(int nlhs, mxArray *plhs[], int na, const mxArray 
     * through the IJ API instead, which copies to the host. */
    HYPRE_Vector rhs = NULL;
    HD_CHECK(HYPREDRV_LinearSystemGetRHS(drv, &rhs));
+   /* Only an IJ handle may be read as an IJ vector. */
+   HD_CHECK(hypredrv_BridgeRequireIJ(
+      HYPREDRV_LinearSystemCopySolutionValues(drv, 0, NULL), HYPREDRV_ErrorCodeClear));
    plhs[0] = HYPREDRV_MatlabReadIJVector((HYPRE_IJVector)rhs);
 #else
    /* Host-only build: the raw RHS pointer lives in host memory. Size the copy
     * from the RHS itself, which exists before any solve. */
    HYPRE_Vector rhs = NULL;
    HD_CHECK(HYPREDRV_LinearSystemGetRHS(drv, &rhs));
-   HYPRE_BigInt   n    = HYPREDRV_MatlabVectorLength((HYPRE_IJVector)rhs);
+   /* The IJ-only value getter runs first: it rejects a native interface
+    * before the handle is read as an IJ vector. */
    HYPRE_Complex *data = NULL;
    HD_CHECK(HYPREDRV_LinearSystemGetRHSValues(drv, &data));
+   HYPRE_BigInt n = HYPREDRV_MatlabVectorLength((HYPRE_IJVector)rhs);
    plhs[0] = HYPREDRV_MatlabColumnFromHost(data, n);
 #endif
 }

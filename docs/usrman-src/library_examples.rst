@@ -308,7 +308,8 @@ Example 1: Laplace's equation
 -----------------------------
 
 This section documents a scalar diffusion/Laplace example from an application.
-The application uses the hypre IJ interface through ``libHYPREDRV``. It mirrors the driver in
+The application uses the hypre IJ interface through ``libHYPREDRV`` (and, optionally,
+the Struct or SStruct interface; see below). It mirrors the driver in
 ``examples/src/C_laplacian/laplacian.c`` and demonstrates multiple finite-difference
 stencils on a structured grid.
 
@@ -487,6 +488,8 @@ partitioning, number of solves, printing, verbosity, and visualization.
     -c <cx> <cy> <cz> : Diffusion coefficients (default: 1.0 1.0 1.0)
     -P <Px> <Py> <Pz> : Processor grid dimensions (default: 1 1 1)
     -s <val>          : Stencil type: 7 19 27 125 (default: 7)
+    -m <type>         : Matrix/vector objects: ij struct sstruct (default: ij)
+    -amr <L>          : Refinement levels of the sstruct grid (default: 0)
     -ns|--nsolve <n>  : Number of times to solve the system (default: 5)
     -vis|--visualize  : Output solution in VTK format (default: false)
     -p|--print        : Print matrices/vectors to file (default: false)
@@ -506,6 +509,57 @@ Compare the output with this reference:
 
 .. literalinclude:: ../../examples/refOutput/laplacian.txt
    :language: text
+
+Struct and SStruct objects
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The same driver can build the 7-point system with hypre's Struct or SStruct
+interface and solve it with the native multigrid methods (hypre 3.0.0 or newer). See
+:ref:`NativeInterfaces` for the rules that apply.
+
+``-m struct`` builds a ``HYPRE_StructMatrix`` and a ``HYPRE_StructVector`` on the same
+grid and partition as the IJ system. Without ``-i`` the driver uses standalone PFMG:
+
+.. code-block:: bash
+
+  mpirun -np 4 ./laplacian -n 64 64 64 -P 2 2 1 -m struct
+
+``-m sstruct`` builds a ``HYPRE_SStructMatrix`` and a ``HYPRE_SStructVector``. Without
+``-i`` the driver uses standalone SSAMG. With ``-amr <L>`` the grid becomes a
+composite adaptive mesh with one part per refinement level. Part 0 covers the whole
+domain. Each further part refines the central half of the previous part by a factor
+of two:
+
+.. code-block:: bash
+
+  mpirun -np 8 ./laplacian -n 32 32 32 -P 2 2 2 -m sstruct -amr 2
+
+The refined operator is a cell-centered finite-volume discretization:
+
+- A face between two cells of level :math:`l` has the coefficient
+  :math:`c_d\,h_l`, with :math:`h_l = 2^{-l}` in units of the coarse spacing.
+- A coarse cell exchanges flux with each of the four fine cells across a
+  coarse-fine face. Each of these couplings has the coefficient
+  :math:`\tfrac{2}{3}\,c_d\,h_{l+1}` (the fine face area over the distance between
+  the cell centers). They are graph (non-stencil) entries that connect two parts.
+- Coarse cells that lie under a finer part keep an identity row.
+
+The matrix is symmetric, and on a single level it equals the IJ 7-point system.
+Every refined level needs at least four cells per direction.
+
+The driver sets ``linear_system.interface`` itself, because the value must match the
+objects it builds. A YAML file given with ``-i`` selects the solver, for example
+``examples/laplacian-struct.yml`` (PCG preconditioned by SMG) and
+``examples/laplacian-amr.yml`` (PCG preconditioned by SSAMG):
+
+.. code-block:: bash
+
+  mpirun -np 8 ./laplacian -n 32 32 32 -P 2 2 2 -m sstruct -amr 2 \
+         -i examples/laplacian-amr.yml
+
+For each solve the driver prints the iteration count, the verified relative residual
+and whether the solver converged. Solution output (``-vis``) and linear-system
+printing use flat IJ data and are skipped for native objects.
 
 .. note::
    Python examples are in ``interfaces/python/examples``. See :ref:`PythonInterface`.

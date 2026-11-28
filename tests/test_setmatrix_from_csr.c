@@ -556,18 +556,18 @@ test_array_updates_preserve_installed_system_on_failure(void)
    ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, ptr, cols, values),
              ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, rhs), ERROR_NONE);
-   HYPRE_IJMatrix old_matrix = obj->mat_A.handle;
-   HYPRE_IJVector old_rhs    = obj->vec_b.handle;
+   HYPRE_IJMatrix old_matrix = hypredrv_MatrixSlotIJ(&obj->mat_A);
+   HYPRE_IJVector old_rhs    = hypredrv_VectorSlotIJ(&obj->vec_b);
    ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)old_rhs),
              ERROR_NONE);
 
    ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, bad, cols, values) &
                ERROR_INVALID_VAL);
-   ASSERT_TRUE(obj->mat_A.handle == old_matrix && obj->mat_A.owned);
-   ASSERT_TRUE(obj->mat_M.handle == old_matrix && !obj->mat_M.owned);
+   ASSERT_TRUE(hypredrv_MatrixSlotIJ(&obj->mat_A) == old_matrix && obj->mat_A.owned);
+   ASSERT_TRUE(hypredrv_MatrixSlotIJ(&obj->mat_M) == old_matrix && !obj->mat_M.owned);
    ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, NULL) & ERROR_INVALID_VAL);
-   ASSERT_TRUE(obj->vec_b.handle == old_rhs && obj->vec_b.owned);
-   ASSERT_TRUE(obj->vec_xref.handle == old_rhs);
+   ASSERT_TRUE(hypredrv_VectorSlotIJ(&obj->vec_b) == old_rhs && obj->vec_b.owned);
+   ASSERT_TRUE(hypredrv_VectorSlotIJ(&obj->vec_xref) == old_rhs);
    ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
@@ -582,9 +582,9 @@ test_array_updates_preserve_installed_system_on_failure(void)
    rhs[0] = rhs[1] = 2.0;
    ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, ptr, cols, values),
              ERROR_NONE);
-   ASSERT_TRUE(obj->mat_A.handle == obj->mat_M.handle);
+   ASSERT_TRUE(hypredrv_MatrixSlotIJ(&obj->mat_A) == hypredrv_MatrixSlotIJ(&obj->mat_M));
    ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, rhs), ERROR_NONE);
-   ASSERT_NULL(obj->vec_xref.handle);
+   ASSERT_NULL(hypredrv_VectorSlotIJ(&obj->vec_xref));
    ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
@@ -609,8 +609,8 @@ test_failed_array_updates_preserve_borrowed_handles(void)
    ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, NULL, NULL, NULL) &
                ERROR_INVALID_VAL);
    ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 0, NULL) & ERROR_INVALID_VAL);
-   ASSERT_TRUE(obj->mat_A.handle == matrix && !obj->mat_A.owned);
-   ASSERT_TRUE(obj->vec_b.handle == rhs && !obj->vec_b.owned);
+   ASSERT_TRUE(hypredrv_MatrixSlotIJ(&obj->mat_A) == matrix && !obj->mat_A.owned);
+   ASSERT_TRUE(hypredrv_VectorSlotIJ(&obj->vec_b) == rhs && !obj->vec_b.owned);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    HYPRE_Complex actual = 0.0;
    ASSERT_EQ(HYPRE_IJVectorGetValues(rhs, 1, &col, &actual), 0);
@@ -635,8 +635,8 @@ test_device_array_ingress_preserves_storage(void)
    ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, rows, columns, values),
              ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, rhs_values), ERROR_NONE);
-   HYPRE_IJMatrix matrix        = obj->mat_A.handle;
-   HYPRE_IJVector rhs           = obj->vec_b.handle;
+   HYPRE_IJMatrix matrix        = hypredrv_MatrixSlotIJ(&obj->mat_A);
+   HYPRE_IJVector rhs           = hypredrv_VectorSlotIJ(&obj->vec_b);
    void          *native_matrix = NULL, *native_rhs = NULL;
    ASSERT_EQ(HYPRE_IJMatrixGetObject(matrix, &native_matrix), 0);
    ASSERT_EQ(HYPRE_IJVectorGetObject(rhs, &native_rhs), 0);
@@ -649,9 +649,9 @@ test_device_array_ingress_preserves_storage(void)
       HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, rows, bad_columns, values) &
       ERROR_INVALID_VAL);
    ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, NULL) & ERROR_INVALID_VAL);
-   ASSERT_PTR_EQ(obj->mat_A.handle, matrix);
-   ASSERT_PTR_EQ(obj->mat_M.handle, matrix);
-   ASSERT_PTR_EQ(obj->vec_b.handle, rhs);
+   ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_A), matrix);
+   ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_M), matrix);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_b), rhs);
    ASSERT_EQ(hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)native_matrix),
              HYPRE_MEMORY_DEVICE);
    ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)native_rhs),
@@ -661,7 +661,8 @@ test_device_array_ingress_preserves_storage(void)
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
    void *native_solution = NULL;
-   ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_x.handle, &native_solution), 0);
+   ASSERT_EQ(
+      HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_x), &native_solution), 0);
    hypre_Vector *local = hypre_ParVectorLocalVector((hypre_ParVector *)native_solution);
    HYPRE_Complex result[2];
    hypre_TMemcpy(result, hypre_VectorData(local), HYPRE_Complex, 2, HYPRE_MEMORY_HOST,

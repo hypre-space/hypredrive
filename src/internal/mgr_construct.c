@@ -621,8 +621,8 @@ MGRInstallUserCoarseMatrices(HYPRE_Solver precon, MGR_args *args,
       return 0;
 #else
       HYPRE_ParCSRMatrix coarse_par = NULL;
-      if (!args->coarse_schur || !args->coarse_schur[orig_lvl].handle ||
-          HYPRE_IJMatrixGetObject(args->coarse_schur[orig_lvl].handle,
+      if (!args->coarse_schur || !hypredrv_MatrixSlotIJ(&args->coarse_schur[orig_lvl]) ||
+          HYPRE_IJMatrixGetObject(hypredrv_MatrixSlotIJ(&args->coarse_schur[orig_lvl]),
                                   (void **)&coarse_par) ||
           !coarse_par)
       {

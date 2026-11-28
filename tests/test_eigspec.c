@@ -217,7 +217,8 @@ test_EigSpecCompute_preconditioned(void)
       EigSpec_args *args   = &obj->iargs->ls.eigspec;
       args->preconditioned = 1;
       void *matrix_object  = NULL;
-      ASSERT_EQ(HYPRE_IJMatrixGetObject(obj->mat_A.handle, &matrix_object), 0);
+      ASSERT_EQ(
+         HYPRE_IJMatrixGetObject(hypredrv_MatrixSlotIJ(&obj->mat_A), &matrix_object), 0);
       hypre_ParCSRMatrix  *matrix   = (hypre_ParCSRMatrix *)matrix_object;
       HYPRE_MemoryLocation location = hypre_ParCSRMatrixMemoryLocation(matrix);
       HYPRE_Complex       *data     = hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(matrix));
@@ -236,11 +237,14 @@ test_EigSpecCompute_preconditioned(void)
       HYPRE_Real rhs[] = {2.0, 6.0};
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, rhs), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_PreconApply(obj, (HYPRE_Vector)obj->vec_b.handle,
-                                     (HYPRE_Vector)obj->vec_x.handle),
+      ASSERT_EQ(HYPREDRV_PreconApply(obj,
+                                     (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_b),
+                                     (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_x)),
                 ERROR_NONE);
       void *solution_object = NULL;
-      ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_x.handle, &solution_object), 0);
+      ASSERT_EQ(
+         HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_x), &solution_object),
+         0);
       hypre_Vector *solution =
          hypre_ParVectorLocalVector((hypre_ParVector *)solution_object);
       HYPRE_Complex values[2];

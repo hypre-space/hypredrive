@@ -67,7 +67,7 @@ test_failed_default_solution_preserves_borrowed_buffer(void)
    HYPRE_IJVector vector = create_vector(MPI_COMM_SELF, 0, 2, 7.0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)vector), ERROR_NONE);
    ASSERT_TRUE(HYPREDRV_LinearSystemSetSolution(obj, NULL) & ERROR_INVALID_VAL);
-   ASSERT_PTR_EQ(obj->vec_x.handle, vector);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x), vector);
    ASSERT_FALSE(obj->vec_x.owned);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    ASSERT_EQ(HYPRE_IJVectorDestroy(vector), 0);
@@ -78,7 +78,8 @@ test_failed_guess_preserves_installed_vectors(void)
 {
    HYPREDRV_t obj = create_object(MPI_COMM_SELF, 0, 0, 2, 0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-   HYPRE_IJVector old_guess = obj->vec_x0.handle, old_solution = obj->vec_x.handle;
+   HYPRE_IJVector old_guess    = hypredrv_VectorSlotIJ(&obj->vec_x0),
+                  old_solution = hypredrv_VectorSlotIJ(&obj->vec_x);
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)
    const int labels[] = {0, 0};
    ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 2, labels), ERROR_NONE);
@@ -90,8 +91,8 @@ test_failed_guess_preserves_installed_vectors(void)
    test_scratch_path(obj->iargs->ls.x0_filename, sizeof(obj->iargs->ls.x0_filename),
                      "unavailable-guess");
    ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL) & ERROR_FILE_NOT_FOUND);
-   ASSERT_PTR_EQ(obj->vec_x0.handle, old_guess);
-   ASSERT_PTR_EQ(obj->vec_x.handle, old_solution);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x0), old_guess);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x), old_solution);
    ASSERT_TRUE(obj->vec_x0.owned);
    ASSERT_TRUE(obj->vec_x.owned);
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)
@@ -107,14 +108,14 @@ test_reference_alias_survives_solution_replacement(void)
 {
    HYPREDRV_t obj = create_object(MPI_COMM_SELF, 0, 0, 2, 0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-   HYPRE_IJVector reference = obj->vec_x.handle;
+   HYPRE_IJVector reference = hypredrv_VectorSlotIJ(&obj->vec_x);
    void          *native    = NULL;
    ASSERT_EQ(HYPRE_IJVectorGetObject(reference, &native), 0);
    ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)native, 5.0), 0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)reference),
              ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, NULL), ERROR_NONE);
-   ASSERT_PTR_EQ(obj->vec_xref.handle, reference);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), reference);
    HYPRE_Complex *data = hypredrv_IJVectorData(reference, HYPRE_MEMORY_HOST);
    ASSERT_NOT_NULL(data);
    ASSERT_EQ_DOUBLE((double)data[0], 5.0, 0.0);
@@ -133,7 +134,7 @@ test_previous_mode_preserves_borrowed_vectors(void)
    for (size_t p = 0; p < sizeof(locations) / sizeof(locations[0]); p++)
    {
       HYPREDRV_t     obj      = create_object(MPI_COMM_SELF, locations[p], 0, 2, 1);
-      HYPRE_IJVector rhs      = obj->vec_b.handle;
+      HYPRE_IJVector rhs      = hypredrv_VectorSlotIJ(&obj->vec_b);
       HYPRE_IJVector guess    = create_vector(MPI_COMM_SELF, 0, 2, 3.0);
       HYPRE_IJVector solution = create_vector(MPI_COMM_SELF, 0, 2, 7.0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)guess),
@@ -163,9 +164,9 @@ test_alias_ownership_transfers(void)
    for (int library = 0; library < 2; library++)
    {
       HYPREDRV_t     obj = create_object(MPI_COMM_SELF, 0, 0, 2, library);
-      HYPRE_IJVector rhs = obj->vec_b.handle;
+      HYPRE_IJVector rhs = hypredrv_VectorSlotIJ(&obj->vec_b);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-      HYPRE_IJVector shared = obj->vec_x0.handle;
+      HYPRE_IJVector shared = hypredrv_VectorSlotIJ(&obj->vec_x0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)shared),
                 ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)shared), ERROR_NONE);
@@ -177,15 +178,16 @@ test_alias_ownership_transfers(void)
       ASSERT_TRUE(obj->vec_x0.owned);
       ASSERT_FALSE(obj->vec_xref.owned);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-      ASSERT_PTR_EQ(obj->vec_xref.handle, shared);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), shared);
       ASSERT_TRUE(obj->vec_xref.owned);
       HYPRE_Complex *data = hypredrv_IJVectorData(shared, HYPRE_MEMORY_HOST);
       ASSERT_EQ_DOUBLE((double)data[0], 0.0, 0.0);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)obj->vec_b.handle),
+      ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(
+                   obj, (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_b)),
                 ERROR_NONE);
-      ASSERT_EQ(
-         HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)obj->vec_b.handle),
-         ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(
+                   obj, (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_b)),
+                ERROR_NONE);
       ASSERT_EQ(obj->vec_b.owned, !library);
       ASSERT_FALSE(obj->vec_x0.owned);
       ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
@@ -201,7 +203,8 @@ test_input_validation_preserves_vectors(void)
 {
    HYPREDRV_t obj = create_object(MPI_COMM_SELF, 0, 0, 2, 0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-   HYPRE_IJVector old_guess = obj->vec_x0.handle, old_solution = obj->vec_x.handle;
+   HYPRE_IJVector old_guess     = hypredrv_VectorSlotIJ(&obj->vec_x0),
+                  old_solution  = hypredrv_VectorSlotIJ(&obj->vec_x);
    HYPRE_IJVector uninitialized = NULL;
    ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 1, &uninitialized), 0);
    ASSERT_EQ(HYPRE_IJVectorSetObjectType(uninitialized, HYPRE_PARCSR), 0);
@@ -209,12 +212,12 @@ test_input_validation_preserves_vectors(void)
                ERROR_INVALID_VAL);
    ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)uninitialized) &
                ERROR_INVALID_VAL);
-   ASSERT_PTR_EQ(obj->vec_x.handle, old_solution);
-   ASSERT_PTR_EQ(obj->vec_x0.handle, old_guess);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x), old_solution);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x0), old_guess);
    HYPRE_IJVector shifted = create_vector(MPI_COMM_SELF, 1, 2, 6.0);
    ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)shifted) &
                ERROR_INVALID_VAL);
-   ASSERT_PTR_EQ(obj->vec_x.handle, old_solution);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x), old_solution);
    ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)shifted), ERROR_NONE);
    ASSERT_TRUE(HYPREDRV_LinearSystemResetInitialGuess(obj) & ERROR_INVALID_VAL);
    HYPRE_Complex *data = hypredrv_IJVectorData(shifted, HYPRE_MEMORY_HOST);
@@ -242,12 +245,13 @@ test_generated_and_file_guesses(void)
          obj->iargs->ls.init_guess_mode = modes[m];
          ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
          void *native = NULL;
-         ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_x0.handle, &native), 0);
+         ASSERT_EQ(HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_x0), &native),
+                   0);
          ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)native),
                    locations[p] ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST);
          /* Exposing x0 on the host also exercises a copy to a device solution. */
          HYPRE_Complex *data =
-            hypredrv_IJVectorData(obj->vec_x0.handle, HYPRE_MEMORY_HOST);
+            hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_x0), HYPRE_MEMORY_HOST);
          for (int i = 0; i < 2; i++)
          {
             if (modes[m] == 3)
@@ -269,10 +273,10 @@ test_generated_and_file_guesses(void)
       ASSERT_EQ(test_copy_solution_values(obj, &data), ERROR_NONE);
       ASSERT_EQ_DOUBLE((double)data[0], 4.0, 0.0);
       ASSERT_EQ_DOUBLE((double)data[1], 4.0, 0.0);
-      HYPRE_IJVector saved       = obj->vec_x0.handle;
+      HYPRE_IJVector saved = hypredrv_VectorSlotIJ(&obj->vec_x0);
       write_shifted_vector_fixture(prefix, 8.0);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL) & ERROR_INVALID_VAL);
-      ASSERT_PTR_EQ(obj->vec_x0.handle, saved);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x0), saved);
       test_scratch_path(prefix, sizeof(obj->iargs->ls.x0_filename),
                         locations[p] ? "bad-device" : "bad-host");
       char filename[PATH_MAX];
@@ -281,7 +285,7 @@ test_generated_and_file_guesses(void)
       ASSERT_NOT_NULL(file);
       ASSERT_EQ(fclose(file), 0);
       ASSERT_NE(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-      ASSERT_PTR_EQ(obj->vec_x0.handle, saved);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x0), saved);
       ASSERT_EQ(HYPRE_IJVectorDestroy(file_vector), 0);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
@@ -327,7 +331,7 @@ test_rhs_replacement_preserves_retained_aliases(void)
       for (int share_solution = 0; share_solution < 2; share_solution++)
       {
          HYPREDRV_t     obj      = create_object(MPI_COMM_SELF, 0, 0, 2, 0);
-         HYPRE_IJVector original = obj->vec_b.handle;
+         HYPRE_IJVector original = hypredrv_VectorSlotIJ(&obj->vec_b);
          ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)original),
                    ERROR_NONE);
          ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)original),
@@ -350,8 +354,8 @@ test_rhs_replacement_preserves_retained_aliases(void)
             ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)replacement),
                       ERROR_NONE);
          }
-         ASSERT_NULL(obj->vec_xref.handle);
-         ASSERT_PTR_EQ(obj->vec_x0.handle, original);
+         ASSERT_NULL(hypredrv_VectorSlotIJ(&obj->vec_xref));
+         ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x0), original);
          HYPRE_Complex *data = hypredrv_IJVectorData(original, HYPRE_MEMORY_HOST);
          ASSERT_EQ_DOUBLE((double)data[0], 2.0, 0.0);
          ASSERT_EQ(obj->vec_x0.owned, !share_solution);
@@ -386,7 +390,7 @@ static void
 test_rhs_and_reference_validate_input_once(void)
 {
    HYPREDRV_t     obj      = create_object(MPI_COMM_SELF, 0, 0, 2, 0);
-   HYPRE_IJVector original = obj->vec_b.handle;
+   HYPRE_IJVector original = hypredrv_VectorSlotIJ(&obj->vec_b);
    ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)original),
              ERROR_NONE);
    HYPRE_IJVector invalid = NULL;
@@ -409,8 +413,8 @@ test_rhs_and_reference_validate_input_once(void)
    ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)invalid) &
                ERROR_INVALID_VAL);
 #endif
-   ASSERT_PTR_EQ(obj->vec_b.handle, original);
-   ASSERT_PTR_EQ(obj->vec_xref.handle, original);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_b), original);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), original);
    ASSERT_TRUE(obj->vec_b.owned);
    ASSERT_EQ(HYPRE_IJVectorDestroy(invalid), 0);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
@@ -433,20 +437,24 @@ test_configured_rhs_and_reference_storage(void)
       ASSERT_EQ(
          HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, offsets, columns, diagonal),
          ERROR_NONE);
-      ASSERT_EQ(hypredrv_IJMatrixMigrate(obj->mat_A.handle, HYPRE_MEMORY_HOST), 0);
+      ASSERT_EQ(
+         hypredrv_IJMatrixMigrate(hypredrv_MatrixSlotIJ(&obj->mat_A), HYPRE_MEMORY_HOST),
+         0);
       const int modes[] = {0, 1, 3, 4, 99};
       for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
       {
          obj->iargs->ls.rhs_mode = modes[m];
          ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, NULL), ERROR_NONE);
          void *native = NULL;
-         ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_b.handle, &native), 0);
+         ASSERT_EQ(HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_b), &native),
+                   0);
          ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)native),
                    locations[p] ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST);
          HYPRE_Complex *data =
-            hypredrv_IJVectorData(obj->vec_b.handle, HYPRE_MEMORY_HOST);
+            hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_b), HYPRE_MEMORY_HOST);
          HYPRE_Complex *reference =
-            modes[m] == 4 ? hypredrv_IJVectorData(obj->vec_xref.handle, HYPRE_MEMORY_HOST)
+            modes[m] == 4 ? hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_xref),
+                                                  HYPRE_MEMORY_HOST)
                           : NULL;
          for (int i = 0; i < 2; i++)
          {
@@ -457,12 +465,13 @@ test_configured_rhs_and_reference_storage(void)
                ASSERT_TRUE(isfinite((double)data[i]) && fabs((double)data[i]) <= 1.0);
             else ASSERT_EQ_DOUBLE((double)data[i], modes[m] == 0 ? 0.0 : 1.0, 0.0);
          }
-         ASSERT_EQ(HYPRE_IJMatrixGetObject(obj->mat_A.handle, &native), 0);
+         ASSERT_EQ(HYPRE_IJMatrixGetObject(hypredrv_MatrixSlotIJ(&obj->mat_A), &native),
+                   0);
          ASSERT_EQ(hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)native),
                    HYPRE_MEMORY_HOST);
-         HYPRE_IJVector saved_reference = obj->vec_xref.handle;
+         HYPRE_IJVector saved_reference = hypredrv_VectorSlotIJ(&obj->vec_xref);
          ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
-         ASSERT_PTR_EQ(obj->vec_xref.handle, saved_reference);
+         ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), saved_reference);
       }
       HYPRE_IJVector fixture = create_vector(MPI_COMM_SELF, 0, 2, 8.0);
       char          *prefix  = obj->iargs->ls.rhs_filename;
@@ -471,16 +480,16 @@ test_configured_rhs_and_reference_storage(void)
       ASSERT_EQ(HYPRE_IJVectorPrint(fixture, prefix), 0);
       obj->iargs->ls.rhs_mode = 2;
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, NULL), ERROR_NONE);
-      HYPRE_IJVector saved_rhs   = obj->vec_b.handle;
+      HYPRE_IJVector saved_rhs = hypredrv_VectorSlotIJ(&obj->vec_b);
       write_shifted_vector_fixture(prefix, 3.0);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, NULL) & ERROR_INVALID_VAL);
-      ASSERT_PTR_EQ(obj->vec_b.handle, saved_rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_b), saved_rhs);
       ASSERT_EQ(HYPRE_IJVectorPrint(fixture, prefix), 0);
       snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s",
                prefix);
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
       HYPRE_Complex *data =
-         hypredrv_IJVectorData(obj->vec_xref.handle, HYPRE_MEMORY_HOST);
+         hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_xref), HYPRE_MEMORY_HOST);
       ASSERT_EQ_DOUBLE((double)data[0], 8.0, 0.0);
       ASSERT_EQ(HYPRE_IJVectorDestroy(fixture), 0);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
@@ -497,17 +506,17 @@ test_configured_vectors_require_arguments(void)
    ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)rhs), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)rhs),
              ERROR_NONE);
-   HYPRE_IJVector solution                               = obj->vec_x.handle;
+   HYPRE_IJVector solution = hypredrv_VectorSlotIJ(&obj->vec_x);
    uint32_t (*const setters[])(HYPREDRV_t, HYPRE_Vector) = {
       HYPREDRV_LinearSystemSetRHS, HYPREDRV_LinearSystemSetInitialGuess,
       HYPREDRV_LinearSystemSetReferenceSolution};
    for (size_t i = 0; i < sizeof(setters) / sizeof(setters[0]); i++)
    {
       ASSERT_TRUE(setters[i](obj, NULL) & ERROR_INVALID_VAL);
-      ASSERT_PTR_EQ(obj->vec_b.handle, rhs);
-      ASSERT_PTR_EQ(obj->vec_x0.handle, rhs);
-      ASSERT_PTR_EQ(obj->vec_xref.handle, rhs);
-      ASSERT_PTR_EQ(obj->vec_x.handle, solution);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_b), rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x0), rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x), solution);
       ASSERT_TRUE(obj->vec_b.owned);
       ASSERT_FALSE(obj->vec_x0.owned);
       ASSERT_FALSE(obj->vec_xref.owned);
@@ -551,9 +560,9 @@ test_distributed_solution_replacement(void)
       ASSERT_EQ(HYPRE_IJMatrixAssemble(matrix), 0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)matrix), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-      HYPRE_IJVector previous_guess    = obj->vec_x0.handle,
-                     previous_solution = obj->vec_x.handle;
-      HYPRE_IJVector rhs               = obj->vec_b.handle;
+      HYPRE_IJVector previous_guess    = hypredrv_VectorSlotIJ(&obj->vec_x0),
+                     previous_solution = hypredrv_VectorSlotIJ(&obj->vec_x);
+      HYPRE_IJVector rhs               = hypredrv_VectorSlotIJ(&obj->vec_b);
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)rhs),
                 ERROR_NONE);
       const bool rhs_owned = obj->vec_b.owned, guess_owned = obj->vec_x0.owned,
@@ -566,31 +575,31 @@ test_distributed_solution_replacement(void)
       for (size_t i = 0; i < sizeof(setters) / sizeof(setters[0]); i++)
       {
          ASSERT_TRUE(setters[i](obj, NULL) & ERROR_INVALID_VAL);
-         ASSERT_PTR_EQ(obj->vec_b.handle, rhs);
-         ASSERT_PTR_EQ(obj->vec_x0.handle, previous_guess);
-         ASSERT_PTR_EQ(obj->vec_x.handle, previous_solution);
-         ASSERT_PTR_EQ(obj->vec_xref.handle, rhs);
+         ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_b), rhs);
+         ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x0), previous_guess);
+         ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x), previous_solution);
+         ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), rhs);
          ASSERT_EQ(obj->vec_b.owned, rhs_owned);
          ASSERT_EQ(obj->vec_x0.owned, guess_owned);
          ASSERT_EQ(obj->vec_x.owned, solution_owned);
          ASSERT_EQ(obj->vec_xref.owned, reference_owned);
       }
       obj->iargs = saved_args;
-      if (rank == 1) obj->vec_b.handle = NULL;
+      if (rank == 1) obj->vec_b.handle = (HYPRE_Vector)NULL;
       ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL) & ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetSolution(obj, NULL) & ERROR_INVALID_VAL);
-      obj->vec_b.handle = rhs;
-      ASSERT_PTR_EQ(obj->vec_x0.handle, previous_guess);
-      ASSERT_PTR_EQ(obj->vec_x.handle, previous_solution);
+      obj->vec_b.handle = (HYPRE_Vector)rhs;
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x0), previous_guess);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x), previous_solution);
       HYPRE_IJVector external = create_vector(MPI_COMM_WORLD, first, count, 7.0);
       ASSERT_TRUE(
          HYPREDRV_LinearSystemSetInitialGuess(obj, rank ? NULL : (HYPRE_Vector)external) &
          ERROR_INVALID_VAL);
-      ASSERT_PTR_EQ(obj->vec_x0.handle, previous_guess);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x0), previous_guess);
       if (rank == 1)
          hypre_error_w_msg(HYPRE_ERROR_GENERIC, "injected solution construction failure");
       ASSERT_TRUE(HYPREDRV_LinearSystemSetSolution(obj, NULL) & ERROR_HYPRE_INTERNAL);
-      ASSERT_PTR_EQ(obj->vec_x.handle, previous_solution);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_x), previous_solution);
       ASSERT_EQ(HYPRE_GetError(), 0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)external),
                 ERROR_NONE);
@@ -601,36 +610,37 @@ test_distributed_solution_replacement(void)
       if (count) ASSERT_EQ_DOUBLE((double)data[0], 7.0, 0.0);
       /* Local attachment must not require participation from the other ranks. */
       if (!rank)
-         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)obj->vec_x.handle),
+         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(
+                      obj, (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_x)),
                    ERROR_NONE);
       MPI_Barrier(MPI_COMM_WORLD);
       obj->iargs->ls.rhs_mode = 4;
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, NULL), ERROR_NONE);
-      data = hypredrv_IJVectorData(obj->vec_b.handle, HYPRE_MEMORY_HOST);
+      data = hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_b), HYPRE_MEMORY_HOST);
       HYPRE_Complex *reference_values =
-         hypredrv_IJVectorData(obj->vec_xref.handle, HYPRE_MEMORY_HOST);
+         hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_xref), HYPRE_MEMORY_HOST);
       for (int i = 0; i < count; i++)
          ASSERT_EQ_DOUBLE((double)data[i], 2.0 * (double)reference_values[i], 1e-12);
-      HYPRE_IJVector saved_rhs       = obj->vec_b.handle,
-                     saved_reference = obj->vec_xref.handle;
+      HYPRE_IJVector saved_rhs       = hypredrv_VectorSlotIJ(&obj->vec_b),
+                     saved_reference = hypredrv_VectorSlotIJ(&obj->vec_xref);
       obj->iargs->ls.rhs_mode        = rank ? 4 : 0;
       ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, NULL) & ERROR_INVALID_VAL);
-      ASSERT_PTR_EQ(obj->vec_b.handle, saved_rhs);
-      ASSERT_PTR_EQ(obj->vec_xref.handle, saved_reference);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_b), saved_rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), saved_reference);
       char prefix[MAX_FILENAME_LENGTH] = {0};
       if (!rank)
          test_scratch_path(prefix, sizeof(prefix),
                            locations[p] ? "world-rhs-device" : "world-rhs-host");
       MPI_Bcast(prefix, sizeof(prefix), MPI_CHAR, 0, MPI_COMM_WORLD);
-      ASSERT_EQ(HYPRE_IJVectorPrint(obj->vec_b.handle, prefix), 0);
+      ASSERT_EQ(HYPRE_IJVectorPrint(hypredrv_VectorSlotIJ(&obj->vec_b), prefix), 0);
       snprintf(obj->iargs->ls.rhs_filename, sizeof(obj->iargs->ls.rhs_filename), "%s",
                prefix);
       obj->iargs->ls.rhs_mode = 2;
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, NULL), ERROR_NONE);
-      saved_rhs           = obj->vec_b.handle;
+      saved_rhs           = hypredrv_VectorSlotIJ(&obj->vec_b);
       obj->iargs->ls.type = rank ? 1 : 3;
       ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, NULL) & ERROR_INVALID_VAL);
-      ASSERT_PTR_EQ(obj->vec_b.handle, saved_rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_b), saved_rhs);
       obj->iargs->ls.type = 1;
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)saved_rhs),
                 ERROR_NONE);
@@ -639,10 +649,10 @@ test_distributed_solution_replacement(void)
       if (!rank) obj->iargs->ls.xref_filename[0] = '\0';
       ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL) &
                   ERROR_INVALID_VAL);
-      ASSERT_PTR_EQ(obj->vec_xref.handle, saved_rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), saved_rhs);
       obj->iargs->ls.xref_filename[0] = '\0';
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
-      ASSERT_PTR_EQ(obj->vec_xref.handle, saved_rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), saved_rhs);
       snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s",
                prefix);
 
@@ -707,7 +717,8 @@ test_distributed_solution_replacement(void)
       snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s",
                file_prefixes[0]);
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
-      data = hypredrv_IJVectorData(obj->vec_xref.handle, HYPRE_MEMORY_HOST);
+      data =
+         hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_xref), HYPRE_MEMORY_HOST);
       for (int i = 0; i < count; i++) ASSERT_EQ_DOUBLE((double)data[i], 5.0, 0.0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)saved_rhs),
                 ERROR_NONE);
@@ -718,12 +729,13 @@ test_distributed_solution_replacement(void)
                            "injected reference construction failure");
       ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL) &
                   ERROR_HYPRE_INTERNAL);
-      ASSERT_PTR_EQ(obj->vec_b.handle, saved_rhs);
-      ASSERT_PTR_EQ(obj->vec_xref.handle, saved_rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_b), saved_rhs);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_xref), saved_rhs);
       ASSERT_EQ(HYPRE_GetError(), 0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
       if (!rank)
-         ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)obj->vec_b.handle),
+         ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(
+                      obj, (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_b)),
                    ERROR_NONE);
       MPI_Barrier(MPI_COMM_WORLD);
       HYPRE_IJVector shifted = create_vector(MPI_COMM_WORLD, first + 2, count, 2.0);
@@ -750,7 +762,7 @@ test_solution_values_preserve_storage(void)
    for (size_t p = 0; p < sizeof(locations) / sizeof(locations[0]); p++)
    {
       HYPREDRV_t     obj = create_object(MPI_COMM_SELF, locations[p], 0, 2, 1);
-      HYPRE_IJVector rhs = obj->vec_b.handle, solution = NULL;
+      HYPRE_IJVector rhs = hypredrv_VectorSlotIJ(&obj->vec_b), solution = NULL;
       for (size_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c++)
       {
          HYPRE_IJVector previous = solution;

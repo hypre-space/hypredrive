@@ -33,11 +33,13 @@ read_test_configured_matrix(MPI_Comm comm, const LS_args *args, HYPRE_IJMatrix m
       .comm  = comm,
       .iargs = inputs,
       .stats = stats,
-      .mat_A = {main ? main : *output, !main},
-      .mat_M = {main ? *output : NULL, main && *output != main}};
+      .mat_A = {(HYPRE_Matrix)(main ? main : *output), !main, HYPREDRV_INTERFACE_IJ},
+      .mat_M = {(HYPRE_Matrix)(main ? *output : NULL), main && *output != main,
+                HYPREDRV_INTERFACE_IJ}};
    if (main) hypredrv_LinearSystemSetPrecMatrix(&fixture, NULL);
    else hypredrv_LinearSystemReadMatrix(&fixture);
-   *output = main ? fixture.mat_M.handle : fixture.mat_A.handle;
+   *output = main ? hypredrv_MatrixSlotIJ(&fixture.mat_M)
+                  : hypredrv_MatrixSlotIJ(&fixture.mat_A);
    free(inputs);
 }
 

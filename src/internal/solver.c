@@ -19,14 +19,19 @@
 #if !HYPRE_CHECK_MIN_VERSION(30100, 1)
 #include "_hypre_utilities.h" // for hypre_Solver
 #endif
+#include "internal/algebra.h"
 #include "internal/gen_macros.h"
 #include "internal/linsys.h"
 #include "internal/presets.h"
+#include "internal/structured.h"
 #include "logging.h"
+#if HYPREDRV_HAVE_NATIVE_STRUCT
+#include "HYPRE_sstruct_ls.h"
+#include "HYPRE_struct_ls.h"
+#endif
 
 static HYPRE_Int
-PreconSetupNoop(HYPRE_Solver solver, HYPRE_ParCSRMatrix A, HYPRE_ParVector b,
-                HYPRE_ParVector x)
+PreconSetupNoop(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x)
 {
    (void)solver;
    (void)A;
@@ -47,18 +52,36 @@ typedef struct SolverOps_struct
    YAMLGetValidKeysFunc   get_keys;
    YAMLGetValidValuesFunc get_values;
    const FieldOffsetMap  *fields;
-   void (*create)(MPI_Comm, const solver_args *, HYPRE_Solver *);
-   HYPRE_Int (*set_precond)(HYPRE_Solver, HYPRE_PtrToParSolverFcn,
-                            HYPRE_PtrToParSolverFcn, HYPRE_Solver);
-   HYPRE_Int (*setup)(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector, HYPRE_ParVector);
-   HYPRE_Int (*solve)(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector, HYPRE_ParVector);
-   HYPRE_Int (*destroy)(HYPRE_Solver);
-   HYPRE_Int (*set_reference)(HYPRE_Solver, HYPRE_ParVector);
+   /* Krylov constructors and destructors are storage-specific, so both take
+    * the interface the runtime is bound to. Everything else is generic. */
+   void (*create)(MPI_Comm, hypredrv_Interface, const solver_args *, HYPRE_Solver *);
+   HYPRE_PtrToSolverFcn setup;
+   HYPRE_PtrToSolverFcn solve;
+   HYPRE_Int (*destroy)(hypredrv_Interface, HYPRE_Solver);
    HYPRE_Int (*set_tol)(HYPRE_Solver, HYPRE_Real);
    HYPRE_Int (*get_num_iterations)(HYPRE_Solver, HYPRE_Int *);
+   /* Optional capabilities. Krylov methods take a preconditioner and report
+    * their own convergence; standalone native methods do neither, and their
+    * status is the verified residual recorded by the shared solve routine. */
+   HYPRE_Int (*set_precond)(HYPRE_Solver, HYPRE_PtrToSolverFcn, HYPRE_PtrToSolverFcn,
+                            HYPRE_Solver);
    HYPRE_Int (*get_converged)(HYPRE_Solver, HYPRE_Int *);
    HYPRE_Int (*get_final_rel_res_norm)(HYPRE_Solver, HYPRE_Real *);
+   HYPRE_Int (*set_reference)(HYPRE_Solver, HYPRE_ParVector); /* ParCSR GMRES only */
+   /* Standalone native methods: option validation, operator admission and the
+    * one interface the method runs on. */
+   const char *(*args_problem)(const solver_args *);
+   const char *(*matrix_problem)(HYPRE_Matrix);
+   hypredrv_Interface native_interface;
+   const char        *name;
 } SolverOps;
+
+/* A method without a preconditioner hook is a standalone native solver. */
+static bool
+SolverOpsStandalone(const SolverOps *ops)
+{
+   return (bool)(ops->set_precond == NULL);
+}
 
 struct hypredrv_Solver_struct
 {
@@ -66,6 +89,15 @@ struct hypredrv_Solver_struct
    HYPRE_Solver     native;
    MPI_Comm         comm;
    solver_t         method;
+   hypredrv_Interface kind; /* interface of every operand, fixed at creation */
+   /* Private copy of the method arguments: a standalone native object is
+    * recreated from it before a repeated setup. */
+   solver_args args;
+   /* Standalone native state: whether native setup has run on this object,
+    * and the stopping options that qualify the verified-residual status. */
+   bool      native_setup_done;
+   bool      rel_change;
+   HYPRE_Int max_iter;
    /* Relative tolerance of the configured stopping rule, or a negative value
     * when stricter criteria (min_iter, non-L2 norm, relative change, residual,
     * or convergence-factor tolerances) make the L2 residual alone an
@@ -74,10 +106,12 @@ struct hypredrv_Solver_struct
    /* Set by SolverSolve when the Krylov state is inconsistent (flag zero, or a
     * final norm above tolerance, e.g. after an early exit from an exact start
     * that leaves the previous solve's counters behind) and the verified L2
-    * relative residual meets convergence_tol without error. */
+    * relative residual meets convergence_tol without error. For a standalone
+    * native method this is the convergence status itself. */
    bool converged_by_residual;
    /* Verified L2 relative residual recorded alongside converged_by_residual,
-    * or negative when the Krylov solver's own final norm is authoritative. */
+    * or negative when the Krylov solver's own final norm is authoritative.
+    * Standalone native methods always report this value after a solve. */
    HYPRE_Real verified_rel_norm;
 };
 
@@ -107,6 +141,17 @@ SolverConvergenceTolerance(solver_t method, const solver_args *args)
                  args->bicgstab.conv_fac_tol > 0.0)
                    ? -1.0
                    : args->bicgstab.relative_tol;
+      /* Standalone native methods always converge on the verified residual. */
+      case SOLVER_PFMG:
+         return args->pfmg.relative_tol;
+      case SOLVER_SMG:
+         return args->smg.relative_tol;
+      case SOLVER_SYSPFMG:
+         return args->syspfmg.relative_tol;
+      case SOLVER_SPLIT:
+         return args->split.relative_tol;
+      case SOLVER_SSAMG:
+         return args->ssamg.relative_tol;
       default:
          return -1.0;
    }
@@ -120,6 +165,63 @@ typedef struct NestedKrylovRuntime_struct
    HYPRE_Precon     precon;
    HYPRE_Matrix     setup_matrix;
 } NestedKrylovRuntime;
+
+/* Storage-specific Krylov constructors and destructors. The family is bound
+ * once, at creation; setup, solve, setters and queries are hypre's generic
+ * Krylov entry points. Typed temporaries avoid casting output pointers. */
+#if HYPREDRV_HAVE_NATIVE_STRUCT
+#define SOLVER_DEFINE_KRYLOV_FAMILY(_Name)                                  \
+   static HYPRE_Solver SolverKrylov##_Name##Create(MPI_Comm           comm, \
+                                                   hypredrv_Interface kind) \
+   {                                                                        \
+      if (kind == HYPREDRV_INTERFACE_STRUCT)                                \
+      {                                                                     \
+         HYPRE_StructSolver solver = NULL;                                  \
+         HYPRE_Struct##_Name##Create(comm, &solver);                        \
+         return (HYPRE_Solver)solver;                                       \
+      }                                                                     \
+      if (kind == HYPREDRV_INTERFACE_SSTRUCT)                               \
+      {                                                                     \
+         HYPRE_SStructSolver solver = NULL;                                 \
+         HYPRE_SStruct##_Name##Create(comm, &solver);                       \
+         return (HYPRE_Solver)solver;                                       \
+      }                                                                     \
+      HYPRE_Solver solver = NULL;                                           \
+      HYPRE_ParCSR##_Name##Create(comm, &solver);                           \
+      return solver;                                                        \
+   }                                                                        \
+   static HYPRE_Int SolverKrylov##_Name##Destroy(hypredrv_Interface kind,   \
+                                                 HYPRE_Solver       solver) \
+   {                                                                        \
+      if (kind == HYPREDRV_INTERFACE_STRUCT)                                \
+         return HYPRE_Struct##_Name##Destroy((HYPRE_StructSolver)solver);   \
+      if (kind == HYPREDRV_INTERFACE_SSTRUCT)                               \
+         return HYPRE_SStruct##_Name##Destroy((HYPRE_SStructSolver)solver); \
+      return HYPRE_ParCSR##_Name##Destroy(solver);                          \
+   }
+#else
+#define SOLVER_DEFINE_KRYLOV_FAMILY(_Name)                                           \
+   static HYPRE_Solver SolverKrylov##_Name##Create(MPI_Comm           comm,          \
+                                                   hypredrv_Interface kind)          \
+   {                                                                                 \
+      HYPRE_Solver solver = NULL;                                                    \
+      if (kind == HYPREDRV_INTERFACE_IJ) HYPRE_ParCSR##_Name##Create(comm, &solver); \
+      return solver;                                                                 \
+   }                                                                                 \
+   static HYPRE_Int SolverKrylov##_Name##Destroy(hypredrv_Interface kind,            \
+                                                 HYPRE_Solver       solver)          \
+   {                                                                                 \
+      (void)kind;                                                                    \
+      return HYPRE_ParCSR##_Name##Destroy(solver);                                   \
+   }
+#endif
+
+// clang-format off
+SOLVER_DEFINE_KRYLOV_FAMILY(PCG)
+SOLVER_DEFINE_KRYLOV_FAMILY(GMRES)
+SOLVER_DEFINE_KRYLOV_FAMILY(FlexGMRES)
+SOLVER_DEFINE_KRYLOV_FAMILY(BiCGSTAB)
+// clang-format on
 
 #define PCG_FIELDS(_X, _p)                                   \
    _X(_p, max_iter, hypredrv_FieldTypeNonNegIntSet, 100)     \
@@ -161,12 +263,14 @@ hypredrv_PCGGetValidValues(const char *key)
 }
 
 static void
-SolverPCGCreate(MPI_Comm comm, const solver_args *options, HYPRE_Solver *solver_ptr)
+SolverPCGCreate(MPI_Comm comm, hypredrv_Interface kind, const solver_args *options,
+                HYPRE_Solver *solver_ptr)
 {
    const PCG_args *args   = &options->pcg;
-   HYPRE_Solver    solver = NULL;
+   HYPRE_Solver    solver = SolverKrylovPCGCreate(comm, kind);
 
-   HYPRE_ParCSRPCGCreate(comm, &solver);
+   *solver_ptr = NULL;
+   if (!solver) return;
    HYPRE_PCGSetMaxIter(solver, args->max_iter);
    HYPRE_PCGSetTwoNorm(solver, args->two_norm);
    HYPRE_PCGSetStopCrit(solver, args->stop_crit);
@@ -224,12 +328,14 @@ hypredrv_GMRESGetValidValues(const char *key)
 }
 
 static void
-SolverGMRESCreate(MPI_Comm comm, const solver_args *options, HYPRE_Solver *solver_ptr)
+SolverGMRESCreate(MPI_Comm comm, hypredrv_Interface kind, const solver_args *options,
+                  HYPRE_Solver *solver_ptr)
 {
    const GMRES_args *args   = &options->gmres;
-   HYPRE_Solver      solver = NULL;
+   HYPRE_Solver      solver = SolverKrylovGMRESCreate(comm, kind);
 
-   HYPRE_ParCSRGMRESCreate(comm, &solver);
+   *solver_ptr = NULL;
+   if (!solver) return;
    HYPRE_GMRESSetMinIter(solver, args->min_iter);
    HYPRE_GMRESSetMaxIter(solver, args->max_iter);
    HYPRE_GMRESSetStopCrit(solver, args->stop_crit);
@@ -272,12 +378,14 @@ SolverFGMRESSetDefaults(solver_args *args)
 // clang-format on
 
 static void
-SolverFGMRESCreate(MPI_Comm comm, const solver_args *options, HYPRE_Solver *solver_ptr)
+SolverFGMRESCreate(MPI_Comm comm, hypredrv_Interface kind, const solver_args *options,
+                   HYPRE_Solver *solver_ptr)
 {
    const FGMRES_args *args   = &options->fgmres;
-   HYPRE_Solver       solver = NULL;
+   HYPRE_Solver       solver = SolverKrylovFlexGMRESCreate(comm, kind);
 
-   HYPRE_ParCSRFlexGMRESCreate(comm, &solver);
+   *solver_ptr = NULL;
+   if (!solver) return;
    HYPRE_FlexGMRESSetMinIter(solver, args->min_iter);
    HYPRE_FlexGMRESSetMaxIter(solver, args->max_iter);
    HYPRE_FlexGMRESSetKDim(solver, args->krylov_dim);
@@ -317,12 +425,14 @@ SolverBiCGSTABSetDefaults(solver_args *args)
 // clang-format on
 
 static void
-SolverBiCGSTABCreate(MPI_Comm comm, const solver_args *options, HYPRE_Solver *solver_ptr)
+SolverBiCGSTABCreate(MPI_Comm comm, hypredrv_Interface kind, const solver_args *options,
+                     HYPRE_Solver *solver_ptr)
 {
    const BiCGSTAB_args *args   = &options->bicgstab;
-   HYPRE_Solver         solver = NULL;
+   HYPRE_Solver         solver = SolverKrylovBiCGSTABCreate(comm, kind);
 
-   HYPRE_ParCSRBiCGSTABCreate(comm, &solver);
+   *solver_ptr = NULL;
+   if (!solver) return;
    HYPRE_BiCGSTABSetMinIter(solver, args->min_iter);
    HYPRE_BiCGSTABSetMaxIter(solver, args->max_iter);
    HYPRE_BiCGSTABSetStopCrit(solver, args->stop_crit);
@@ -342,6 +452,50 @@ SolverBiCGSTABGetConverged(HYPRE_Solver solver, HYPRE_Int *converged)
    return hypre_BiCGSTABGetConverged(solver, converged);
 }
 
+/* Standalone native methods: role-bound thunks over the shared implementation
+ * in structured.c. */
+#define SOLVER_DEFINE_STANDALONE(_Name, _field)                                          \
+   static void Solver##_Name##SetDefaults(solver_args *args)                             \
+   {                                                                                     \
+      hypredrv_##_Name##SetDefaultArgs(&args->_field, HYPREDRV_STRUCTURED_SOLVER);       \
+   }                                                                                     \
+   static void Solver##_Name##Create(MPI_Comm comm, hypredrv_Interface kind,             \
+                                     const solver_args *args, HYPRE_Solver *solver)      \
+   {                                                                                     \
+      (void)kind;                                                                        \
+      hypredrv_##_Name##Create(comm, &args->_field, HYPREDRV_STRUCTURED_SOLVER, solver); \
+   }                                                                                     \
+   static HYPRE_Int Solver##_Name##Destroy(hypredrv_Interface kind, HYPRE_Solver solver) \
+   {                                                                                     \
+      (void)kind;                                                                        \
+      return hypredrv_##_Name##Destroy(solver);                                          \
+   }                                                                                     \
+   static const char *Solver##_Name##ArgsProblem(const solver_args *args)                \
+   {                                                                                     \
+      return hypredrv_##_Name##ArgsProblem(&args->_field, HYPREDRV_STRUCTURED_SOLVER);   \
+   }
+
+// clang-format off
+SOLVER_DEFINE_STANDALONE(PFMG, pfmg)
+SOLVER_DEFINE_STANDALONE(SMG, smg)
+SOLVER_DEFINE_STANDALONE(SysPFMG, syspfmg)
+SOLVER_DEFINE_STANDALONE(Split, split)
+SOLVER_DEFINE_STANDALONE(SSAMG, ssamg)
+// clang-format on
+
+#define SOLVER_STANDALONE_OPS(_Name, _yaml, _interface, _matrix_problem)               \
+   {                                                                                   \
+      .set_defaults = Solver##_Name##SetDefaults,                                      \
+      .get_keys     = hypredrv_##_Name##GetValidKeys,                                  \
+      .get_values   = hypredrv_##_Name##GetValidValues,                                \
+      .fields = hypredrv_##_Name##FieldOffsetMap, .create = Solver##_Name##Create,     \
+      .setup = hypredrv_##_Name##Setup, .solve = hypredrv_##_Name##Solve,              \
+      .destroy = Solver##_Name##Destroy, .set_tol = hypredrv_##_Name##SetTol,          \
+      .get_num_iterations = hypredrv_##_Name##GetNumIterations,                        \
+      .args_problem = Solver##_Name##ArgsProblem, .matrix_problem = (_matrix_problem), \
+      .native_interface = (_interface), .name = (_yaml),                               \
+   }
+
 static const SolverOps solver_ops[] = {
    [SOLVER_PCG] =
       {
@@ -350,14 +504,15 @@ static const SolverOps solver_ops[] = {
          .get_values             = hypredrv_PCGGetValidValues,
          .fields                 = PCG_field_offset_map,
          .create                 = SolverPCGCreate,
-         .set_precond            = HYPRE_ParCSRPCGSetPrecond,
-         .setup                  = HYPRE_ParCSRPCGSetup,
-         .solve                  = HYPRE_ParCSRPCGSolve,
-         .destroy                = HYPRE_ParCSRPCGDestroy,
+         .set_precond            = HYPRE_PCGSetPrecond,
+         .setup                  = HYPRE_PCGSetup,
+         .solve                  = HYPRE_PCGSolve,
+         .destroy                = SolverKrylovPCGDestroy,
          .set_tol                = HYPRE_PCGSetTol,
          .get_num_iterations     = HYPRE_PCGGetNumIterations,
          .get_converged          = HYPRE_PCGGetConverged,
          .get_final_rel_res_norm = HYPRE_PCGGetFinalRelativeResidualNorm,
+         .name                   = "pcg",
       },
    [SOLVER_GMRES] =
       {
@@ -366,10 +521,10 @@ static const SolverOps solver_ops[] = {
          .get_values   = hypredrv_GMRESGetValidValues,
          .fields       = GMRES_field_offset_map,
          .create       = SolverGMRESCreate,
-         .set_precond  = HYPRE_ParCSRGMRESSetPrecond,
-         .setup        = HYPRE_ParCSRGMRESSetup,
-         .solve        = HYPRE_ParCSRGMRESSolve,
-         .destroy      = HYPRE_ParCSRGMRESDestroy,
+         .set_precond  = HYPRE_GMRESSetPrecond,
+         .setup        = HYPRE_GMRESSetup,
+         .solve        = HYPRE_GMRESSolve,
+         .destroy      = SolverKrylovGMRESDestroy,
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)
          .set_reference = HYPRE_ParCSRGMRESSetRefSolution,
 #endif
@@ -377,6 +532,7 @@ static const SolverOps solver_ops[] = {
          .get_num_iterations     = HYPRE_GMRESGetNumIterations,
          .get_converged          = HYPRE_GMRESGetConverged,
          .get_final_rel_res_norm = HYPRE_GMRESGetFinalRelativeResidualNorm,
+         .name                   = "gmres",
       },
    [SOLVER_FGMRES] =
       {
@@ -385,14 +541,15 @@ static const SolverOps solver_ops[] = {
          .get_values             = hypredrv_FGMRESGetValidValues,
          .fields                 = FGMRES_field_offset_map,
          .create                 = SolverFGMRESCreate,
-         .set_precond            = HYPRE_ParCSRFlexGMRESSetPrecond,
-         .setup                  = HYPRE_ParCSRFlexGMRESSetup,
-         .solve                  = HYPRE_ParCSRFlexGMRESSolve,
-         .destroy                = HYPRE_ParCSRFlexGMRESDestroy,
+         .set_precond            = HYPRE_FlexGMRESSetPrecond,
+         .setup                  = HYPRE_FlexGMRESSetup,
+         .solve                  = HYPRE_FlexGMRESSolve,
+         .destroy                = SolverKrylovFlexGMRESDestroy,
          .set_tol                = HYPRE_FlexGMRESSetTol,
          .get_num_iterations     = HYPRE_FlexGMRESGetNumIterations,
          .get_converged          = HYPRE_FlexGMRESGetConverged,
          .get_final_rel_res_norm = HYPRE_FlexGMRESGetFinalRelativeResidualNorm,
+         .name                   = "fgmres",
       },
    [SOLVER_BICGSTAB] =
       {
@@ -401,15 +558,24 @@ static const SolverOps solver_ops[] = {
          .get_values             = hypredrv_BiCGSTABGetValidValues,
          .fields                 = BiCGSTAB_field_offset_map,
          .create                 = SolverBiCGSTABCreate,
-         .set_precond            = HYPRE_ParCSRBiCGSTABSetPrecond,
-         .setup                  = HYPRE_ParCSRBiCGSTABSetup,
-         .solve                  = HYPRE_ParCSRBiCGSTABSolve,
-         .destroy                = HYPRE_ParCSRBiCGSTABDestroy,
+         .set_precond            = HYPRE_BiCGSTABSetPrecond,
+         .setup                  = HYPRE_BiCGSTABSetup,
+         .solve                  = HYPRE_BiCGSTABSolve,
+         .destroy                = SolverKrylovBiCGSTABDestroy,
          .set_tol                = HYPRE_BiCGSTABSetTol,
          .get_num_iterations     = HYPRE_BiCGSTABGetNumIterations,
          .get_converged          = SolverBiCGSTABGetConverged,
          .get_final_rel_res_norm = HYPRE_BiCGSTABGetFinalRelativeResidualNorm,
+         .name                   = "bicgstab",
       },
+   [SOLVER_PFMG] = SOLVER_STANDALONE_OPS(PFMG, "pfmg", HYPREDRV_INTERFACE_STRUCT, NULL),
+   [SOLVER_SMG]  = SOLVER_STANDALONE_OPS(SMG, "smg", HYPREDRV_INTERFACE_STRUCT, NULL),
+   [SOLVER_SYSPFMG] = SOLVER_STANDALONE_OPS(
+      SysPFMG, "syspfmg", HYPREDRV_INTERFACE_SSTRUCT, hypredrv_SysPFMGMatrixProblem),
+   [SOLVER_SPLIT] =
+      SOLVER_STANDALONE_OPS(Split, "split", HYPREDRV_INTERFACE_SSTRUCT, NULL),
+   [SOLVER_SSAMG] = SOLVER_STANDALONE_OPS(SSAMG, "ssamg", HYPREDRV_INTERFACE_SSTRUCT,
+                                          hypredrv_SSAMGMatrixProblem),
 };
 
 static const SolverOps *
@@ -428,10 +594,11 @@ StrIntMapArray
 hypredrv_SolverGetValidTypeIntMap(void)
 {
    static StrIntMap map[] = {
-      {"pcg", (int)SOLVER_PCG},
-      {"gmres", (int)SOLVER_GMRES},
-      {"fgmres", (int)SOLVER_FGMRES},
-      {"bicgstab", (int)SOLVER_BICGSTAB},
+      {"pcg", (int)SOLVER_PCG},         {"gmres", (int)SOLVER_GMRES},
+      {"fgmres", (int)SOLVER_FGMRES},   {"bicgstab", (int)SOLVER_BICGSTAB},
+      {"pfmg", (int)SOLVER_PFMG},       {"smg", (int)SOLVER_SMG},
+      {"syspfmg", (int)SOLVER_SYSPFMG}, {"split", (int)SOLVER_SPLIT},
+      {"ssamg", (int)SOLVER_SSAMG},
    };
 
    return STR_INT_MAP_ARRAY_CREATE(map);
@@ -447,6 +614,36 @@ hypredrv_SolverGetValidKeys(void)
       keys[i] = methods.data[i].str;
    }
    return STR_ARRAY_CREATE(keys);
+}
+
+hypredrv_Interface
+hypredrv_SolverMethodInterface(solver_t method, bool *standalone)
+{
+   const SolverOps *ops           = SolverOpsLookup(method);
+   bool             is_standalone = (bool)(ops && SolverOpsStandalone(ops));
+   if (standalone) *standalone = is_standalone;
+   return is_standalone ? ops->native_interface : HYPREDRV_INTERFACE_IJ;
+}
+
+const char *
+hypredrv_SolverMethodName(solver_t method)
+{
+   const SolverOps *ops = SolverOpsLookup(method);
+   return ops ? ops->name : "unknown";
+}
+
+const char *
+hypredrv_SolverArgsProblem(solver_t method, const solver_args *args)
+{
+   const SolverOps *ops = SolverOpsLookup(method);
+   return (ops && ops->args_problem && args) ? ops->args_problem(args) : NULL;
+}
+
+const char *
+hypredrv_SolverMatrixProblem(solver_t method, HYPRE_Matrix matrix)
+{
+   const SolverOps *ops = SolverOpsLookup(method);
+   return (ops && ops->matrix_problem && matrix) ? ops->matrix_problem(matrix) : NULL;
 }
 
 /*-----------------------------------------------------------------------------
@@ -564,6 +761,21 @@ SolverSetScalarDefaults(const SolverOps *ops, solver_t method, solver_args *args
       case SOLVER_BICGSTAB:
          args->bicgstab.print_level = 0;
          break;
+      case SOLVER_PFMG:
+         args->pfmg.print_level = 0;
+         break;
+      case SOLVER_SMG:
+         args->smg.print_level = 0;
+         break;
+      case SOLVER_SYSPFMG:
+         args->syspfmg.print_level = 0;
+         break;
+      case SOLVER_SPLIT:
+         args->split.print_level = 0;
+         break;
+      case SOLVER_SSAMG:
+         args->ssamg.print_level = 0;
+         break;
    }
 }
 
@@ -666,6 +878,21 @@ hypredrv_SolverArgsSetRelativeTol(solver_t method, solver_args *args, HYPRE_Real
       case SOLVER_BICGSTAB:
          args->bicgstab.relative_tol = tol;
          break;
+      case SOLVER_PFMG:
+         args->pfmg.relative_tol = tol;
+         break;
+      case SOLVER_SMG:
+         args->smg.relative_tol = tol;
+         break;
+      case SOLVER_SYSPFMG:
+         args->syspfmg.relative_tol = tol;
+         break;
+      case SOLVER_SPLIT:
+         args->split.relative_tol = tol;
+         break;
+      case SOLVER_SSAMG:
+         args->ssamg.relative_tol = tol;
+         break;
       default:
          break;
    }
@@ -676,6 +903,8 @@ hypredrv_SolverSetRelativeTol(hypredrv_Solver *solver, HYPRE_Real tol)
 {
    if (!solver) return;
    solver->ops->set_tol(solver->native, tol);
+   /* A recreated native hierarchy is configured from the private arguments. */
+   hypredrv_SolverArgsSetRelativeTol(solver->method, &solver->args, tol);
    /* Keep the "other criteria active" sentinel (negative) untouched. */
    if (solver->convergence_tol >= 0.0) solver->convergence_tol = tol;
 }
@@ -685,8 +914,8 @@ hypredrv_SolverSetRelativeTol(hypredrv_Solver *solver, HYPRE_Real tol)
  *-----------------------------------------------------------------------------*/
 
 void
-hypredrv_SolverCreate(MPI_Comm comm, solver_t method, const solver_args *args,
-                      hypredrv_Solver **output)
+hypredrv_SolverCreateForInterface(MPI_Comm comm, hypredrv_Interface kind, solver_t method,
+                                  const solver_args *args, hypredrv_Solver **output)
 {
    if (output) *output = NULL;
    if (!output || !args)
@@ -707,13 +936,44 @@ hypredrv_SolverCreate(MPI_Comm comm, solver_t method, const solver_args *args,
                     "solver create failed: invalid solver method=%d", (int)method);
       return;
    }
+   bool standalone = SolverOpsStandalone(ops);
+   if (!hypredrv_InterfaceIsAvailable(kind) ||
+       (standalone && ops->native_interface != kind))
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      if (standalone && ops->native_interface != kind)
+         hypredrv_ErrorMsgAdd("Solver '%s' requires linear_system.interface: %s "
+                              "(the bound interface is '%s')",
+                              ops->name, hypredrv_InterfaceName(ops->native_interface),
+                              hypredrv_InterfaceName(kind));
+      else
+         hypredrv_ErrorMsgAdd("linear_system.interface: %s requires hypre >= 3.0.0",
+                              hypredrv_InterfaceName(kind));
+      return;
+   }
+   const char *problem = ops->args_problem ? ops->args_problem(args) : NULL;
+   if (problem)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd("solver.%s: %s", ops->name, problem);
+      return;
+   }
    hypredrv_Solver *solver = hypredrv_Calloc(1, sizeof(*solver), "solver runtime");
    if (!solver) return;
-   solver->ops             = ops;
-   solver->comm            = comm;
-   solver->method          = method;
-   solver->convergence_tol = SolverConvergenceTolerance(method, args);
-   ops->create(comm, args, &solver->native);
+   solver->ops               = ops;
+   solver->comm              = comm;
+   solver->method            = method;
+   solver->kind              = kind;
+   solver->args              = *args;
+   solver->convergence_tol   = SolverConvergenceTolerance(method, args);
+   solver->verified_rel_norm = -1.0;
+   if (standalone)
+   {
+      /* Every native argument type starts with the shared stopping options. */
+      solver->max_iter   = args->pfmg.max_iter;
+      solver->rel_change = (bool)(method != SOLVER_SPLIT && args->pfmg.rel_change);
+   }
+   ops->create(comm, kind, args, &solver->native);
    hypredrv_HypreConsumeErrors(comm);
    if (hypredrv_ErrorCodeActive() || !solver->native)
    {
@@ -722,22 +982,142 @@ hypredrv_SolverCreate(MPI_Comm comm, solver_t method, const solver_args *args,
          hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
          hypredrv_ErrorMsgAdd("Solver creation returned no native solver");
       }
-      if (solver->native) ops->destroy(solver->native);
+      if (solver->native) ops->destroy(kind, solver->native);
       free(solver);
       return;
    }
    *output = solver;
 }
 
-/* GMRES alone uses this optional capability. Clearing a reference must also
- * clear the native pointer, so a replaced vector cannot leave a stale borrower. */
-static void
-SolverSetReference(hypredrv_Solver *solver, HYPRE_IJVector reference)
+void
+hypredrv_SolverCreate(MPI_Comm comm, solver_t method, const solver_args *args,
+                      hypredrv_Solver **output)
 {
-   if (!solver->ops->set_reference) return;
+   hypredrv_SolverCreateForInterface(comm, HYPREDRV_INTERFACE_IJ, method, args, output);
+}
+
+bool
+hypredrv_SolverIsStandalone(const hypredrv_Solver *solver)
+{
+   return (bool)(solver && SolverOpsStandalone(solver->ops));
+}
+
+/* ParCSR GMRES alone uses this optional capability. Clearing a reference must
+ * also clear the native pointer, so a replaced vector cannot leave a stale
+ * borrower. Native families leave the hook unbound: hypredrive computes their
+ * reference errors itself. */
+static void
+SolverSetReference(hypredrv_Solver *solver, HYPRE_Vector reference)
+{
+   if (!solver->ops->set_reference || solver->kind != HYPREDRV_INTERFACE_IJ) return;
    void *object = NULL;
-   if (reference) HYPRE_IJVectorGetObject(reference, &object);
+   if (reference) HYPRE_IJVectorGetObject((HYPRE_IJVector)reference, &object);
    solver->ops->set_reference(solver->native, (HYPRE_ParVector)object);
+}
+
+/* Operands hypre's solver entry points take: the ParCSR objects behind IJ
+ * handles, or the Struct/SStruct handles themselves. */
+static void
+SolverNativeOperands(hypredrv_Interface kind, HYPRE_Matrix A, HYPRE_Vector b,
+                     HYPRE_Vector x, HYPRE_Matrix *matrix, HYPRE_Vector *rhs,
+                     HYPRE_Vector *solution)
+{
+   if (kind != HYPREDRV_INTERFACE_IJ)
+   {
+      *matrix   = A;
+      *rhs      = b;
+      *solution = x;
+      return;
+   }
+   void *object_A = NULL, *object_b = NULL, *object_x = NULL;
+   HYPRE_IJMatrixGetObject((HYPRE_IJMatrix)A, &object_A);
+   HYPRE_IJVectorGetObject((HYPRE_IJVector)b, &object_b);
+   HYPRE_IJVectorGetObject((HYPRE_IJVector)x, &object_x);
+   *matrix   = (HYPRE_Matrix)object_A;
+   *rhs      = (HYPRE_Vector)object_b;
+   *solution = (HYPRE_Vector)object_x;
+}
+
+/* Build a standalone native hierarchy. Split allocates in setup without
+ * releasing earlier state and reads its guess mode there, so every method is
+ * recreated from the private arguments before a repeated setup. The hierarchy
+ * construction is the reported setup time ("prec" statistics region). */
+static void
+SolverStandaloneSetup(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b,
+                      HYPRE_Vector x, Stats *stats)
+{
+   if (solver->native_setup_done)
+   {
+      solver->ops->destroy(solver->kind, solver->native);
+      solver->native            = NULL;
+      solver->native_setup_done = false;
+      solver->ops->create(solver->comm, solver->kind, &solver->args, &solver->native);
+      hypredrv_HypreConsumeErrors(solver->comm);
+      if (!solver->native && !hypredrv_ErrorCodeActive())
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+         hypredrv_ErrorMsgAdd("Failed to recreate the native solver for a new setup");
+      }
+      if (!solver->native) return;
+   }
+   solver->converged_by_residual = false;
+   solver->verified_rel_norm     = -1.0;
+   if (stats) hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "prec");
+   solver->ops->setup(solver->native, A, b, x);
+   if (stats) hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "prec");
+   solver->native_setup_done = true;
+}
+
+/* The caller has checked the runtime and operands. `log_comm` only labels
+ * diagnostics. */
+static void
+SolverSetup(hypredrv_Solver *solver, HYPRE_Precon precon, HYPRE_Matrix A, HYPRE_Matrix M,
+            HYPRE_Vector b, HYPRE_Vector x, HYPRE_Vector reference, Stats *stats,
+            int skip_precon_setup)
+{
+   int  ls_id = SolverLinearSystemID(stats);
+   int  rank  = hypredrv_LogEnabled(2) ? hypredrv_LogRankFromComm(solver->comm) : -1;
+   char name_buffer[32];
+   const char *name =
+      hypredrv_StatsGetLogObjectName(stats, name_buffer, sizeof(name_buffer));
+   HYPREDRV_LOGF(3, rank, name, ls_id,
+                 "solver setup begin (solver=%d precon=%d skip_precon_setup=%d)",
+                 (int)solver->method, precon ? (int)precon->method : (int)PRECON_NONE,
+                 skip_precon_setup);
+   bool native = hypredrv_InterfaceIsNative(solver->kind);
+   /* ParCSR Krylov sets up with M and forwards it to the preconditioner. Native
+    * Krylov builds its matvec state from A and binds M to the preconditioner. */
+   HYPRE_Matrix matrix = NULL;
+   HYPRE_Vector rhs = NULL, solution = NULL;
+   SolverNativeOperands(solver->kind, native ? A : M, b, x, &matrix, &rhs, &solution);
+   if (SolverOpsStandalone(solver->ops))
+   {
+      SolverStandaloneSetup(solver, matrix, rhs, solution, stats);
+      hypredrv_HypreConsumeErrors(solver->comm);
+      HYPREDRV_LOGF(3, rank, name, ls_id, "solver setup end");
+      return;
+   }
+   if (precon)
+   {
+      precon->stats = skip_precon_setup ? NULL : stats;
+      if (skip_precon_setup)
+      {
+         HYPREDRV_LOGF(3, rank, name, ls_id,
+                       "solver setup: detached preconditioner stats (skip_precon_setup)");
+      }
+      if (native ? !hypredrv_PreconBindMatrix(precon, solver->kind, M)
+                 : !hypredrv_PreconValidateSetup(precon, (HYPRE_ParCSRMatrix)matrix))
+         return;
+      if (precon->method != PRECON_NONE)
+         solver->ops->set_precond(solver->native, hypredrv_PreconKrylovSolve,
+                                  skip_precon_setup ? PreconSetupNoop
+                                                    : hypredrv_PreconKrylovSetup,
+                                  (HYPRE_Solver)precon);
+   }
+   SolverSetReference(solver, reference);
+   solver->ops->setup(solver->native, matrix, rhs, solution);
+   hypredrv_HypreConsumeErrors(solver->comm);
+   HYPREDRV_LOGF(3, rank, name, ls_id, "solver setup end");
 }
 
 void
@@ -762,59 +1142,58 @@ hypredrv_SolverSetupWithReuse(hypredrv_Solver *solver, HYPRE_Precon precon,
                     "solver setup failed: matrix or vector is NULL");
       return;
    }
-   int  ls_id = SolverLinearSystemID(stats);
-   int  rank  = hypredrv_LogEnabled(2) ? hypredrv_LogRankFromComm(solver->comm) : -1;
-   char name_buffer[32];
-   const char *name =
-      hypredrv_StatsGetLogObjectName(stats, name_buffer, sizeof(name_buffer));
-   HYPREDRV_LOGF(3, rank, name, ls_id,
-                 "solver setup begin (solver=%d precon=%d skip_precon_setup=%d)",
-                 (int)solver->method, precon ? (int)precon->method : (int)PRECON_NONE,
-                 skip_precon_setup);
-   void *matrix = NULL, *rhs = NULL, *solution = NULL;
-   HYPRE_IJMatrixGetObject(M, &matrix);
-   HYPRE_IJVectorGetObject(b, &rhs);
-   HYPRE_IJVectorGetObject(x, &solution);
-   if (precon)
+   if (solver->kind != HYPREDRV_INTERFACE_IJ)
    {
-      precon->stats = skip_precon_setup ? NULL : stats;
-      if (skip_precon_setup)
-      {
-         HYPREDRV_LOGF(3, rank, name, ls_id,
-                       "solver setup: detached preconditioner stats (skip_precon_setup)");
-      }
-      if (!hypredrv_PreconValidateSetup(precon, (HYPRE_ParCSRMatrix)matrix)) return;
-      if (precon->method != PRECON_NONE)
-         solver->ops->set_precond(solver->native, hypredrv_PreconKrylovSolve,
-                                  skip_precon_setup ? PreconSetupNoop
-                                                    : hypredrv_PreconKrylovSetup,
-                                  (HYPRE_Solver)precon);
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("SolverSetup: IJ operands passed to a '%s' solver runtime",
+                           hypredrv_InterfaceName(solver->kind));
+      return;
    }
-   SolverSetReference(solver, reference);
-   solver->ops->setup(solver->native, (HYPRE_ParCSRMatrix)matrix, (HYPRE_ParVector)rhs,
-                      (HYPRE_ParVector)solution);
-   hypredrv_HypreConsumeErrors(solver->comm);
-   HYPREDRV_LOGF(3, rank, name, ls_id, "solver setup end");
+   SolverSetup(solver, precon, (HYPRE_Matrix)M, (HYPRE_Matrix)M, (HYPRE_Vector)b,
+               (HYPRE_Vector)x, (HYPRE_Vector)reference, stats, skip_precon_setup);
 }
 
-/* Both execution paths have admitted a live runtime and complete IJ system. */
-static HYPRE_Int
-SolverSolve(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b, HYPRE_IJVector x,
-            HYPRE_IJVector reference)
+void
+hypredrv_SolverSetupSystem(hypredrv_Solver *solver, HYPRE_Precon precon, HYPRE_Matrix A,
+                           HYPRE_Matrix M, HYPRE_Vector b, HYPRE_Vector x,
+                           HYPRE_Vector reference, Stats *stats, int skip_precon_setup)
 {
-   void *matrix = NULL, *rhs = NULL, *solution = NULL;
-   HYPRE_IJMatrixGetObject(A, &matrix);
-   HYPRE_IJVectorGetObject(b, &rhs);
-   HYPRE_IJVectorGetObject(x, &solution);
+   if (!solver)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("SolverSetup: solver is NULL");
+      return;
+   }
+   if (!A || !M || !b || !x)
+   {
+      hypredrv_ErrorCodeSet(ERROR_UNKNOWN);
+      hypredrv_ErrorMsgAdd("SolverSetup: matrix or vector is NULL");
+      HYPREDRV_LOGF(2, hypredrv_LogRankFromComm(solver->comm), NULL, 0,
+                    "solver setup failed: matrix or vector is NULL");
+      return;
+   }
+   SolverSetup(solver, precon, A, M, b, x, reference, stats, skip_precon_setup);
+}
+
+/* Both execution paths have admitted a live runtime and a complete system. */
+static HYPRE_Int
+SolverSolve(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x,
+            HYPRE_Vector reference)
+{
+   HYPRE_Matrix matrix = NULL;
+   HYPRE_Vector rhs = NULL, solution = NULL;
+   SolverNativeOperands(solver->kind, A, b, x, &matrix, &rhs, &solution);
    solver->converged_by_residual = false;
    solver->verified_rel_norm     = -1.0;
    SolverSetReference(solver, reference);
-   solver->ops->solve(solver->native, (HYPRE_ParCSRMatrix)matrix, (HYPRE_ParVector)rhs,
-                      (HYPRE_ParVector)solution);
+   solver->ops->solve(solver->native, matrix, rhs, solution);
    HYPRE_Int hypre_err = HYPRE_GetError();
    HYPRE_Int iters     = 0;
    solver->ops->get_num_iterations(solver->native, &iters);
    hypredrv_HypreConsumeErrors(solver->comm);
+   /* Standalone native methods never report nonconvergence and their own final
+    * norm is not a status; SolverApply records the verified residual instead. */
+   if (SolverOpsStandalone(solver->ops)) return iters;
    if (solver->convergence_tol >= 0.0)
    {
       HYPRE_Int  native_converged = 0;
@@ -836,11 +1215,11 @@ SolverSolve(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b, HYPRE_I
          /* Verify against the true L2 residual so early exits without a valid
           * native residual (e.g. PCG breakdown on iteration 1 with print_level=0)
           * cannot be mistaken for convergence. */
-         double         b_norm = NAN, r_norm = NAN;
-         HYPRE_IJVector vec_r = NULL;
-         hypredrv_LinearSystemComputeVectorNorm(b, "L2", &b_norm);
-         hypredrv_LinearSystemComputeResidualNormWork(A, b, x, "L2", &vec_r, &r_norm);
-         if (vec_r) HYPRE_IJVectorDestroy(vec_r);
+         double       b_norm = NAN, r_norm = NAN;
+         HYPRE_Vector vec_r = NULL;
+         hypredrv_AlgebraVectorNormL2(solver->kind, b, &b_norm);
+         hypredrv_AlgebraResidualNormL2(solver->kind, A, b, x, &vec_r, &r_norm);
+         hypredrv_AlgebraVectorDestroy(solver->kind, vec_r);
          if (!hypredrv_ErrorCodeActive() && r_norm >= 0.0)
          {
             double rel_r = -1.0;
@@ -863,6 +1242,22 @@ SolverSolve(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b, HYPRE_I
    return iters;
 }
 
+/* The one definition of standalone convergence: the verified relative L2
+ * residual is at or below relative_tol. `relative` is measured against 1 for a
+ * zero RHS. A successful hypre return or an iteration count below the limit is
+ * never convergence by itself; with rel_change the native solver must also
+ * have stopped before max_iter. relative_tol: 0 (fixed cycles) therefore
+ * reports convergence only for an exactly zero residual. */
+static void
+SolverRecordStandaloneStatus(hypredrv_Solver *solver, HYPRE_Int iters, double relative)
+{
+   bool valid                = (bool)(!hypredrv_ErrorCodeActive() && relative >= 0.0);
+   solver->verified_rel_norm = valid ? (HYPRE_Real)relative : (HYPRE_Real)-1.0;
+   solver->converged_by_residual =
+      (bool)(valid && relative <= (double)solver->convergence_tol &&
+             !(solver->rel_change && iters >= solver->max_iter));
+}
+
 HYPRE_Int
 hypredrv_SolverSolveOnly(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b,
                          HYPRE_IJVector x, HYPRE_IJVector reference)
@@ -875,7 +1270,7 @@ hypredrv_SolverSolveOnly(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVect
                          "solver solve failed: solver is NULL");
       return -1;
    }
-   if (!A || !b || !x)
+   if (!A || !b || !x || solver->kind != HYPREDRV_INTERFACE_IJ)
    {
       hypredrv_ErrorCodeSet(ERROR_UNKNOWN);
       hypredrv_ErrorMsgAdd("SolverSolveOnly: matrix or vector is NULL");
@@ -883,14 +1278,14 @@ hypredrv_SolverSolveOnly(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVect
                     "solver solve failed: matrix or vector is NULL");
       return -1;
    }
-   return SolverSolve(solver, A, b, x, reference);
+   return SolverSolve(solver, (HYPRE_Matrix)A, (HYPRE_Vector)b, (HYPRE_Vector)x,
+                      (HYPRE_Vector)reference);
 }
 
-void
-hypredrv_SolverApply(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b,
-                     HYPRE_IJVector x, HYPRE_IJVector reference, Stats *stats)
+static void
+SolverApply(hypredrv_Solver *solver, MPI_Comm log_comm, HYPRE_Matrix A, HYPRE_Vector b,
+            HYPRE_Vector x, HYPRE_Vector reference, Stats *stats)
 {
-   MPI_Comm    log_comm = hypredrv_IJSystemComm(A, NULL, b, x);
    int         ls_id    = SolverLinearSystemID(stats);
    int         log_rank = -1;
    char        log_name_buf[32];
@@ -922,12 +1317,13 @@ hypredrv_SolverApply(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b
       return;
    }
 
-   HYPRE_Int      iters  = 0;
-   HYPRE_Complex  b_norm = NAN, r_norm = NAN, r0_norm = NAN;
-   HYPRE_IJVector vec_r = NULL; /* residual work vector shared by both norms */
+   hypredrv_Interface kind   = solver->kind;
+   HYPRE_Int          iters  = 0;
+   double             b_norm = NAN, r_norm = NAN, r0_norm = NAN;
+   HYPRE_Vector       vec_r = NULL; /* residual work vector shared by both norms */
 
    /* Compute initial residual norm (absolute L2) before timing the solve */
-   hypredrv_LinearSystemComputeResidualNormWork(A, b, x, "L2", &vec_r, &r0_norm);
+   hypredrv_AlgebraResidualNormL2(kind, A, b, x, &vec_r, &r0_norm);
 
    hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "solve");
    hypredrv_StatsInitialResNormSet(stats, r0_norm);
@@ -936,10 +1332,7 @@ hypredrv_SolverApply(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b
 
    if (iters < 0)
    {
-      if (vec_r)
-      {
-         HYPRE_IJVectorDestroy(vec_r);
-      }
+      hypredrv_AlgebraVectorDestroy(kind, vec_r);
       hypredrv_StatsIterSet(stats, 0);
       hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "solve");
       HYPREDRV_LOGF(2, log_rank, log_object_name, ls_id,
@@ -951,17 +1344,39 @@ hypredrv_SolverApply(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b
    hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "solve");
 
    /* Compute the real relative residual norm. Note this is not timed */
-   hypredrv_LinearSystemComputeVectorNorm(b, "L2", &b_norm);
-   hypredrv_LinearSystemComputeResidualNormWork(A, b, x, "L2", &vec_r, &r_norm);
-   if (vec_r)
-   {
-      HYPRE_IJVectorDestroy(vec_r);
-   }
+   hypredrv_AlgebraVectorNormL2(kind, b, &b_norm);
+   hypredrv_AlgebraResidualNormL2(kind, A, b, x, &vec_r, &r_norm);
+   hypredrv_AlgebraVectorDestroy(kind, vec_r);
    b_norm = (b_norm > 0.0) ? b_norm : 1.0;
 
    hypredrv_StatsRelativeResNormSet(stats, r_norm / b_norm);
+   /* The same single result is the standalone convergence status. */
+   if (SolverOpsStandalone(solver->ops))
+      SolverRecordStandaloneStatus(solver, iters, r_norm >= 0.0 ? r_norm / b_norm : -1.0);
    HYPREDRV_LOGF(3, log_rank, log_object_name, ls_id, "solver apply end (iters=%d)",
                  (int)iters);
+}
+
+void
+hypredrv_SolverApply(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b,
+                     HYPRE_IJVector x, HYPRE_IJVector reference, Stats *stats)
+{
+   if (solver && solver->kind != HYPREDRV_INTERFACE_IJ)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("SolverApply: IJ operands passed to a '%s' solver runtime",
+                           hypredrv_InterfaceName(solver->kind));
+      return;
+   }
+   SolverApply(solver, hypredrv_IJSystemComm(A, NULL, b, x), (HYPRE_Matrix)A,
+               (HYPRE_Vector)b, (HYPRE_Vector)x, (HYPRE_Vector)reference, stats);
+}
+
+void
+hypredrv_SolverApplySystem(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b,
+                           HYPRE_Vector x, HYPRE_Vector reference, Stats *stats)
+{
+   SolverApply(solver, solver ? solver->comm : MPI_COMM_NULL, A, b, x, reference, stats);
 }
 
 void
@@ -969,7 +1384,7 @@ hypredrv_SolverDestroy(hypredrv_Solver **solver_ptr)
 {
    if (!solver_ptr || !*solver_ptr) return;
    hypredrv_Solver *solver = *solver_ptr;
-   solver->ops->destroy(solver->native);
+   if (solver->native) solver->ops->destroy(solver->kind, solver->native);
    free(solver);
    *solver_ptr = NULL;
 }
@@ -983,7 +1398,9 @@ hypredrv_SolverGetConverged(hypredrv_Solver *solver, HYPRE_Int *converged)
       hypredrv_ErrorMsgAdd("Convergence query requires a live solver and output pointer");
       return;
    }
-   solver->ops->get_converged(solver->native, converged);
+   *converged = 0;
+   if (solver->ops->get_converged && solver->native)
+      solver->ops->get_converged(solver->native, converged);
    if (solver->converged_by_residual)
    {
       *converged = 1;
@@ -999,7 +1416,10 @@ hypredrv_SolverGetFinalRelativeResidualNorm(hypredrv_Solver *solver, HYPRE_Real 
       hypredrv_ErrorMsgAdd("Residual query requires a live solver and output pointer");
       return;
    }
-   if (solver->converged_by_residual)
+   /* Standalone native methods report the verified value only: their native
+    * norm is taken mid-cycle and is undefined without logging. */
+   if (solver->converged_by_residual || !solver->ops->get_final_rel_res_norm ||
+       !solver->native)
    {
       *norm = solver->verified_rel_norm;
       return;
@@ -1101,6 +1521,18 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
    solver_args parsed;
    if (!hypredrv_SolverSetArgsFromYAML(&method, &parsed, solver_node, precon_node))
       return;
+   /* Nested runtimes are bound to ParCSR: standalone native methods are not
+    * Krylov solvers and cannot be nested. */
+   bool standalone = false;
+   hypredrv_SolverMethodInterface(method, &standalone);
+   if (standalone)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("Nested solver '%s' is not a Krylov method",
+                           hypredrv_SolverMethodName(method));
+      YAML_NODE_SET_INVALID_KEY(solver_node);
+      return;
+   }
 
    precon_t    parsed_method = PRECON_NONE;
    precon_args parsed_precon;
@@ -1151,6 +1583,21 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
          parsed_method = (precon_t)selected;
          hypredrv_PreconSetMethodArgs(parsed_method, &parsed_precon, body);
       }
+      /* Nested runtimes are ParCSR: a Struct/SStruct method cannot take the
+       * ParCSR operands a nested Krylov solver hands its preconditioner. */
+      bool any_interface = false;
+      if (!hypredrv_ErrorCodeActive() &&
+          hypredrv_PreconMethodInterface(parsed_method, &any_interface) !=
+             HYPREDRV_INTERFACE_IJ &&
+          !any_interface)
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+         hypredrv_ErrorMsgAdd("Nested preconditioner '%s' requires a native "
+                              "Struct/SStruct interface and cannot be nested",
+                              hypredrv_PreconMethodName(parsed_method));
+         YAML_NODE_SET_INVALID_KEY(precon_node);
+         goto precon_failure;
+      }
       /* Collect the validity flags assigned by the method parser before any
        * live configuration or native handles can be replaced. */
       hypredrv_YAMLnodeValidate(precon_node);
@@ -1194,8 +1641,9 @@ hypredrv_NestedKrylovCreate(MPI_Comm comm, NestedKrylov_args *args, IntArray *do
    if (args->runtime) return true;
    if (!args->is_set) return false;
 
+   /* Nested runtimes are bound to ParCSR: only Krylov methods qualify. */
    const SolverOps *ops = SolverOpsLookup(args->solver_method);
-   if (!ops)
+   if (!ops || SolverOpsStandalone(ops))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
       hypredrv_ErrorMsgAdd("Nested Krylov solver method not supported");
@@ -1217,7 +1665,7 @@ hypredrv_NestedKrylovCreate(MPI_Comm comm, NestedKrylov_args *args, IntArray *do
                             &runtime->precon, NULL, 0, NULL);
       if (hypredrv_ErrorCodeActive()) goto failure;
    }
-   ops->create(comm, &args->solver, &runtime->solver);
+   ops->create(comm, HYPREDRV_INTERFACE_IJ, &args->solver, &runtime->solver);
    hypredrv_HypreConsumeErrors(comm);
    if (hypredrv_ErrorCodeActive()) goto failure;
    if (!runtime->solver)
@@ -1244,7 +1692,7 @@ hypredrv_NestedKrylovCreate(MPI_Comm comm, NestedKrylov_args *args, IntArray *do
    return true;
 
 failure:
-   if (runtime->solver) ops->destroy(runtime->solver);
+   if (runtime->solver) ops->destroy(HYPREDRV_INTERFACE_IJ, runtime->solver);
    if (runtime->precon) hypredrv_PreconDestroy(&runtime->precon, NULL, 0);
    hypredrv_PreconArgsDestroyRuntimeState(args->precon_method, &args->precon);
    hypredrv_HypreConsumeErrors(comm);
@@ -1296,8 +1744,7 @@ hypredrv_NestedKrylovSetup(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
    {
       args->base.is_setup   = 0;
       runtime->setup_matrix = NULL;
-      rc = runtime->ops->setup(runtime->solver, (HYPRE_ParCSRMatrix)A, (HYPRE_ParVector)b,
-                               (HYPRE_ParVector)x);
+      rc                    = runtime->ops->setup(runtime->solver, A, b, x);
       hypredrv_HypreConsumeErrors(runtime->comm);
       if (!rc && hypredrv_ErrorCodeActive()) rc = 1;
    }
@@ -1333,8 +1780,7 @@ hypredrv_NestedKrylovSolve(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
       hypredrv_ErrorMsgAdd("Nested Krylov solve requires successful setup");
       return 1;
    }
-   HYPRE_Int solve_rc    = runtime->ops->solve(runtime->solver, (HYPRE_ParCSRMatrix)A,
-                                               (HYPRE_ParVector)b, (HYPRE_ParVector)x);
+   HYPRE_Int solve_rc    = runtime->ops->solve(runtime->solver, A, b, x);
    HYPRE_Int hypre_error = HYPRE_GetError();
    /* Nested iterations are inexact MGR smoothers/coarse solves. Convergence
     * failure must not poison the outer solve; leave harder failures intact. */
@@ -1356,7 +1802,7 @@ hypredrv_NestedKrylovDestroy(NestedKrylov_args *args)
    NestedKrylovRuntime *runtime = args->runtime;
    if (runtime)
    {
-      runtime->ops->destroy(runtime->solver);
+      runtime->ops->destroy(HYPREDRV_INTERFACE_IJ, runtime->solver);
       if (runtime->precon) hypredrv_PreconDestroy(&runtime->precon, NULL, 0);
       free(runtime);
       args->runtime = NULL;

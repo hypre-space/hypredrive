@@ -43,7 +43,8 @@ struct hypredrv_struct
    PreconReuseState       *precon_reuse_state;     /* Bound preconditioner reuse state */
 
    /* 32-bit scalars. */
-   int mypid;
+   hypredrv_Interface iface; /* Bound attachment interface (linear_system.interface) */
+   int                mypid;
    int nprocs;
    int nstates;
    int num_ns;
@@ -62,12 +63,16 @@ struct hypredrv_struct
 typedef struct
 {
    hypredrv_VectorSlot *slot;
-   HYPRE_IJVector       handle;
+   HYPRE_Vector         handle;
    bool                 owned;
+   hypredrv_Interface   kind; /* last: positional {slot, handle, owned} selects IJ */
 } hypredrv_VectorUpdate;
 void hypredrv_ObjectInstallVectors(hypredrv_t *, int, const hypredrv_VectorUpdate *);
-void hypredrv_ObjectReplaceMatrix(hypredrv_t *, hypredrv_MatrixSlot *, HYPRE_IJMatrix,
-                                  bool);
+void hypredrv_ObjectReplaceMatrix(hypredrv_t *, hypredrv_MatrixSlot *, HYPRE_Matrix, bool,
+                                  hypredrv_Interface);
+/* True when any matrix or vector is attached, or a solver/preconditioner
+ * runtime exists. The bound interface cannot change while this holds. */
+bool hypredrv_ObjectHasAttachmentsOrSolvers(const hypredrv_t *);
 
 /* API entry checks preserve the caller's diagnostic scope. The API checks output
  * pointers before creation/destruction; shared helpers receive live objects. */
@@ -79,7 +84,10 @@ uint32_t hypredrv_ObjectCreate(MPI_Comm, hypredrv_t **);
 uint32_t hypredrv_ObjectDestroy(hypredrv_t **);
 void     hypredrv_ObjectDestroySolvers(hypredrv_t *);
 void     hypredrv_ObjectApplyRuntimeSettings(hypredrv_t *);
-void     hypredrv_ObjectPrepareExecution(hypredrv_t *, void *, int);
+/* IJ-only migration of a newly attached object to the configured memory space.
+ * Native Struct/SStruct objects are never migrated. */
+void     hypredrv_ObjectPrepareIJMatrix(hypredrv_t *, HYPRE_IJMatrix);
+void     hypredrv_ObjectPrepareIJVector(hypredrv_t *, HYPRE_IJVector);
 void     hypredrv_ObjectPrintStats(hypredrv_t *, int);
 void     hypredrv_ObjectDumpLinearSystem(hypredrv_t *, int);
 
@@ -102,7 +110,7 @@ uint32_t hypredrv_ObjectLinearSystemBuild(hypredrv_t *);
  * restore the configured execution memory space after host access. */
 uint32_t hypredrv_ObjectPreconCreate(hypredrv_t *);
 uint32_t hypredrv_ObjectPreconSetup(hypredrv_t *);
-uint32_t hypredrv_ObjectPreconApply(hypredrv_t *, HYPRE_IJVector, HYPRE_IJVector);
+uint32_t hypredrv_ObjectPreconApply(hypredrv_t *, HYPRE_Vector, HYPRE_Vector);
 uint32_t hypredrv_ObjectPreconDestroy(hypredrv_t *);
 uint32_t hypredrv_ObjectLinearSolverCreate(hypredrv_t *);
 uint32_t hypredrv_ObjectLinearSolverSetup(hypredrv_t *);

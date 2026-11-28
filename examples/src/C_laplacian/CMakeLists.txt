@@ -95,6 +95,59 @@ if(HYPREDRV_ENABLE_TESTING)
         REQUIRE_CONTAINS
             "STATISTICS SUMMARY"
     )
+
+    # Native Struct/SStruct objects and solvers (hypre >= 3.0.0). The driver
+    # pins linear_system.interface to match the objects it builds.
+    hypredrv_check_hypre_version(30000 0)
+    if(HYPREDRV_HAVE_HYPRE_30000_DEV0)
+        # Struct system with standalone PFMG (the driver's default)
+        add_executable_test(laplacian_struct_pfmg_1proc laplacian 1
+            ARGS -n 12 12 12 -m struct -ns 2 -v 1
+            RUN_SERIAL
+            REQUIRE_CONTAINS "converged"
+            FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
+        )
+        add_executable_test(laplacian_struct_pfmg_4proc laplacian 4
+            ARGS -n 12 12 12 -P 2 2 1 -m struct -ns 1 -v 1
+            REQUIRE_CONTAINS "converged"
+            FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
+        )
+
+        # Struct system with SMG-preconditioned PCG from a YAML file
+        set(_laplacian_struct_yaml "${CMAKE_SOURCE_DIR}/examples/laplacian-struct.yml")
+        add_executable_test(laplacian_struct_pcg_smg_4proc laplacian 4
+            ARGS -n 12 12 12 -P 2 2 1 -m struct -ns 1 -v 1 -i "${_laplacian_struct_yaml}"
+            REQUIRE_CONTAINS "converged"
+            FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
+        )
+
+        # Single-part SStruct system with standalone SSAMG
+        add_executable_test(laplacian_sstruct_ssamg_1proc laplacian 1
+            ARGS -n 12 12 12 -m sstruct -ns 1 -v 1
+            RUN_SERIAL
+            REQUIRE_CONTAINS "converged"
+            FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
+        )
+
+        # Adaptive mesh refinement: one SStruct part per level, solved by SSAMG
+        add_executable_test(laplacian_amr_ssamg_1proc laplacian 1
+            ARGS -n 12 10 8 -m sstruct -amr 1 -ns 2 -v 1
+            RUN_SERIAL
+            REQUIRE_CONTAINS "2 parts" "converged"
+            FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
+        )
+        add_executable_test(laplacian_amr_ssamg_4proc laplacian 4
+            ARGS -n 16 16 16 -P 2 2 1 -m sstruct -amr 2 -ns 1 -v 1
+            REQUIRE_CONTAINS "3 parts" "converged"
+            FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
+        )
+        set(_laplacian_amr_yaml "${CMAKE_SOURCE_DIR}/examples/laplacian-amr.yml")
+        add_executable_test(laplacian_amr_pcg_ssamg_8proc laplacian 8
+            ARGS -n 16 16 16 -P 2 2 2 -m sstruct -amr 2 -ns 1 -v 1 -i "${_laplacian_amr_yaml}"
+            REQUIRE_CONTAINS "3 parts" "converged"
+            FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
+        )
+    endif()
 endif()
 
 # Install the laplacian example binary when examples are built

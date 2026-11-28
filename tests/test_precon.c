@@ -5801,7 +5801,7 @@ test_PreconCreate_mgr_user_coarse_matrix_validation_and_compaction(void)
    HYPRE_Precon precon = NULL;
 
    precon_test_configure_compacted_coarse_mgr(&args, 6);
-   slots[1].handle = assembled;
+   slots[1].handle = (HYPRE_Matrix)assembled;
    hypredrv_ErrorCodeResetAll();
    hypredrv_PreconCreate(MPI_COMM_WORLD, PRECON_MGR, &args, dofmap, NULL, &precon, NULL, 0, &ops);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -5809,7 +5809,7 @@ test_PreconCreate_mgr_user_coarse_matrix_validation_and_compaction(void)
    hypredrv_PreconDestroy(&precon, NULL, 0);
 
    precon_test_configure_compacted_coarse_mgr(&args, 6);
-   slots[1].handle = unassembled;
+   slots[1].handle = (HYPRE_Matrix)unassembled;
    hypredrv_ErrorCodeResetAll();
    hypredrv_PreconCreate(MPI_COMM_WORLD, PRECON_MGR, &args, dofmap, NULL, &precon, NULL, 0, &ops);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);

@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include "HYPRE.h"
 #include "HYPRE_IJ_mv.h"
+#include "HYPRE_krylov.h"
 #include "HYPRE_parcsr_mv.h"
 #include "HYPRE_utilities.h"
 #include "internal/compatibility.h"
@@ -160,6 +161,10 @@ typedef struct LS_args_struct
    HYPRE_Int init_guess_mode;
    HYPRE_Int rhs_mode;
    HYPRE_Int type;
+   /* Attachment interface (hypredrv_Interface): YAML key `interface`. The
+    * explicit flag distinguishes a written key from the inherited default. */
+   HYPRE_Int iface;
+   HYPRE_Int iface_explicit;
    HYPRE_Int exec_policy;
    HYPRE_Int num_systems;
 
@@ -200,9 +205,15 @@ void hypredrv_LinearSystemSetArgsFromYAML(LS_args *, YAMLnode *);
  * and installation on a live object. Configured reads require parsed arguments
  * on every rank; rejected input preserves installed matrices and ownership. */
 uint32_t hypredrv_LinearSystemReadMatrix(hypredrv_t *);
-/* External system matrices are validated and installed locally, including
+/* Attachment entry points take the opaque handles of the object's bound
+ * interface (linear_system.interface): IJ handles follow the documented IJ
+ * behavior below; Struct/SStruct handles are validated through their own family
+ * and recorded with that kind. Native interfaces accept caller-built objects
+ * only: RHS generation, and file or random initial guesses, are rejected.
+ *
+ * External system matrices are validated and installed locally, including
  * before arguments are parsed. NULL clears the system/preconditioner pair. */
-uint32_t hypredrv_LinearSystemSetMatrix(hypredrv_t *, HYPRE_IJMatrix);
+uint32_t hypredrv_LinearSystemSetMatrix(hypredrv_t *, HYPRE_Matrix);
 /* Array ingress receives a live object, validates the caller's buffers and
  * partition collectively, and installs only a complete replacement. Return
  * status describes this operation; existing diagnostics are preserved. */
@@ -219,9 +230,9 @@ uint32_t hypredrv_LinearSystemSetRHSFromArray(hypredrv_t *, HYPRE_BigInt, HYPRE_
  * Validate external storage on ingress; installed RHS vectors have one component,
  * and each shared handle has one owner. Rejected replacements preserve installed
  * vectors and ownership. */
-uint32_t hypredrv_LinearSystemSetRHS(hypredrv_t *, HYPRE_IJVector);
-uint32_t hypredrv_LinearSystemSetReferenceSolution(hypredrv_t *, HYPRE_IJVector);
-uint32_t hypredrv_LinearSystemSetSolution(hypredrv_t *, HYPRE_IJVector);
+uint32_t hypredrv_LinearSystemSetRHS(hypredrv_t *, HYPRE_Vector);
+uint32_t hypredrv_LinearSystemSetReferenceSolution(hypredrv_t *, HYPRE_Vector);
+uint32_t hypredrv_LinearSystemSetSolution(hypredrv_t *, HYPRE_Vector);
 typedef enum
 {
    GUESS_REPLACE,
@@ -230,14 +241,14 @@ typedef enum
 /* Ensure mode receives a NULL source and constructs only when some rank needs
  * a solution. All ranks participate; existing vector pairs are preserved. */
 uint32_t hypredrv_LinearSystemSetInitialGuess(hypredrv_t *, hypredrv_GuessUpdate,
-                                              HYPRE_IJVector);
+                                              HYPRE_Vector);
 uint32_t hypredrv_LinearSystemResetInitialGuess(hypredrv_t *);
 
 void hypredrv_LinearSystemLogBlockFrobenius(MPI_Comm, HYPRE_IJMatrix, const IntArray *,
                                             const DofLabelMap *, const char *, int);
 /* A non-NULL matrix is validated and registered locally. NULL selects the
  * collective configured/default workflow. Both require parsed arguments. */
-uint32_t hypredrv_LinearSystemSetPrecMatrix(hypredrv_t *, HYPRE_IJMatrix);
+uint32_t hypredrv_LinearSystemSetPrecMatrix(hypredrv_t *, HYPRE_Matrix);
 typedef enum
 {
    DOFMAP_FROM_ARRAY,

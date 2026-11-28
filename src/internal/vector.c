@@ -71,7 +71,7 @@ hypredrv_LinearSystemGetSolutionValues(hypredrv_t *hypredrv, HYPRE_Complex **val
 {
    *values              = NULL;
    *location            = HYPRE_MEMORY_UNDEFINED;
-   hypre_ParVector *par = IJVectorReadInput(hypredrv->vec_x.handle);
+   hypre_ParVector *par = IJVectorReadInput(hypredrv_VectorSlotIJ(&hypredrv->vec_x));
    if (!par) return hypredrv_ErrorCodeGet();
    hypre_Vector *local = hypre_ParVectorLocalVector(par);
    *values             = hypre_VectorData(local);
@@ -83,7 +83,7 @@ uint32_t
 hypredrv_LinearSystemCopySolutionValues(hypredrv_t *hypredrv, HYPRE_BigInt count,
                                         HYPRE_Complex *values)
 {
-   hypre_ParVector *par = IJVectorReadInput(hypredrv->vec_x.handle);
+   hypre_ParVector *par = IJVectorReadInput(hypredrv_VectorSlotIJ(&hypredrv->vec_x));
    if (!par) return hypredrv_ErrorCodeGet();
    hypre_Vector *local = hypre_ParVectorLocalVector(par);
    if (count > hypre_VectorSize(local))

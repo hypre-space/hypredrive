@@ -6,6 +6,7 @@
  ******************************************************************************/
 
 #include "HYPREDRV.h"
+#include "internal/bridge_interface.h"
 #include "internal/bridge_row_bounds.h"
 
 #include <mpi.h>
@@ -475,6 +476,14 @@ HYPREDRV_JuliaLinearSystemGetRHSLength(HYPREDRV_t hypredrv, int64_t *length)
    {
       return HYPREDRV_ErrorInvalidValue("no RHS vector available");
    }
+   /* Only an IJ handle may be read as an IJ vector. */
+   code =
+      hypredrv_BridgeRequireIJ(HYPREDRV_LinearSystemCopySolutionValues(hypredrv, 0, NULL),
+                               HYPREDRV_ErrorCodeClear);
+   if (code != 0u)
+   {
+      return code;
+   }
    return HYPREDRV_JuliaVectorLocalLength(rhs, length);
 }
 
@@ -506,6 +515,14 @@ HYPREDRV_JuliaGetMatrixRowRange(HYPREDRV_t hypredrv, int64_t *row_start, int64_t
    }
    HYPRE_Matrix mat  = NULL;
    uint32_t     code = HYPREDRV_LinearSystemGetMatrix(hypredrv, &mat);
+   if (code != 0u)
+   {
+      return code;
+   }
+   /* Only an IJ handle may be read as an IJ matrix. */
+   code =
+      hypredrv_BridgeRequireIJ(HYPREDRV_LinearSystemCopySolutionValues(hypredrv, 0, NULL),
+                               HYPREDRV_ErrorCodeClear);
    if (code != 0u)
    {
       return code;

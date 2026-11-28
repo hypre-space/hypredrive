@@ -337,8 +337,9 @@ test_preset_and_variant_changes_are_collective(void)
          ASSERT_EQ(test_copy_solution_values(obj, &solution), ERROR_NONE);
          ASSERT_EQ_DOUBLE((double)solution[0], 2.0, 1e-12);
          ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_PreconApply(obj, (HYPRE_Vector)obj->vec_b.handle,
-                                        (HYPRE_Vector)obj->vec_x.handle),
+         ASSERT_EQ(HYPREDRV_PreconApply(obj,
+                                        (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_b),
+                                        (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_x)),
                    ERROR_NONE);
          ASSERT_EQ(test_copy_solution_values(obj, &solution), ERROR_NONE);
          ASSERT_EQ_DOUBLE((double)solution[0], 2.0, 1e-12);

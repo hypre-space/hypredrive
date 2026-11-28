@@ -10,7 +10,14 @@
 
 #include "HYPRE_krylov.h"
 #include "HYPRE_parcsr_ls.h"
+#include "internal/algebra.h"
+#include "internal/pfmg.h"
 #include "internal/precon.h"
+#include "internal/smg.h"
+#include "internal/split.h"
+#include "internal/ssamg.h"
+#include "internal/structured.h"
+#include "internal/syspfmg.h"
 
 /*--------------------------------------------------------------------------
  * Solver types enum
@@ -22,6 +29,12 @@ typedef enum solver_type_enum
    SOLVER_GMRES,
    SOLVER_FGMRES,
    SOLVER_BICGSTAB,
+   /* Native multigrid run as standalone solvers (no Krylov, no preconditioner). */
+   SOLVER_PFMG,    /* interface: struct */
+   SOLVER_SMG,     /* interface: struct */
+   SOLVER_SYSPFMG, /* interface: sstruct */
+   SOLVER_SPLIT,   /* interface: sstruct */
+   SOLVER_SSAMG,   /* interface: sstruct */
 } solver_t;
 
 typedef struct PCG_args_struct
@@ -86,6 +99,11 @@ typedef union solver_args_union
    GMRES_args    gmres;
    FGMRES_args   fgmres;
    BiCGSTAB_args bicgstab;
+   PFMG_args     pfmg;
+   SMG_args      smg;
+   SysPFMG_args  syspfmg;
+   Split_args    split;
+   SSAMG_args    ssamg;
 } solver_args;
 
 /*--------------------------------------------------------------------------
@@ -114,21 +132,54 @@ bool hypredrv_SolverSetArgsFromYAML(solver_t *, solver_args *, YAMLnode *,
                                     const YAMLnode *);
 bool hypredrv_SolverArgsFromPreset(const char *, solver_t *, solver_args *);
 void hypredrv_SolverArgsSetDefaultsForMethod(solver_t, solver_args *);
-/* A live runtime binds its native operations at creation. Configuration tags
- * are not needed by setup, execution, queries or destruction. */
+/* Interface a method runs on. Krylov methods run on any interface and report
+ * `standalone` false; native multigrid methods report their one interface and
+ * `standalone` true (no outer Krylov solver, no external preconditioner). */
+hypredrv_Interface hypredrv_SolverMethodInterface(solver_t, bool *standalone);
+const char        *hypredrv_SolverMethodName(solver_t);
+/* NULL, or a static description of an invalid option of a standalone method
+ * (including max_iter: 0). Krylov methods always return NULL. */
+const char *hypredrv_SolverArgsProblem(solver_t, const solver_args *);
+/* Rank-local admission of the operator for a standalone method (hypre does not
+ * check these restrictions itself). NULL when admissible. */
+const char *hypredrv_SolverMatrixProblem(solver_t, HYPRE_Matrix);
+
+/* A live runtime binds its native operations and its interface at creation, and
+ * keeps a private copy of the method arguments. Configuration tags are not
+ * needed by setup, execution, queries or destruction.
+ *
+ * The IJ entry points are the original API. The `System` entry points take the
+ * opaque handles of the runtime's interface:
+ *  - Krylov on IJ sets up with M and solves with A (unchanged).
+ *  - Krylov on Struct/SStruct sets up with A (matvec state) and binds the
+ *    borrowed M to the preconditioner, which ignores the matrix it is handed.
+ *  - Standalone native methods set up and solve with A. Setup records the
+ *    hierarchy construction in the "prec" statistics region, and a repeated
+ *    setup recreates the native object first. Convergence is the verified L2
+ *    relative residual computed once by SolverApplySystem. */
 typedef struct hypredrv_Solver_struct hypredrv_Solver;
 void hypredrv_SolverCreate(MPI_Comm, solver_t, const solver_args *, hypredrv_Solver **);
+void      hypredrv_SolverCreateForInterface(MPI_Comm, hypredrv_Interface, solver_t,
+                                            const solver_args *, hypredrv_Solver **);
+bool      hypredrv_SolverIsStandalone(const hypredrv_Solver *);
 void hypredrv_SolverSetupWithReuse(hypredrv_Solver *, HYPRE_Precon, HYPRE_IJMatrix,
                                    HYPRE_IJVector, HYPRE_IJVector, HYPRE_IJVector,
                                    Stats *, int);
+void      hypredrv_SolverSetupSystem(hypredrv_Solver *, HYPRE_Precon, HYPRE_Matrix A,
+                                     HYPRE_Matrix M, HYPRE_Vector b, HYPRE_Vector x,
+                                     HYPRE_Vector reference, Stats *, int skip_precon_setup);
 void hypredrv_SolverGetConverged(hypredrv_Solver *, HYPRE_Int *);
 void hypredrv_SolverGetFinalRelativeResidualNorm(hypredrv_Solver *, HYPRE_Real *);
 void hypredrv_SolverApply(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
                           HYPRE_IJVector, HYPRE_IJVector, Stats *);
+void      hypredrv_SolverApplySystem(hypredrv_Solver *, HYPRE_Matrix, HYPRE_Vector,
+                                     HYPRE_Vector, HYPRE_Vector reference, Stats *);
 HYPRE_Int hypredrv_SolverSolveOnly(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
                                    HYPRE_IJVector, HYPRE_IJVector);
 void      hypredrv_SolverDestroy(hypredrv_Solver **);
-/* Change the relative tolerance of a live solver; tol must be finite and in [0, 1). */
+/* Change the relative tolerance of a live solver; tol must be finite and in [0, 1).
+ * The runtime's private arguments are updated too, so the tolerance survives a
+ * native hierarchy recreation. */
 void hypredrv_SolverSetRelativeTol(hypredrv_Solver *, HYPRE_Real);
 /* Change the relative tolerance stored in the arguments used to (re)create solvers. */
 void hypredrv_SolverArgsSetRelativeTol(solver_t, solver_args *, HYPRE_Real);

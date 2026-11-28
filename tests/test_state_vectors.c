@@ -220,7 +220,7 @@ test_uninitialized_solution_is_rejected(void)
    ASSERT_EQ(HYPREDRV_StateVectorSet(obj, 1, &state), ERROR_NONE);
    ASSERT_EQ_U32(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)uninitialized),
                  ERROR_INVALID_VAL);
-   ASSERT_NULL(obj->vec_x.handle);
+   ASSERT_NULL(hypredrv_VectorSlotIJ(&obj->vec_x));
    HYPRE_Complex *data = NULL;
    ASSERT_EQ_U32(HYPREDRV_LinearSystemGetSolutionValues(
                     obj, &data, &(HYPRE_MemoryLocation){HYPRE_MEMORY_UNDEFINED}),

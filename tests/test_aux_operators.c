@@ -91,15 +91,15 @@ test_changed_operators_invalidate_consumers(void)
          hypredrv_Solver *solver = obj->solver;
          /* Unchanged registrations keep live consumers. */
          ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(
-                      obj, (HYPRE_Matrix)obj->mat_G.handle),
+                      obj, (HYPRE_Matrix)hypredrv_MatrixSlotIJ(&obj->mat_G)),
                    ERROR_NONE);
-         ASSERT_EQ(
-            HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)obj->mat_C.handle),
-            ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(
+                      obj, (HYPRE_Matrix)hypredrv_MatrixSlotIJ(&obj->mat_C)),
+                   ERROR_NONE);
          ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(
-                      obj, (HYPRE_Vector)obj->vec_coord[0].handle,
-                      (HYPRE_Vector)obj->vec_coord[1].handle,
-                      (HYPRE_Vector)obj->vec_coord[2].handle),
+                      obj, (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_coord[0]),
+                      (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_coord[1]),
+                      (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_coord[2])),
                    ERROR_NONE);
          ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, NULL), ERROR_NONE);
          ASSERT_PTR_EQ(obj->precon, precon);
@@ -147,8 +147,9 @@ test_invalid_replacements_preserve_registered_objects(void)
    ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
    HYPRE_Precon   precon   = obj->precon;
    hypredrv_Solver *solver   = obj->solver;
-   HYPRE_IJMatrix gradient = obj->mat_G.handle, system = obj->mat_A.handle;
-   HYPRE_IJVector coordinates = obj->vec_coord[0].handle;
+   HYPRE_IJMatrix   gradient  = hypredrv_MatrixSlotIJ(&obj->mat_G),
+                  system      = hypredrv_MatrixSlotIJ(&obj->mat_A);
+   HYPRE_IJVector coordinates = hypredrv_VectorSlotIJ(&obj->vec_coord[0]);
    HYPRE_IJMatrix matrix      = NULL;
    ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &matrix), 0);
    ASSERT_EQ(HYPRE_IJMatrixSetObjectType(matrix, HYPRE_PARCSR), 0);
@@ -166,10 +167,10 @@ test_invalid_replacements_preserve_registered_objects(void)
                   ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)matrix) &
                   ERROR_INVALID_VAL);
-      ASSERT_PTR_EQ(obj->mat_G.handle, gradient);
-      ASSERT_PTR_EQ(obj->mat_A.handle, system);
-      ASSERT_PTR_EQ(obj->mat_M.handle, system);
-      ASSERT_NULL(obj->mat_coarse_schur[0].handle);
+      ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_G), gradient);
+      ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_A), system);
+      ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_M), system);
+      ASSERT_NULL(hypredrv_MatrixSlotIJ(&obj->mat_coarse_schur[0]));
    }
    HYPRE_IJVector vector = NULL;
    ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 0, &vector), 0);
@@ -197,7 +198,7 @@ test_invalid_replacements_preserve_registered_objects(void)
    ASSERT_TRUE(HYPREDRV_LinearSystemSetCoarseSchur(obj, -1, NULL) & ERROR_INVALID_VAL);
    ASSERT_PTR_EQ(obj->precon, precon);
    ASSERT_PTR_EQ(obj->solver, solver);
-   ASSERT_PTR_EQ(obj->vec_coord[0].handle, coordinates);
+   ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_coord[0]), coordinates);
    ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(coordinates), 1.0, 0.0);
    ASSERT_EQ(HYPRE_IJMatrixDestroy(matrix), 0);
    ASSERT_EQ(HYPRE_IJVectorDestroy(vector), 0);
@@ -236,13 +237,13 @@ test_coordinates_retain_linear_system_aliases(void)
          ERROR_NONE);
       HYPRE_Real rhs[] = {8.0};
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 0, rhs), ERROR_NONE);
-      ASSERT_EQ(
-         HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)obj->vec_b.handle),
-         ERROR_NONE);
-      ASSERT_EQ(
-         HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)obj->vec_b.handle),
-         ERROR_NONE);
-      ASSERT_PTR_EQ(obj->vec_coord[0].handle, shared);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(
+                   obj, (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_b)),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(
+                   obj, (HYPRE_Vector)hypredrv_VectorSlotIJ(&obj->vec_b)),
+                ERROR_NONE);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_coord[0]), shared);
       ASSERT_TRUE(obj->vec_coord[0].owned);
       ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(shared), 4.0, 0.0);
       /* Ownership follows a coordinate permutation, including duplicate handles. */
@@ -255,7 +256,7 @@ test_coordinates_retain_linear_system_aliases(void)
       ASSERT_FALSE(obj->vec_coord[2].owned);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)shared), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, NULL, NULL, NULL), ERROR_NONE);
-      ASSERT_PTR_EQ(obj->vec_b.handle, shared);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_b), shared);
       ASSERT_TRUE(obj->vec_b.owned);
       ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(shared), 4.0, 0.0);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
@@ -327,7 +328,8 @@ test_matrix_aliases_survive_replacement(void)
       ASSERT_TRUE(obj->mat_M.owned);
       ASSERT_FALSE(obj->mat_C.owned);
       ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, NULL), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)obj->mat_A.handle),
+      ASSERT_EQ(HYPREDRV_LinearSystemSetPrecMatrix(
+                   obj, (HYPRE_Matrix)hypredrv_MatrixSlotIJ(&obj->mat_A)),
                 ERROR_NONE);
       ASSERT_TRUE(obj->mat_coarse_schur[0].owned);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetCoarseSchur(obj, 1, (HYPRE_Matrix)shared) &
@@ -388,8 +390,8 @@ test_distributed_operator_registration(void)
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
       HYPRE_Precon   precon      = obj->precon;
       hypredrv_Solver *solver      = obj->solver;
-      HYPRE_IJMatrix gradient    = obj->mat_G.handle;
-      HYPRE_IJVector coordinates = obj->vec_coord[0].handle;
+      HYPRE_IJMatrix   gradient    = hypredrv_MatrixSlotIJ(&obj->mat_G);
+      HYPRE_IJVector   coordinates = hypredrv_VectorSlotIJ(&obj->vec_coord[0]);
       /* Different operations and levels must reject before divergent validation. */
       uint32_t status = rank ? HYPREDRV_LinearSystemSetDiscreteGradient(obj, NULL)
                              : HYPREDRV_LinearSystemSetDiscreteCurl(obj, NULL);
@@ -418,16 +420,17 @@ test_distributed_operator_registration(void)
       ASSERT_TRUE(HYPREDRV_LinearSystemSetCoordinates(
                      obj, (HYPRE_Vector)(rank ? bad_vector : coordinates), NULL, NULL) &
                   ERROR_INVALID_VAL);
-      ASSERT_PTR_EQ(obj->mat_G.handle, gradient);
-      ASSERT_PTR_EQ(obj->vec_coord[0].handle, coordinates);
+      ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_G), gradient);
+      ASSERT_PTR_EQ(hypredrv_VectorSlotIJ(&obj->vec_coord[0]), coordinates);
       ASSERT_PTR_EQ(obj->precon, precon);
       ASSERT_PTR_EQ(obj->solver, solver);
       ASSERT_EQ(HYPRE_IJMatrixDestroy(bad_matrix), 0);
       ASSERT_EQ(HYPRE_IJVectorDestroy(bad_vector), 0);
       /* A changed handle only on the nonempty rank invalidates all consumers. */
-      ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(
-                   obj, (HYPRE_Matrix)(rank ? obj->mat_C.handle : gradient)),
-                ERROR_NONE);
+      ASSERT_EQ(
+         HYPREDRV_LinearSystemSetDiscreteGradient(
+            obj, (HYPRE_Matrix)(rank ? hypredrv_MatrixSlotIJ(&obj->mat_C) : gradient)),
+         ERROR_NONE);
       ASSERT_NULL(obj->precon);
       ASSERT_NULL(obj->solver);
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);

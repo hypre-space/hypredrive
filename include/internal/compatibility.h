@@ -56,6 +56,11 @@
 #endif
 #endif
 
+/* Native Struct/SStruct interfaces need the vector algebra (Clone, Copy, Axpy,
+ * InnerProd, SStruct Matvec) and SSAMG that first appear in hypre 3.0.0. Older
+ * builds keep every IJ path and reject a native interface at parse time. */
+#define HYPREDRV_HAVE_NATIVE_STRUCT (HYPREDRV_HYPRE_RELEASE_NUMBER >= 30000)
+
 /* Older hypre releases provide HYPRE_DescribeError but not the public buffer
  * size macro used by newer headers. Keep the fallback local to hypredrive's
  * compatibility layer and let newer hypre define the canonical value. */

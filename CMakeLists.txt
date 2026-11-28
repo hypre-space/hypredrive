@@ -171,6 +171,13 @@ set(SOURCE_FILES
     src/internal/vector_tags.c
     src/internal/vector.c
     src/internal/matrix.c
+    src/internal/algebra.c
+    src/internal/structured.c
+    src/internal/pfmg.c
+    src/internal/smg.c
+    src/internal/syspfmg.c
+    src/internal/split.c
+    src/internal/ssamg.c
     src/internal/linsys.c
     src/internal/linsys_print.c
     src/internal/cheby.c

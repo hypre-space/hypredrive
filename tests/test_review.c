@@ -96,7 +96,7 @@ test_setters_before_parse(void)
    ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)rhs), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)guess), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, NULL), ERROR_NONE);
-   ASSERT_NOT_NULL(obj->vec_x.handle);
+   ASSERT_NOT_NULL(hypredrv_VectorSlotIJ(&obj->vec_x));
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 }
 
@@ -194,11 +194,11 @@ test_preconditioner_matrix_file_formats_and_read_default(void)
    char *argv[] = {yaml};
    ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemReadMatrix(obj), ERROR_NONE);
-   ASSERT_PTR_EQ(obj->mat_M.handle, obj->mat_A.handle);
+   ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_M), hypredrv_MatrixSlotIJ(&obj->mat_A));
    HYPRE_IJMatrix separate = create_test_ijmatrix_1x1(2.0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)separate), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemReadMatrix(obj), ERROR_NONE);
-   ASSERT_PTR_EQ(obj->mat_M.handle, obj->mat_A.handle);
+   ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_M), hypredrv_MatrixSlotIJ(&obj->mat_A));
    ASSERT_FALSE(obj->mat_M.owned);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 

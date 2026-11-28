@@ -244,11 +244,11 @@ test_distributed_validation_and_empty_rank(void)
       ASSERT_PTR_EQ(obj->vec_ns, exact);
       modes[0] = 1.0;
 
-      HYPRE_IJMatrix saved = obj->mat_A.handle;
-      if (!rank) obj->mat_A.handle = NULL;
+      HYPRE_IJMatrix saved = hypredrv_MatrixSlotIJ(&obj->mat_A);
+      if (!rank) obj->mat_A.handle = (HYPRE_Matrix)NULL;
       ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, values) &
                   ERROR_INVALID_VAL);
-      obj->mat_A.handle = saved;
+      obj->mat_A.handle = (HYPRE_Matrix)saved;
       ASSERT_PTR_EQ(obj->vec_ns, exact);
       if (rank == 1)
          hypre_error_w_msg(HYPRE_ERROR_GENERIC, "injected mode construction failure");

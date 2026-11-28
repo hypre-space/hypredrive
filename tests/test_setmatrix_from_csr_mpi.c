@@ -227,7 +227,7 @@ test_rank_local_array_errors_are_collective(void)
       uint32_t code = HYPREDRV_LinearSystemSetMatrixFromCSR(
          obj, lower, upper, ptr, cols, rank == 0 && failure == 2 ? NULL : values);
       assert_collective_invalid_input(code);
-      ASSERT_NULL(obj->mat_A.handle);
+      ASSERT_NULL(hypredrv_MatrixSlotIJ(&obj->mat_A));
    }
    ASSERT_EQ(
       HYPREDRV_LinearSystemSetMatrixFromCSR(obj, first, first + 1, good, cols, values),
@@ -244,15 +244,15 @@ test_rank_local_array_errors_are_collective(void)
       HYPRE_BigInt upper = lower + 1;
       assert_collective_invalid_input(
          HYPREDRV_LinearSystemSetMatrixFromCSR(obj, lower, upper, good, cols, values));
-      ASSERT_PTR_EQ(obj->mat_A.handle, old_matrix);
+      ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_A), old_matrix);
    }
    HYPRE_BigInt bad_columns[] = {first, rank == size - 1 ? 2 * size : first + 1};
    assert_collective_invalid_input(HYPREDRV_LinearSystemSetMatrixFromCSR(
       obj, first, first + 1, good, bad_columns, values));
-   ASSERT_PTR_EQ(obj->mat_A.handle, old_matrix);
+   ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_A), old_matrix);
    assert_collective_invalid_input(HYPREDRV_LinearSystemSetMatrixFromCSR(
       obj, first + 1, first + 2, good, cols, values));
-   ASSERT_PTR_EQ(obj->mat_A.handle, old_matrix);
+   ASSERT_PTR_EQ(hypredrv_MatrixSlotIJ(&obj->mat_A), old_matrix);
 
    assert_collective_invalid_input(HYPREDRV_LinearSystemSetMatrixFromCSR(
       obj, first, first + 1, rank == 0 ? bad : good, cols, values));

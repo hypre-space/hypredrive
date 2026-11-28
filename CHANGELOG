@@ -14,6 +14,11 @@ Unreleased
 - Expose every public HYPREDRV_ API in all language interfaces (#270)
 - Fix MGR issues (#267)
 - Improve CI caching and cache cleanup (#271)
+- Add native Struct and SStruct support through linear_system.interface, with the
+  PFMG, SMG, SysPFMG, Split and SSAMG methods as standalone solvers and preconditioners
+  (requires hypre >= 3.0.0)
+- Accept preconditioner: none
+- Build Struct, SStruct and multi-part AMR systems in the laplacian example
 
 Version 0.4.0 released 2026/11/11
 

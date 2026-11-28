@@ -429,7 +429,8 @@ EigSpecPreconApplyColumns(hypredrv_t *hypredrv, EigSpecContext *ctx, void *rhs_o
                        HYPRE_MEMORY_HOST);
       }
       HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)solution_object, 0.0);
-      uint32_t status = hypredrv_ObjectPreconApply(hypredrv, ctx->rhs, ctx->solution);
+      uint32_t status = hypredrv_ObjectPreconApply(hypredrv, (HYPRE_Vector)ctx->rhs,
+                                                   (HYPRE_Vector)ctx->solution);
       MPI_Allreduce(MPI_IN_PLACE, &status, 1, MPI_UINT32_T, MPI_BOR, ctx->comm);
       if (status)
       {
@@ -728,7 +729,7 @@ hypredrv_EigSpecCompute(hypredrv_t *hypredrv)
    EigSpecContext      ctx   = {.eargs  = eargs,
                                 .comm   = comm,
                                 .myid   = hypredrv->mypid,
-                                .mat_A  = hypredrv->mat_A.handle,
+                                .mat_A  = hypredrv_MatrixSlotIJ(&hypredrv->mat_A),
                                 .iupper = -1,
                                 .jupper = -1};
    bool                timed = false;
