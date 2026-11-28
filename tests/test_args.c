@@ -196,7 +196,13 @@ test_InputArgsParsePrecon_stationary_value_only(void)
    {
       const char *name;
       HYPRE_Int   relax_type;
+#ifdef HYPRE_USING_GPU
+      /* Weighted Jacobi (0) has no device implementation; Jacobi through the matvec
+       * (7) is the same iteration. */
+   } cases[] = {{"jacobi", 7}, {"gauss-seidel", 3}};
+#else
    } cases[] = {{"jacobi", 0}, {"gauss-seidel", 3}};
+#endif
 
    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
    {

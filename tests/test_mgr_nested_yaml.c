@@ -345,7 +345,12 @@ test_mgr_nested_yaml_scalar_stationary_precon(void)
              PRECON_BOOMERAMG);
    ASSERT_EQ(iargs->precon.mgr.coarsest_level.krylov->precon.amg.coarsening.max_levels,
              1);
+#ifdef HYPRE_USING_GPU
+   /* The jacobi alias uses Jacobi through the matvec on GPU builds. */
+   ASSERT_EQ(iargs->precon.mgr.coarsest_level.krylov->precon.amg.relaxation.type, 7);
+#else
    ASSERT_EQ(iargs->precon.mgr.coarsest_level.krylov->precon.amg.relaxation.type, 0);
+#endif
 
    hypredrv_InputArgsDestroy(&iargs);
 }

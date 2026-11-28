@@ -1694,23 +1694,19 @@ hypredrv_StatsLevelPrint(const Stats *stats, int level)
       total_solve += solve_time;
    }
 
-   /* Print summary in original format */
-   double avg_iters_per_solve =
-      total_solves > 0 ? (double)total_linear / (double)total_solves : 0.0;
-   double avg_setup_per_solve =
-      total_solves > 0 ? total_setup / (double)total_solves : 0.0;
-   double avg_solve_per_solve =
-      total_solves > 0 ? total_solve / (double)total_solves : 0.0;
+   /* Print summary in original format. The divisors are never zero, even when
+    * the corresponding total is: compilers may evaluate both arms of a
+    * conditional (and vectorize the divisions), which raises a floating-point
+    * exception for 0/0 when traps are enabled, e.g. in a debug build of hypre. */
+   double solves_div = total_solves > 0 ? (double)total_solves : 1.0;
+   double count_div  = count > 0 ? (double)count : 1.0; /* GCOVR_EXCL_BR_LINE */
 
-   /* GCOVR_EXCL_BR_START */
-   double avg_iters_per_entry = count > 0 ? (double)total_linear / count : 0.0;
-   /* GCOVR_EXCL_BR_STOP */
-   /* GCOVR_EXCL_BR_START */
-   double avg_setup_per_entry = count > 0 ? total_setup / count : 0.0;
-   /* GCOVR_EXCL_BR_STOP */
-   /* GCOVR_EXCL_BR_START */
-   double avg_solve_per_entry = count > 0 ? total_solve / count : 0.0;
-   /* GCOVR_EXCL_BR_STOP */
+   double avg_iters_per_solve = (double)total_linear / solves_div;
+   double avg_setup_per_solve = total_setup / solves_div;
+   double avg_solve_per_solve = total_solve / solves_div;
+   double avg_iters_per_entry = (double)total_linear / count_div;
+   double avg_setup_per_entry = total_setup / count_div;
+   double avg_solve_per_entry = total_solve / count_div;
 
    printf("\n");
    printf("Aggregate Summary:\n");

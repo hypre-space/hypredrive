@@ -619,7 +619,13 @@ hypredrv_PreconArgsSetDefaultsForName(precon_t method, const char *name,
    HYPRE_Int relax_type = -1;
    if (!strcmp(name, "jacobi"))
    {
+      /* Weighted Jacobi (0) has no device implementation; Jacobi through the
+       * matvec (7) is the same iteration and runs on host and device. */
+#ifdef HYPRE_USING_GPU
+      relax_type = 7;
+#else
       relax_type = 0;
+#endif
    }
    else if (!strcmp(name, "gauss-seidel"))
    {
@@ -1030,6 +1036,26 @@ hypredrv_PreconSupportsDevice(precon_t precon_method, const precon_args *args,
 
    if (precon_method == PRECON_BOOMERAMG)
    {
+      /* Relaxation types hypre implements on the host only. type < 0 selects the
+       * down/up types, and coarse_type is the coarsest-level solver. */
+      const AMGrlx_args *rlx    = &args->amg.relaxation;
+      const HYPRE_Int    used[] = {rlx->type >= 0 ? rlx->type : rlx->down_type,
+                                rlx->type >= 0 ? rlx->type : rlx->up_type,
+                                rlx->coarse_type};
+      for (size_t i = 0; i < sizeof(used) / sizeof(used[0]); i++)
+      {
+         /* Types 1 and 2 cannot be selected from the input; 0, 5 and 10 segfault
+          * on device data. */
+         if (used[i] == 0 || used[i] == 1 || used[i] == 2 || used[i] == 5 ||
+             used[i] == 10)
+         {
+            hypredrv_FormatReason(reason, reason_size,
+                                  "BoomerAMG relaxation type %d is not ported to GPUs",
+                                  (int)used[i]);
+            return 0;
+         }
+      }
+
       int interp_type = args->amg.interpolation.prolongation_type;
       if (interp_type == 8 || interp_type == 9)
       {

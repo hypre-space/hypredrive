@@ -501,8 +501,6 @@ if(_hypredrv_gpu_enabled)
 endif()
 
 set(HYPREDRV_GPU_DISABLED_TESTS
-    hypredrive_test_ex1_jacobi
-    hypredrive_test_ex1_gs
     convdif_test_air_1proc
     convdif_test_swirl_1proc
     convdif_test_4proc
