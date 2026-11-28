@@ -36,6 +36,11 @@ typedef enum solver_type_enum
    SOLVER_SYSPFMG, /* interface: sstruct */
    SOLVER_SPLIT,   /* interface: sstruct */
    SOLVER_SSAMG,   /* interface: sstruct */
+   /* A ParCSR preconditioner method (amg, mgr, ilu, fsai, ams, ads, schwarz) run as
+    * a standalone solver (`solver: amg`). The method and its arguments live in the
+    * preconditioner slot of the configuration, with solver stopping defaults; the
+    * solver runtime borrows the preconditioner object. Interface: ij. */
+   SOLVER_PRECON,
 } solver_t;
 
 typedef struct PCG_args_struct
@@ -124,6 +129,7 @@ StrIntMapArray hypredrv_BiCGSTABGetValidValues(const char *);
 
 StrArray       hypredrv_SolverGetValidKeys(void);
 StrIntMapArray hypredrv_SolverGetValidTypeIntMap(void);
+StrIntMapArray hypredrv_SolverGetValidSectionTypeIntMap(void);
 
 /* Parse a solver section or a typed method body. The optional child belongs to
  * another schema. A scalar section selects quiet defaults; typed bodies retain
@@ -159,6 +165,16 @@ const char *hypredrv_SolverMatrixProblem(solver_t, HYPRE_Matrix);
  *    setup recreates the hypre object first. Convergence is the verified L2
  *    relative residual computed once by SolverApplySystem. */
 typedef struct hypredrv_Solver_struct hypredrv_Solver;
+/* True for SOLVER_PRECON: the method is created and owned by the preconditioner
+ * slot, and the solver runtime borrows it (SolverBindPrecon, SolverSetup). */
+bool hypredrv_SolverMethodUsesPrecon(solver_t);
+/* True for a standalone method that owns its hierarchy (Struct/SStruct). It is
+ * rebuilt at every setup and takes no preconditioner object. */
+bool hypredrv_SolverMethodOwnsHierarchy(solver_t);
+bool hypredrv_SolverOwnsHierarchy(const hypredrv_Solver *);
+/* Borrow the preconditioner object a SOLVER_PRECON runtime iterates with, and
+ * read its stopping options. Other methods ignore the call. */
+void      hypredrv_SolverBindPrecon(hypredrv_Solver *, HYPRE_Precon);
 void hypredrv_SolverCreate(MPI_Comm, solver_t, const solver_args *, hypredrv_Solver **);
 void      hypredrv_SolverCreateForInterface(MPI_Comm, hypredrv_Interface, solver_t,
                                             const solver_args *, hypredrv_Solver **);
@@ -178,6 +194,13 @@ void      hypredrv_SolverApplySystem(hypredrv_Solver *, HYPRE_Matrix, HYPRE_Vect
 HYPRE_Int hypredrv_SolverSolveOnly(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
                                    HYPRE_IJVector, HYPRE_IJVector);
 void      hypredrv_SolverDestroy(hypredrv_Solver **);
+/* Record the verified status of a standalone method: `relative` is the relative
+ * L2 residual of the original system after the solve, or negative when it could not
+ * be computed. SolverApply does this itself; a caller that solves through
+ * SolverSolveOnly (the scaled path) reports the residual it computed. Other
+ * methods ignore the call. */
+void hypredrv_SolverRecordStandaloneStatus(hypredrv_Solver *, HYPRE_Int iters,
+                                           double relative);
 /* Change the relative tolerance of a live solver; tol must be finite and in [0, 1).
  * The runtime's private arguments are updated too, so the tolerance survives a
  * hierarchy recreation. */

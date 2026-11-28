@@ -835,7 +835,7 @@ test_hypredrv_SolverArgsSetDefaultsForMethod_and_schema(void)
 {
    hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_PCG, NULL);
 
-   StrIntMapArray type_map = hypredrv_SolverGetValidTypeIntMap();
+   StrIntMapArray type_map = hypredrv_SolverGetValidSectionTypeIntMap();
    ASSERT_TRUE(type_map.size > 0);
    ASSERT_MAP_VALUE(type_map, "fgmres", (int)SOLVER_FGMRES);
    StrArray keys = hypredrv_SolverGetValidKeys();

@@ -7,6 +7,7 @@
 
 #include "internal/precon.h"
 #include "HYPRE_parcsr_mv.h"
+#include "_hypre_parcsr_ls.h"
 #include "_hypre_parcsr_mv.h"
 #include "internal/gen_macros.h"
 #include "internal/mgr_internal.h"
@@ -570,8 +571,201 @@ hypredrv_PreconArgsSetDefaultsForMethod(precon_t method, precon_args *args)
    }
 }
 
+/* The stopping options every ParCSR method keeps under the same names. */
+bool
+hypredrv_PreconMethodCanBeSolver(precon_t method)
+{
+   switch (method)
+   {
+      case PRECON_BOOMERAMG:
+      case PRECON_MGR:
+      case PRECON_ILU:
+      case PRECON_AMS:
+      case PRECON_ADS:
+         return true;
+      case PRECON_FSAI:
+         return HYPRE_CHECK_MIN_VERSION(22500, 0) != 0;
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+      case PRECON_SCHWARZ:
+         return true;
+#endif
+      default:
+         return false;
+   }
+}
+
+#define PRECON_SOLVER_MAX_ITER 100
+#define PRECON_SOLVER_TOLERANCE 1.0e-6
+
+#define PRECON_WITH_STOPPING(_args, _action)                           \
+   switch (method)                                                     \
+   {                                                                   \
+      case PRECON_BOOMERAMG:                                           \
+         _action(_args->amg);                                          \
+         break;                                                        \
+      case PRECON_MGR:                                                 \
+         _action(_args->mgr);                                          \
+         break;                                                        \
+      case PRECON_ILU:                                                 \
+         _action(_args->ilu);                                          \
+         break;                                                        \
+      case PRECON_FSAI:                                                \
+         _action(_args->fsai);                                         \
+         break;                                                        \
+      case PRECON_AMS:                                                 \
+         _action(_args->ams);                                          \
+         break;                                                        \
+      case PRECON_ADS:                                                 \
+         _action(_args->ads);                                          \
+         break;                                                        \
+         PRECON_SCHWARZ_STOPPING_CASE(_args, _action) default : break; \
+   }
+
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+#define PRECON_SCHWARZ_STOPPING_CASE(_args, _action) \
+   case PRECON_SCHWARZ:                              \
+      _action(_args->schwarz);                       \
+      break;
+#else
+#define PRECON_SCHWARZ_STOPPING_CASE(_args, _action)
+#endif
+
+static void
+PreconArgsSetSolverStopping(precon_t method, precon_args *args)
+{
+#define PRECON_SET_SOLVER_STOPPING(_a)          \
+   do                                           \
+   {                                            \
+      (_a).max_iter  = PRECON_SOLVER_MAX_ITER;  \
+      (_a).tolerance = PRECON_SOLVER_TOLERANCE; \
+   } while (0)
+   PRECON_WITH_STOPPING(args, PRECON_SET_SOLVER_STOPPING)
+#undef PRECON_SET_SOLVER_STOPPING
+}
+
 void
-hypredrv_PreconSetMethodArgs(precon_t method, precon_args *args, YAMLnode *body)
+hypredrv_PreconGetStopping(const HYPRE_Precon precon, HYPRE_Int *max_iter,
+                           HYPRE_Real *tolerance)
+{
+   if (max_iter) *max_iter = 1;
+   if (tolerance) *tolerance = 0.0;
+   if (!precon || !precon->args) return;
+   const precon_args *args   = precon->args;
+   precon_t           method = precon->method;
+#define PRECON_GET_STOPPING(_a)                   \
+   do                                             \
+   {                                              \
+      if (max_iter) *max_iter = (_a).max_iter;    \
+      if (tolerance) *tolerance = (_a).tolerance; \
+   } while (0)
+   PRECON_WITH_STOPPING(args, PRECON_GET_STOPPING)
+#undef PRECON_GET_STOPPING
+}
+
+/* Hypre reads the tolerance when the method is created, so a change reaches both
+ * the stored arguments (used when the method is recreated) and the live object. */
+void
+hypredrv_PreconSetTolerance(HYPRE_Precon precon, HYPRE_Real tolerance)
+{
+   if (!precon || !precon->args) return;
+   precon_args *args   = precon->args;
+   precon_t     method = precon->method;
+#define PRECON_SET_TOLERANCE(_a) (_a).tolerance = tolerance
+   PRECON_WITH_STOPPING(args, PRECON_SET_TOLERANCE)
+#undef PRECON_SET_TOLERANCE
+   if (!precon->main) return;
+   switch (method)
+   {
+      case PRECON_BOOMERAMG:
+         HYPRE_BoomerAMGSetTol(precon->main, tolerance);
+         break;
+      case PRECON_MGR:
+         HYPRE_MGRSetTol(precon->main, tolerance);
+         break;
+      case PRECON_ILU:
+         HYPRE_ILUSetTol(precon->main, tolerance);
+         break;
+      case PRECON_FSAI:
+         /* hypre's FSAI test compares absolute squared residuals with a
+          * placeholder, not a relative tolerance: it always runs max_iter
+          * iterations (see hypredrv_PreconEnableIterationCount). */
+         break;
+      case PRECON_AMS:
+         HYPRE_AMSSetTol(precon->main, tolerance);
+         break;
+      case PRECON_ADS:
+         HYPRE_ADSSetTol(precon->main, tolerance);
+         break;
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+      case PRECON_SCHWARZ:
+         HYPRE_SchwarzSetTol(precon->main, tolerance);
+         break;
+#endif
+      default:
+         break;
+   }
+}
+
+void
+hypredrv_PreconEnableIterationCount(HYPRE_Precon precon)
+{
+#if HYPRE_CHECK_MIN_VERSION(22500, 0)
+   if (precon && precon->main && precon->method == PRECON_FSAI)
+   {
+      /* FSAI counts iterations only with logging. Its tolerance test is not a
+       * relative residual test (it stops after one iteration for any positive
+       * tolerance), so hypre runs max_iter iterations and the verified residual
+       * decides convergence. */
+      hypre_FSAISetLogging(precon->main, 2);
+      HYPRE_FSAISetTolerance(precon->main, 0.0);
+   }
+#else
+   (void)precon;
+#endif
+}
+
+HYPRE_Int
+hypredrv_PreconGetNumIterations(HYPRE_Precon precon, HYPRE_Int *iterations)
+{
+   HYPRE_Int ierr = 0;
+   *iterations    = 0;
+   if (!precon || !precon->main) return 0;
+   switch (precon->method)
+   {
+      case PRECON_BOOMERAMG:
+         ierr = HYPRE_BoomerAMGGetNumIterations(precon->main, iterations);
+         break;
+      case PRECON_MGR:
+         ierr = HYPRE_MGRGetNumIterations(precon->main, iterations);
+         break;
+      case PRECON_ILU:
+         ierr = HYPRE_ILUGetNumIterations(precon->main, iterations);
+         break;
+#if HYPRE_CHECK_MIN_VERSION(22500, 0)
+      case PRECON_FSAI:
+         /* Counted only with logging, which the solver role switches on. */
+         ierr = hypre_FSAIGetNumIterations(precon->main, iterations);
+         break;
+#endif
+      case PRECON_AMS:
+         ierr = HYPRE_AMSGetNumIterations(precon->main, iterations);
+         break;
+      case PRECON_ADS:
+         ierr = HYPRE_ADSGetNumIterations(precon->main, iterations);
+         break;
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+      case PRECON_SCHWARZ:
+         ierr = HYPRE_SchwarzGetNumIterations(precon->main, iterations);
+         break;
+#endif
+      default:
+         break;
+   }
+   return ierr;
+}
+
+static void
+PreconSetMethodArgsRole(precon_t method, precon_args *args, YAMLnode *body, bool solver)
 {
    const PreconOps *ops = PreconOpsLookup(method);
    if (!ops || !ops->parse_args || !args || !body)
@@ -584,6 +778,7 @@ hypredrv_PreconSetMethodArgs(precon_t method, precon_args *args, YAMLnode *body)
    /* Initialize ownership fields before setters such as MGR release/reset
     * configuration. Callers provide fresh storage, not a live configuration. */
    hypredrv_PreconArgsSetDefaultsForMethod(method, args);
+   if (solver) PreconArgsSetSolverStopping(method, args);
    /* Scalar aliases (jacobi/gauss-seidel) belong to the value-only section
     * syntax; typed bodies use the method keys from the preconditioner schema. */
    if (strcmp(body->key, "-") != 0 &&
@@ -606,10 +801,23 @@ hypredrv_PreconSetMethodArgs(precon_t method, precon_args *args, YAMLnode *body)
 }
 
 void
-hypredrv_PreconArgsSetDefaultsForName(precon_t method, const char *name,
-                                      precon_args *args)
+hypredrv_PreconSetMethodArgs(precon_t method, precon_args *args, YAMLnode *body)
+{
+   PreconSetMethodArgsRole(method, args, body, false);
+}
+
+void
+hypredrv_PreconSetMethodArgsForSolver(precon_t method, precon_args *args, YAMLnode *body)
+{
+   PreconSetMethodArgsRole(method, args, body, true);
+}
+
+static void
+PreconArgsSetDefaultsForNameRole(precon_t method, const char *name, precon_args *args,
+                                 bool solver)
 {
    hypredrv_PreconArgsSetDefaultsForMethod(method, args);
+   if (solver) PreconArgsSetSolverStopping(method, args);
 
    if (!args || !name || method != PRECON_BOOMERAMG)
    {
@@ -644,6 +852,20 @@ hypredrv_PreconArgsSetDefaultsForName(precon_t method, const char *name,
    args->amg.relaxation.down_sweeps   = 1;
    args->amg.relaxation.up_sweeps     = 0;
    args->amg.relaxation.coarse_sweeps = 1;
+}
+
+void
+hypredrv_PreconArgsSetDefaultsForName(precon_t method, const char *name,
+                                      precon_args *args)
+{
+   PreconArgsSetDefaultsForNameRole(method, name, args, false);
+}
+
+void
+hypredrv_PreconArgsSetDefaultsForNameForSolver(precon_t method, const char *name,
+                                               precon_args *args)
+{
+   PreconArgsSetDefaultsForNameRole(method, name, args, true);
 }
 
 void

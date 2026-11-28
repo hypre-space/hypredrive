@@ -160,6 +160,26 @@ void           hypredrv_PreconSetDefaultArgs(precon_args *);
 void hypredrv_PreconSetMethodArgs(precon_t, precon_args *, YAMLnode *);
 void hypredrv_PreconArgsSetDefaultsForMethod(precon_t, precon_args *);
 void hypredrv_PreconArgsSetDefaultsForName(precon_t, const char *, precon_args *);
+
+/* Standalone solver role of the ParCSR methods (`solver: amg`, `solver: ilu`, ...).
+ * The method runs on its own, without a Krylov solver, so its stopping options
+ * default to those of a solver (max_iter 100, tolerance 1e-6) instead of one
+ * application per call. The `...ForSolver` variants apply those defaults before
+ * the body is parsed. */
+bool hypredrv_PreconMethodCanBeSolver(precon_t);
+void hypredrv_PreconSetMethodArgsForSolver(precon_t, precon_args *, YAMLnode *);
+void hypredrv_PreconArgsSetDefaultsForNameForSolver(precon_t, const char *,
+                                                    precon_args *);
+/* The stopping options of a ParCSR method used as a solver, read from and
+ * written to the arguments the wrapper was created with. */
+void hypredrv_PreconGetStopping(const HYPRE_Precon, HYPRE_Int *max_iter,
+                                HYPRE_Real *tolerance);
+void hypredrv_PreconSetTolerance(HYPRE_Precon, HYPRE_Real tolerance);
+/* Prepare methods whose own bookkeeping does not fit the solver role (FSAI keeps
+ * an iteration count only with logging, and its tolerance test is not a relative
+ * residual test). Call after creation and before the solve. */
+void      hypredrv_PreconEnableIterationCount(HYPRE_Precon);
+HYPRE_Int hypredrv_PreconGetNumIterations(HYPRE_Precon, HYPRE_Int *);
 void hypredrv_PreconArgsDestroyOwnedConfig(precon_t, precon_args *);
 void hypredrv_PreconArgsDestroyRuntimeState(precon_t, precon_args *);
 void hypredrv_PreconCreate(MPI_Comm, precon_t, precon_args *, IntArray *, HYPRE_IJVector,

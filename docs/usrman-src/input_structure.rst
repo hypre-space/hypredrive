@@ -13,7 +13,8 @@ file. Application code can pass a YAML string to ``HYPREDRV_InputArgsParse``. Bo
 use the same YAML structure.
 
 Most keywords are optional and have default values. In a file-based driver workflow,
-the ``preconditioner`` section is required; ``solver`` defaults to ``pcg`` and
+the ``preconditioner`` section is required unless the solver is itself a ParCSR method
+(see :ref:`ParCSRSolvers`); ``solver`` defaults to ``pcg`` and
 ``linear_system`` must provide a file-backed system. Library callers can omit the
 ``linear_system`` section when they attach in-memory matrices and vectors through the
 C API. The reference marks conditionally required keywords as `possibly required`.
@@ -597,7 +598,8 @@ Rules for the Struct/SStruct interfaces:
        - Krylov ``solver``
        - ``preconditioner``
      * - ``ij``
-       - (none)
+       - ``amg``, ``mgr``, ``ilu``, ``fsai``, ``ams``, ``ads``, ``schwarz``
+         (:ref:`ParCSRSolvers`)
        - ``pcg``, ``gmres``, ``fgmres``, ``bicgstab``
        - the ParCSR methods, ``none``
      * - ``struct``
@@ -642,7 +644,80 @@ preconditioner (see :ref:`StructuredSolvers`):
 - ``pfmg``, ``smg`` - Struct multigrid (``interface: struct``).
 - ``syspfmg``, ``split``, ``ssamg`` - SStruct solvers (``interface: sstruct``).
 
+The ParCSR preconditioner methods also run as standalone solvers (see
+:ref:`ParCSRSolvers`):
+
+- ``amg``, ``mgr``, ``ilu``, ``fsai``, ``ams``, ``ads``, ``schwarz`` (``interface: ij``),
+  and the scalar relaxation solvers ``jacobi`` and ``gauss-seidel``.
+
 Put the solver type on a new indentation level under ``solver``.
+
+.. _ParCSRSolvers:
+
+ParCSR methods as solvers
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Any method of the ``preconditioner`` section can be the solver itself: it iterates
+until the residual is small instead of applying one cycle per Krylov iteration. Write
+the method under ``solver`` with the keys of its preconditioner section, and omit the
+``preconditioner`` section (an explicit one is rejected):
+
+.. code-block:: yaml
+
+   solver:
+     amg:
+       tolerance: 1.0e-8
+       max_iter: 50
+       coarsening:
+         type: pmis
+
+The scalar form (``solver: amg``) uses the method defaults. ``solver: jacobi`` and
+``solver: gauss-seidel`` are single-level relaxation solvers.
+
+The method's own ``max_iter`` and ``tolerance`` keys are the stopping options. Their
+defaults depend on the role:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Behavior
+     - Solver
+     - Preconditioner
+   * - Stopping defaults
+     - ``tolerance: 1.0e-6``, ``max_iter: 100``
+     - ``tolerance: 0``, ``max_iter: 1`` (one application)
+   * - Initial guess
+     - uses the current solution
+     - starts from zero on each application
+   * - Operator
+     - sets up and solves with the system matrix
+     - sets up and applies with the preconditioning matrix
+
+As for the Struct/SStruct solvers, convergence is the verified relative residual
+:math:`\|b - Ax\|_2 / \|b\|_2`, computed once after each solve and compared with
+``tolerance`` (``HYPREDRV_LinearSolverSetRelativeTol`` changes it). A solve that stops at
+``max_iter`` above the tolerance is *not converged*, and the call still returns success.
+``HYPREDRV_LinearSolverGetNumIter`` returns the number of iterations hypre ran, and
+``HYPREDRV_LinearSolverGetSetupTime`` the time of ``HYPREDRV_LinearSolverSetup``.
+
+Differences between the methods:
+
+- ``fsai`` always runs ``max_iter`` iterations: hypre's tolerance test for FSAI is not a
+  relative residual test. ``tolerance`` still defines convergence.
+- ``ilu`` and ``schwarz`` are Richardson iterations on a one-level factorization and need
+  many iterations on large systems.
+- ``mgr`` needs a dofmap, and ``ams`` and ``ads`` need their discrete operators and
+  coordinates, exactly as preconditioners. A missing input is reported at setup.
+- ``schwarz`` is not available on GPUs.
+
+Examples: ``examples/ex1-amg-solver.yml``, ``examples/ex1-ilu-solver.yml``,
+``examples/ex5-mgr-solver.yml`` (with ``ex5-solver.yml``),
+``examples/src/C_maxwell/ams-solver.yml`` and ``examples/src/C_graddiv/ads-solver.yml``.
+
+A standalone ParCSR method rejects a preconditioning matrix that differs from the system
+matrix and a ``struct`` or ``sstruct`` interface. It works with ``solver.scaling``.
+Preconditioner reuse and variants apply to preconditioners only.
 
 .. _StructuredSolvers:
 

@@ -107,7 +107,7 @@ hypredrv_PresetRegisterTyped(const char *name, const char *yaml_text, const char
 
    /* Reserve method names and numeric aliases accepted by the solver parser,
     * including spellings that normalize to a reserved name. */
-   StrIntMapArray solvers = hypredrv_SolverGetValidTypeIntMap();
+   StrIntMapArray solvers = hypredrv_SolverGetValidSectionTypeIntMap();
    if (kind == HYPREDRV_PRESET_SOLVER &&
        (hypredrv_StrIntMapArrayLookup(solvers, norm, NULL) ||
         (strcmp(name, norm) != 0 && hypredrv_StrIntMapArrayLookup(solvers, name, NULL))))

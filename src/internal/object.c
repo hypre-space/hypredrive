@@ -1329,9 +1329,8 @@ hypredrv_ObjectLinearSolverCreate(hypredrv_t *hypredrv)
    /* A standalone Struct/SStruct solver owns its hierarchy: no external preconditioner
     * is created or registered, and no reuse decision applies. The method is a
     * collective-consistent parsed option, so every rank takes the same branch. */
-   bool standalone = false;
-   if (hypredrv->iargs)
-      hypredrv_SolverMethodInterface(hypredrv->iargs->solver_method, &standalone);
+   bool standalone = hypredrv->iargs &&
+                     hypredrv_SolverMethodOwnsHierarchy(hypredrv->iargs->solver_method);
    if (standalone)
    {
       hypredrv_InputArgsValidateInterface(hypredrv->iargs, hypredrv->iface);
@@ -1372,6 +1371,8 @@ hypredrv_ObjectLinearSolverCreate(hypredrv_t *hypredrv)
    }
    hypredrv_SolverDestroy(&hypredrv->solver);
    hypredrv->solver = created;
+   /* A ParCSR method used as the solver iterates with the preconditioner object. */
+   hypredrv_SolverBindPrecon(hypredrv->solver, hypredrv->precon);
    HYPREDRV_LOG_OBJECTF(2, hypredrv, "solver created (method=%d)",
                         (int)hypredrv->iargs->solver_method);
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverCreate end");
@@ -1496,7 +1497,7 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
       return RestoreSystemAndFail(hypredrv);
    }
    bool structured = hypredrv_InterfaceIsStructured(hypredrv->iface);
-   bool standalone = hypredrv_SolverIsStandalone(hypredrv->solver);
+   bool standalone = hypredrv_SolverOwnsHierarchy(hypredrv->solver);
    /* Vector tags need a dofmap, which Struct/SStruct interfaces do not accept. */
    uint32_t code = structured ? ERROR_NONE : hypredrv_VectorTagsSet(hypredrv);
    if (code != ERROR_NONE)
@@ -1606,9 +1607,8 @@ hypredrv_ObjectLinearSolverDestroy(hypredrv_t *hypredrv)
    HYPREDRV_LOG_OBJECTF(2, hypredrv,
                         "linear solver destroy: evaluating preconditioner teardown");
    /* A standalone Struct/SStruct solver has no preconditioner or reuse decision. */
-   bool standalone = false;
-   if (hypredrv->iargs)
-      hypredrv_SolverMethodInterface(hypredrv->iargs->solver_method, &standalone);
+   bool standalone = hypredrv->iargs &&
+                     hypredrv_SolverMethodOwnsHierarchy(hypredrv->iargs->solver_method);
    if (standalone)
    {
       ReleasePrecon(hypredrv);
@@ -1708,6 +1708,9 @@ SolveScaledSystem(hypredrv_t *hypredrv)
       &r_norm);                            /* GCOVR_EXCL_BR_LINE */
    b_norm = (b_norm > 0.0) ? b_norm : 1.0; /* GCOVR_EXCL_BR_LINE */
    hypredrv_StatsRelativeResNormSet(hypredrv->stats, r_norm / b_norm);
+   /* A standalone method's convergence is this verified residual. */
+   hypredrv_SolverRecordStandaloneStatus(hypredrv->solver, iters,
+                                         r_norm >= 0.0 ? r_norm / b_norm : -1.0);
 
    HYPRE_IJVectorDestroy(vec_r);
    vec_r     = NULL;
@@ -1815,7 +1818,7 @@ hypredrv_ObjectLinearSolverApply(hypredrv_t *hypredrv)
 
    HYPREDRV_LOG_OBJECTF(2, hypredrv, "solve finished (iters=%d)",
                         hypredrv_StatsGetLastIter(hypredrv->stats));
-   if (!hypredrv_SolverIsStandalone(hypredrv->solver))
+   if (!hypredrv_SolverOwnsHierarchy(hypredrv->solver))
       hypredrv_PreconReuseRecordSolve(hypredrv, solve_succeeded);
    hypredrv_ObjectDumpLinearSystem(hypredrv, PRINT_SYSTEM_STAGE_APPLY);
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverApply end");

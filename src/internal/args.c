@@ -313,12 +313,15 @@ RanksAgreeOnInts(MPI_Comm comm, const int *values, int count)
  *
  * A standalone method additionally takes no preconditioner. */
 static bool
-InterfaceCheckSolver(hypredrv_Interface kind, solver_t method, const solver_args *args)
+InterfaceCheckSolver(hypredrv_Interface kind, solver_t method, precon_t precon_method,
+                     const solver_args *args)
 {
    bool               standalone = false;
    hypredrv_Interface required   = hypredrv_SolverMethodInterface(method, &standalone);
    if (!standalone) return true;
-   const char *name = hypredrv_SolverMethodName(method);
+   const char *name = hypredrv_SolverMethodUsesPrecon(method)
+                         ? hypredrv_PreconMethodName(precon_method)
+                         : hypredrv_SolverMethodName(method);
    if (required != kind)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
@@ -358,7 +361,17 @@ InterfaceCheckPrecon(hypredrv_Interface kind, solver_t solver_method, precon_t m
                                               : "it requires a Struct/SStruct interface");
       return false;
    }
-   if (standalone)
+   if (hypredrv_SolverMethodUsesPrecon(solver_method))
+   {
+      /* The method in the preconditioner slot is the solver. */
+      if (!hypredrv_PreconMethodCanBeSolver(method))
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+         hypredrv_ErrorMsgAdd("'%s' cannot be used as a solver", name);
+         return false;
+      }
+   }
+   else if (standalone)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
       hypredrv_ErrorMsgAdd(
@@ -434,7 +447,8 @@ hypredrv_InputArgsValidateInterface(const input_args *iargs, hypredrv_Interface 
                            hypredrv_InterfaceName(kind));
       return false;
    }
-   bool valid = InterfaceCheckSolver(kind, iargs->solver_method, &iargs->solver);
+   bool valid = InterfaceCheckSolver(kind, iargs->solver_method, iargs->precon_method,
+                                     &iargs->solver);
    valid &= (int)InterfaceCheckPrecon(kind, iargs->solver_method, iargs->precon_method,
                                       &iargs->precon);
    for (int i = 0;
@@ -781,6 +795,21 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
    PreconLayout layout          = {.method = PRECON_NONE};
    YAMLnode    *parent          = InputArgsFindUniqueRootSection(tree, "preconditioner");
 
+   /* A ParCSR method used as the solver is already published in the slot: it
+    * takes no preconditioner section. */
+   if (iargs->solver_method == SOLVER_PRECON)
+   {
+      if (parent && !hypredrv_ErrorCodeActive())
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+         hypredrv_ErrorMsgAdd(
+            "A preconditioner method used as the solver takes no preconditioner; remove "
+            "the preconditioner section or select a Krylov solver");
+         YAML_NODE_SET_INVALID_KEY(parent);
+      }
+      return;
+   }
+
    hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
    if (!parent)
    {
@@ -983,6 +1012,67 @@ InputArgsApplyOverrides(int argc, char **argv, int config_idx, YAMLtree *tree)
    else hypredrv_YAMLtreeUpdate(argc - 1, argv + 1, tree);
 }
 
+/* `solver: amg` (and the other ParCSR methods) selects the method and its
+ * arguments from the preconditioner schema. They are published as the single
+ * variant of the preconditioner slot, with the stopping defaults of a solver. The
+ * solver section has already validated the selection, so the method is either
+ * the scalar value or the one typed child besides `scaling`. */
+static void
+InputArgsParseSolverMethod(input_args *iargs, YAMLnode *solver, const YAMLnode *scaling)
+{
+   StrIntMapArray types = hypredrv_PreconGetValidTypeIntMap();
+   YAMLnode      *body  = solver;
+   const char    *name  = solver->val;
+   int            selected;
+   if (!solver->val[0])
+   {
+      body = NULL;
+      YAML_NODE_ITERATE(solver, child)
+      {
+         if (child != scaling) body = child;
+      }
+      name = body ? body->key : "";
+   }
+   if (!hypredrv_StrIntMapArrayLookup(types, name, &selected) ||
+       !hypredrv_PreconMethodCanBeSolver((precon_t)selected))
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("'%s' cannot be used as a solver (this hypre build lacks it)",
+                           name);
+      YAML_NODE_SET_INVALID_KEY(solver);
+      return;
+   }
+
+   precon_t     method   = (precon_t)selected;
+   precon_t    *methods  = hypredrv_Calloc(1, sizeof(*methods), "solver method");
+   precon_args *variants = hypredrv_Calloc(1, sizeof(*variants), "solver method args");
+   if (!methods || !variants)
+   {
+      free(methods);
+      free(variants);
+      return;
+   }
+   methods[0] = method;
+   hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
+   if (solver->val[0])
+      hypredrv_PreconArgsSetDefaultsForNameForSolver(method, name, &variants[0]);
+   else hypredrv_PreconSetMethodArgsForSolver(method, &variants[0], body);
+   hypredrv_MGRSetDofLabels(NULL);
+   if (hypredrv_ErrorCodeActive())
+   {
+      hypredrv_PreconArgsDestroyOwnedConfig(method, &variants[0]);
+      free(methods);
+      free(variants);
+      return;
+   }
+   iargs->num_precon_variants   = 1;
+   iargs->active_precon_variant = 0;
+   iargs->precon_methods        = methods;
+   iargs->precon_variants       = variants;
+   iargs->precon_method         = method;
+   iargs->precon                = variants[0];
+}
+
 static void
 InputArgsParseSolver(input_args *iargs, const YAMLtree *tree)
 {
@@ -991,6 +1081,8 @@ InputArgsParseSolver(input_args *iargs, const YAMLtree *tree)
 
    YAMLnode *scaling = hypredrv_YAMLnodeFindChildByKey(solver, "scaling");
    hypredrv_SolverSetArgsFromYAML(&iargs->solver_method, &iargs->solver, solver, scaling);
+   if (iargs->solver_method == SOLVER_PRECON && !hypredrv_ErrorCodeActive())
+      InputArgsParseSolverMethod(iargs, solver, scaling);
    if (scaling)
    {
       hypredrv_ScalingSetArgsFromYAML(&iargs->scaling, scaling);
@@ -1377,7 +1469,16 @@ PresetPrepareReplacement(hypredrv_t *hypredrv, input_args *iargs,
                          hypredrv_PresetKind kind, const char *preset,
                          PresetReplacement *repl)
 {
-   if (kind == HYPREDRV_PRESET_PRECON)
+   if (iargs && hypredrv_SolverMethodUsesPrecon(iargs->solver_method))
+   {
+      /* The method in the preconditioner slot is the solver, with solver stopping
+       * options that neither kind of preset would carry over. */
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd("A preconditioner method is the solver: replace it by "
+                           "parsing a new solver section, not with a %s preset",
+                           kind == HYPREDRV_PRESET_PRECON ? "preconditioner" : "solver");
+   }
+   else if (kind == HYPREDRV_PRESET_PRECON)
    {
       PresetPreparePrecon(hypredrv, iargs, preset, repl);
    }
@@ -1389,7 +1490,8 @@ PresetPrepareReplacement(hypredrv_t *hypredrv, input_args *iargs,
       /* A standalone method also has to agree with the installed
        * preconditioner configuration, which this preset leaves in place. */
       if (!hypredrv_ErrorCodeActive() &&
-          InterfaceCheckSolver(hypredrv->iface, solver_method, &repl->solver))
+          InterfaceCheckSolver(hypredrv->iface, solver_method, iargs->precon_method,
+                               &repl->solver))
          InterfaceCheckPrecon(hypredrv->iface, solver_method, iargs->precon_method,
                               &iargs->precon);
    }

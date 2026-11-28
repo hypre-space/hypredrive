@@ -1091,6 +1091,8 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
         set(_hypredrv_base_examples
             "ex1_jacobi|1|ex1-jacobi.yml"
             "ex1_gs|1|ex1-gs.yml"
+            "ex1_amg_solver|1|ex1-amg-solver.yml"
+            "ex1_ilu_solver|1|ex1-ilu-solver.yml"
             "ex1a_1proc|1|ex1a.yml"
             "ex1_preset|1|ex1-preset.yml"
             "ex2_4proc|4|ex2.yml"
@@ -1273,6 +1275,7 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
         endif()
         if (HYPREDRV_HAVE_HYPRE_23300_DEV0)
             add_hypredrive_test(ex5_1proc 1 ex5.yml)
+            add_hypredrive_test(ex5_mgr_solver_1proc 1 ex5-solver.yml)
         endif()
         if (HYPREDRV_ENABLE_EIGSPEC)
             # Keep output in the wrapper's private work directory. data/ is an input link.

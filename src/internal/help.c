@@ -60,7 +60,7 @@ HelpSolverTypeValues(const char *key)
 {
    if (!key || !strcmp(key, "type"))
    {
-      return hypredrv_SolverGetValidTypeIntMap();
+      return hypredrv_SolverGetValidSectionTypeIntMap();
    }
    return STR_INT_MAP_ARRAY_VOID();
 }
@@ -411,9 +411,25 @@ static const HelpChild PrintSystemChildren[] = {
 };
 
 static const HelpChild SolverChildren[] = {
-   {"pcg", &NodePCG},           {"gmres", &NodeGMRES}, {"fgmres", &NodeFGMRES},
-   {"bicgstab", &NodeBiCGSTAB}, {"pfmg", &NodePFMG},   {"smg", &NodeSMG},
-   {"syspfmg", &NodeSysPFMG},   {"split", &NodeSplit}, {"ssamg", &NodeSSAMG},
+   {"pcg", &NodePCG},
+   {"gmres", &NodeGMRES},
+   {"fgmres", &NodeFGMRES},
+   {"bicgstab", &NodeBiCGSTAB},
+   {"pfmg", &NodePFMG},
+   {"smg", &NodeSMG},
+   {"syspfmg", &NodeSysPFMG},
+   {"split", &NodeSplit},
+   {"ssamg", &NodeSSAMG},
+   /* ParCSR preconditioner methods used as solvers */
+   {"amg", &NodeAMG},
+   {"mgr", &NodeMGR},
+   {"ilu", &NodeILU},
+   {"fsai", &NodeFSAI},
+   {"ams", &NodeAMS},
+   {"ads", &NodeADS},
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+   {"schwarz", &NodeSchwarz},
+#endif
 };
 
 static const HelpChild NestedKrylovPCGChildren[] = {
@@ -967,6 +983,15 @@ static const HelpKeyDoc SolverSectionKeyDocs[] = {
    {"syspfmg", "Standalone SStruct SysPFMG solver block (interface: sstruct)"},
    {"split", "Standalone SStruct Split solver block (interface: sstruct)"},
    {"ssamg", "Standalone SStruct SSAMG solver block (interface: sstruct)"},
+   {"amg", "BoomerAMG as a standalone solver block (no preconditioner section)"},
+   {"jacobi", "Jacobi relaxation as a standalone solver (scalar value only)"},
+   {"gauss-seidel", "Gauss-Seidel relaxation as a standalone solver (scalar value only)"},
+   {"mgr", "Multigrid Reduction as a standalone solver block"},
+   {"ilu", "Incomplete LU as a standalone solver block"},
+   {"fsai", "FSAI as a standalone solver block"},
+   {"ams", "AMS as a standalone solver block"},
+   {"ads", "ADS as a standalone solver block"},
+   {"schwarz", "Schwarz as a standalone solver block"},
 };
 
 static const HelpKeyDoc PreconSectionKeyDocs[] = {

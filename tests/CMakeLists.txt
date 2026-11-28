@@ -199,6 +199,12 @@ add_executable_test(structured_1proc test_structured 1 RUN_SERIAL)
 add_executable_test(structured_2proc test_structured 2 RUN_SERIAL)
 set_property(TEST structured_1proc structured_2proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
 
+# ParCSR preconditioner methods used as standalone solvers.
+setup_test_executable(test_precon_solver test_precon_solver.c)
+add_executable_test(precon_solver_1proc test_precon_solver 1 RUN_SERIAL)
+add_executable_test(precon_solver_2proc test_precon_solver 2 RUN_SERIAL)
+set_property(TEST precon_solver_1proc precon_solver_2proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+
 setup_test_executable(test_args_mpi test_args_mpi.c)
 add_executable_test(args_mpi_2proc test_args_mpi 2 RUN_SERIAL)
 add_executable_test(args_mpi_4proc test_args_mpi 4 RUN_SERIAL)
