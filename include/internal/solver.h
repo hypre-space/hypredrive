@@ -29,7 +29,8 @@ typedef enum solver_type_enum
    SOLVER_GMRES,
    SOLVER_FGMRES,
    SOLVER_BICGSTAB,
-   /* Native multigrid run as standalone solvers (no Krylov, no preconditioner). */
+   /* Struct/SStruct multigrid run as standalone solvers (no Krylov, no preconditioner).
+    */
    SOLVER_PFMG,    /* interface: struct */
    SOLVER_SMG,     /* interface: struct */
    SOLVER_SYSPFMG, /* interface: sstruct */
@@ -133,7 +134,7 @@ bool hypredrv_SolverSetArgsFromYAML(solver_t *, solver_args *, YAMLnode *,
 bool hypredrv_SolverArgsFromPreset(const char *, solver_t *, solver_args *);
 void hypredrv_SolverArgsSetDefaultsForMethod(solver_t, solver_args *);
 /* Interface a method runs on. Krylov methods run on any interface and report
- * `standalone` false; native multigrid methods report their one interface and
+ * `standalone` false; Struct/SStruct multigrid methods report their one interface and
  * `standalone` true (no outer Krylov solver, no external preconditioner). */
 hypredrv_Interface hypredrv_SolverMethodInterface(solver_t, bool *standalone);
 const char        *hypredrv_SolverMethodName(solver_t);
@@ -144,7 +145,7 @@ const char *hypredrv_SolverArgsProblem(solver_t, const solver_args *);
  * check these restrictions itself). NULL when admissible. */
 const char *hypredrv_SolverMatrixProblem(solver_t, HYPRE_Matrix);
 
-/* A live runtime binds its native operations and its interface at creation, and
+/* A live runtime binds its hypre operations and its interface at creation, and
  * keeps a private copy of the method arguments. Configuration tags are not
  * needed by setup, execution, queries or destruction.
  *
@@ -153,9 +154,9 @@ const char *hypredrv_SolverMatrixProblem(solver_t, HYPRE_Matrix);
  *  - Krylov on IJ sets up with M and solves with A (unchanged).
  *  - Krylov on Struct/SStruct sets up with A (matvec state) and binds the
  *    borrowed M to the preconditioner, which ignores the matrix it is handed.
- *  - Standalone native methods set up and solve with A. Setup records the
+ *  - Standalone Struct/SStruct methods set up and solve with A. Setup records the
  *    hierarchy construction in the "prec" statistics region, and a repeated
- *    setup recreates the native object first. Convergence is the verified L2
+ *    setup recreates the hypre object first. Convergence is the verified L2
  *    relative residual computed once by SolverApplySystem. */
 typedef struct hypredrv_Solver_struct hypredrv_Solver;
 void hypredrv_SolverCreate(MPI_Comm, solver_t, const solver_args *, hypredrv_Solver **);
@@ -179,7 +180,7 @@ HYPRE_Int hypredrv_SolverSolveOnly(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVe
 void      hypredrv_SolverDestroy(hypredrv_Solver **);
 /* Change the relative tolerance of a live solver; tol must be finite and in [0, 1).
  * The runtime's private arguments are updated too, so the tolerance survives a
- * native hierarchy recreation. */
+ * hierarchy recreation. */
 void hypredrv_SolverSetRelativeTol(hypredrv_Solver *, HYPRE_Real);
 /* Change the relative tolerance stored in the arguments used to (re)create solvers. */
 void hypredrv_SolverArgsSetRelativeTol(solver_t, solver_args *, HYPRE_Real);

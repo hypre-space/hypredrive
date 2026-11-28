@@ -401,10 +401,10 @@ test_nested_krylov_solver_method_parsing(void)
    }
 }
 
-/* Nested runtimes are ParCSR-only: standalone native solvers and native
+/* Nested runtimes are ParCSR-only: standalone Struct/SStruct solvers and Struct/SStruct
  * preconditioners are rejected at parse, leaving the arguments unset. */
 static void
-test_nested_krylov_rejects_native_methods(void)
+test_nested_krylov_rejects_structured_methods(void)
 {
    const char *solvers[] = {"pfmg", "smg", "syspfmg", "split", "ssamg"};
    for (size_t i = 0; i < sizeof(solvers) / sizeof(solvers[0]); i++)
@@ -804,7 +804,7 @@ main(int argc, char **argv)
    RUN_TEST(test_nested_krylov_null_and_invalid_paths);
    RUN_TEST(test_nested_krylov_solver_matrix_no_precon);
    RUN_TEST(test_nested_krylov_solver_method_parsing);
-   RUN_TEST(test_nested_krylov_rejects_native_methods);
+   RUN_TEST(test_nested_krylov_rejects_structured_methods);
    RUN_TEST(test_nested_krylov_yaml_preserves_children);
    RUN_TEST(test_nested_krylov_setup_without_vectors);
    RUN_TEST(test_nested_krylov_precon_missing_operators);

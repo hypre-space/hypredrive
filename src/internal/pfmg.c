@@ -7,7 +7,7 @@
 
 #include "internal/pfmg.h"
 #include <string.h>
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 #include "HYPRE_struct_ls.h"
 #endif
 
@@ -64,10 +64,10 @@ hypredrv_PFMGArgsProblem(const PFMG_args *args, hypredrv_StructuredRole role)
 }
 
 /*-----------------------------------------------------------------------------
- * Native wrappers
+ * hypre wrappers
  *-----------------------------------------------------------------------------*/
 
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 
 // clang-format off
 HYPREDRV_STRUCTURED_DEFINE_ADAPTERS(PFMG, HYPRE_StructPFMG, HYPRE_StructSolver,
@@ -106,4 +106,4 @@ hypredrv_PFMGCreate(MPI_Comm comm, const PFMG_args *args, hypredrv_StructuredRol
 HYPREDRV_STRUCTURED_DEFINE_STUBS(PFMG)
 // clang-format on
 
-#endif /* HYPREDRV_HAVE_NATIVE_STRUCT */
+#endif /* HYPREDRV_HAVE_STRUCTURED_STRUCT */

@@ -85,7 +85,7 @@ uint32_t hypredrv_ObjectDestroy(hypredrv_t **);
 void     hypredrv_ObjectDestroySolvers(hypredrv_t *);
 void     hypredrv_ObjectApplyRuntimeSettings(hypredrv_t *);
 /* IJ-only migration of a newly attached object to the configured memory space.
- * Native Struct/SStruct objects are never migrated. */
+ * Struct/SStruct objects are never migrated. */
 void     hypredrv_ObjectPrepareIJMatrix(hypredrv_t *, HYPRE_IJMatrix);
 void     hypredrv_ObjectPrepareIJVector(hypredrv_t *, HYPRE_IJVector);
 void     hypredrv_ObjectPrintStats(hypredrv_t *, int);

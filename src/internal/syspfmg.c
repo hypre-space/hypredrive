@@ -7,7 +7,7 @@
 
 #include "internal/syspfmg.h"
 #include <string.h>
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 #include "HYPRE_sstruct_ls.h"
 #endif
 
@@ -67,10 +67,10 @@ hypredrv_SysPFMGMatrixProblem(HYPRE_Matrix matrix)
 }
 
 /*-----------------------------------------------------------------------------
- * Native wrappers
+ * hypre wrappers
  *-----------------------------------------------------------------------------*/
 
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 
 // clang-format off
 HYPREDRV_STRUCTURED_DEFINE_ADAPTERS(SysPFMG, HYPRE_SStructSysPFMG, HYPRE_SStructSolver,
@@ -107,4 +107,4 @@ hypredrv_SysPFMGCreate(MPI_Comm comm, const SysPFMG_args *args,
 HYPREDRV_STRUCTURED_DEFINE_STUBS(SysPFMG)
 // clang-format on
 
-#endif /* HYPREDRV_HAVE_NATIVE_STRUCT */
+#endif /* HYPREDRV_HAVE_STRUCTURED_STRUCT */

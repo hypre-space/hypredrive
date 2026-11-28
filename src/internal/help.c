@@ -600,7 +600,7 @@ static const HelpNode NodeBiCGSTAB = {"bicgstab",
                                       NestedKrylovBiCGSTABChildren,
                                       ARRAY_SIZE(NestedKrylovBiCGSTABChildren),
                                       0};
-/* Native multigrid: standalone solvers and preconditioners share one schema. */
+/* Struct/SStruct multigrid: standalone solvers and preconditioners share one schema. */
 static const HelpNode NodePFMG     = {"pfmg",
                                       "Struct PFMG (interface: struct)",
                                       "<value>",
@@ -1071,7 +1071,7 @@ static const HelpKeyDoc StructuredKeyDocs[] = {
    {"coarse_solver_type", "Coarsest-level solver: weighted-jacobi or boomeramg"},
    {"max_coarse_size", "Maximum coarse-grid size (0: no limit)"},
    {"non_galerkin_rap", "Use the non-Galerkin coarse-grid operator"},
-   {"print_freq", "Print frequency of the native convergence output"},
+   {"print_freq", "Print frequency of hypre's convergence output"},
 };
 
 static const HelpKeyDoc FSAIKeyDocs[] = {

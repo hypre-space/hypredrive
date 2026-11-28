@@ -25,7 +25,7 @@
 #include "internal/presets.h"
 #include "internal/structured.h"
 #include "logging.h"
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 #include "HYPRE_sstruct_ls.h"
 #include "HYPRE_struct_ls.h"
 #endif
@@ -61,22 +61,22 @@ typedef struct SolverOps_struct
    HYPRE_Int (*set_tol)(HYPRE_Solver, HYPRE_Real);
    HYPRE_Int (*get_num_iterations)(HYPRE_Solver, HYPRE_Int *);
    /* Optional capabilities. Krylov methods take a preconditioner and report
-    * their own convergence; standalone native methods do neither, and their
+    * their own convergence; standalone Struct/SStruct methods do neither, and their
     * status is the verified residual recorded by the shared solve routine. */
    HYPRE_Int (*set_precond)(HYPRE_Solver, HYPRE_PtrToSolverFcn, HYPRE_PtrToSolverFcn,
                             HYPRE_Solver);
    HYPRE_Int (*get_converged)(HYPRE_Solver, HYPRE_Int *);
    HYPRE_Int (*get_final_rel_res_norm)(HYPRE_Solver, HYPRE_Real *);
    HYPRE_Int (*set_reference)(HYPRE_Solver, HYPRE_ParVector); /* ParCSR GMRES only */
-   /* Standalone native methods: option validation, operator admission and the
+   /* Standalone Struct/SStruct methods: option validation, operator admission and the
     * one interface the method runs on. */
    const char *(*args_problem)(const solver_args *);
    const char *(*matrix_problem)(HYPRE_Matrix);
-   hypredrv_Interface native_interface;
+   hypredrv_Interface structured_interface;
    const char        *name;
 } SolverOps;
 
-/* A method without a preconditioner hook is a standalone native solver. */
+/* A method without a preconditioner hook is a standalone Struct/SStruct solver. */
 static bool
 SolverOpsStandalone(const SolverOps *ops)
 {
@@ -90,12 +90,12 @@ struct hypredrv_Solver_struct
    MPI_Comm         comm;
    solver_t         method;
    hypredrv_Interface kind; /* interface of every operand, fixed at creation */
-   /* Private copy of the method arguments: a standalone native object is
+   /* Private copy of the method arguments: a standalone Struct/SStruct object is
     * recreated from it before a repeated setup. */
    solver_args args;
-   /* Standalone native state: whether native setup has run on this object,
-    * and the stopping options that qualify the verified-residual status. */
-   bool      native_setup_done;
+   /* Standalone Struct/SStruct state: whether hypre setup has run on this
+    * object, and the stopping options that qualify the verified-residual status. */
+   bool      structured_setup_done;
    bool      rel_change;
    HYPRE_Int max_iter;
    /* Relative tolerance of the configured stopping rule, or a negative value
@@ -107,11 +107,11 @@ struct hypredrv_Solver_struct
     * final norm above tolerance, e.g. after an early exit from an exact start
     * that leaves the previous solve's counters behind) and the verified L2
     * relative residual meets convergence_tol without error. For a standalone
-    * native method this is the convergence status itself. */
+    * Struct/SStruct method this is the convergence status itself. */
    bool converged_by_residual;
    /* Verified L2 relative residual recorded alongside converged_by_residual,
     * or negative when the Krylov solver's own final norm is authoritative.
-    * Standalone native methods always report this value after a solve. */
+    * Standalone Struct/SStruct methods always report this value after a solve. */
    HYPRE_Real verified_rel_norm;
 };
 
@@ -141,7 +141,7 @@ SolverConvergenceTolerance(solver_t method, const solver_args *args)
                  args->bicgstab.conv_fac_tol > 0.0)
                    ? -1.0
                    : args->bicgstab.relative_tol;
-      /* Standalone native methods always converge on the verified residual. */
+      /* Standalone Struct/SStruct methods always converge on the verified residual. */
       case SOLVER_PFMG:
          return args->pfmg.relative_tol;
       case SOLVER_SMG:
@@ -169,7 +169,7 @@ typedef struct NestedKrylovRuntime_struct
 /* Storage-specific Krylov constructors and destructors. The family is bound
  * once, at creation; setup, solve, setters and queries are hypre's generic
  * Krylov entry points. Typed temporaries avoid casting output pointers. */
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 #define SOLVER_DEFINE_KRYLOV_FAMILY(_Name)                                  \
    static HYPRE_Solver SolverKrylov##_Name##Create(MPI_Comm           comm, \
                                                    hypredrv_Interface kind) \
@@ -452,7 +452,7 @@ SolverBiCGSTABGetConverged(HYPRE_Solver solver, HYPRE_Int *converged)
    return hypre_BiCGSTABGetConverged(solver, converged);
 }
 
-/* Standalone native methods: role-bound thunks over the shared implementation
+/* Standalone Struct/SStruct methods: role-bound thunks over the shared implementation
  * in structured.c. */
 #define SOLVER_DEFINE_STANDALONE(_Name, _field)                                          \
    static void Solver##_Name##SetDefaults(solver_args *args)                             \
@@ -493,7 +493,7 @@ SOLVER_DEFINE_STANDALONE(SSAMG, ssamg)
       .destroy = Solver##_Name##Destroy, .set_tol = hypredrv_##_Name##SetTol,          \
       .get_num_iterations = hypredrv_##_Name##GetNumIterations,                        \
       .args_problem = Solver##_Name##ArgsProblem, .matrix_problem = (_matrix_problem), \
-      .native_interface = (_interface), .name = (_yaml),                               \
+      .structured_interface = (_interface), .name = (_yaml),                           \
    }
 
 static const SolverOps solver_ops[] = {
@@ -622,7 +622,7 @@ hypredrv_SolverMethodInterface(solver_t method, bool *standalone)
    const SolverOps *ops           = SolverOpsLookup(method);
    bool             is_standalone = (bool)(ops && SolverOpsStandalone(ops));
    if (standalone) *standalone = is_standalone;
-   return is_standalone ? ops->native_interface : HYPREDRV_INTERFACE_IJ;
+   return is_standalone ? ops->structured_interface : HYPREDRV_INTERFACE_IJ;
 }
 
 const char *
@@ -903,7 +903,7 @@ hypredrv_SolverSetRelativeTol(hypredrv_Solver *solver, HYPRE_Real tol)
 {
    if (!solver) return;
    solver->ops->set_tol(solver->native, tol);
-   /* A recreated native hierarchy is configured from the private arguments. */
+   /* A recreated hierarchy is configured from the private arguments. */
    hypredrv_SolverArgsSetRelativeTol(solver->method, &solver->args, tol);
    /* Keep the "other criteria active" sentinel (negative) untouched. */
    if (solver->convergence_tol >= 0.0) solver->convergence_tol = tol;
@@ -938,13 +938,14 @@ hypredrv_SolverCreateForInterface(MPI_Comm comm, hypredrv_Interface kind, solver
    }
    bool standalone = SolverOpsStandalone(ops);
    if (!hypredrv_InterfaceIsAvailable(kind) ||
-       (standalone && ops->native_interface != kind))
+       (standalone && ops->structured_interface != kind))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
-      if (standalone && ops->native_interface != kind)
+      if (standalone && ops->structured_interface != kind)
          hypredrv_ErrorMsgAdd("Solver '%s' requires linear_system.interface: %s "
                               "(the bound interface is '%s')",
-                              ops->name, hypredrv_InterfaceName(ops->native_interface),
+                              ops->name,
+                              hypredrv_InterfaceName(ops->structured_interface),
                               hypredrv_InterfaceName(kind));
       else
          hypredrv_ErrorMsgAdd("linear_system.interface: %s requires hypre >= 3.0.0",
@@ -969,7 +970,7 @@ hypredrv_SolverCreateForInterface(MPI_Comm comm, hypredrv_Interface kind, solver
    solver->verified_rel_norm = -1.0;
    if (standalone)
    {
-      /* Every native argument type starts with the shared stopping options. */
+      /* Every Struct/SStruct argument type starts with the shared stopping options. */
       solver->max_iter   = args->pfmg.max_iter;
       solver->rel_change = (bool)(method != SOLVER_SPLIT && args->pfmg.rel_change);
    }
@@ -1003,8 +1004,8 @@ hypredrv_SolverIsStandalone(const hypredrv_Solver *solver)
 }
 
 /* ParCSR GMRES alone uses this optional capability. Clearing a reference must
- * also clear the native pointer, so a replaced vector cannot leave a stale
- * borrower. Native families leave the hook unbound: hypredrive computes their
+ * also clear the hypre pointer, so a replaced vector cannot leave a stale
+ * borrower. Struct/SStruct families leave the hook unbound: hypredrive computes their
  * reference errors itself. */
 static void
 SolverSetReference(hypredrv_Solver *solver, HYPRE_Vector reference)
@@ -1018,9 +1019,9 @@ SolverSetReference(hypredrv_Solver *solver, HYPRE_Vector reference)
 /* Operands hypre's solver entry points take: the ParCSR objects behind IJ
  * handles, or the Struct/SStruct handles themselves. */
 static void
-SolverNativeOperands(hypredrv_Interface kind, HYPRE_Matrix A, HYPRE_Vector b,
-                     HYPRE_Vector x, HYPRE_Matrix *matrix, HYPRE_Vector *rhs,
-                     HYPRE_Vector *solution)
+SolverStructuredOperands(hypredrv_Interface kind, HYPRE_Matrix A, HYPRE_Vector b,
+                         HYPRE_Vector x, HYPRE_Matrix *matrix, HYPRE_Vector *rhs,
+                         HYPRE_Vector *solution)
 {
    if (kind != HYPREDRV_INTERFACE_IJ)
    {
@@ -1038,7 +1039,7 @@ SolverNativeOperands(hypredrv_Interface kind, HYPRE_Matrix A, HYPRE_Vector b,
    *solution = (HYPRE_Vector)object_x;
 }
 
-/* Build a standalone native hierarchy. Split allocates in setup without
+/* Build a standalone Struct/SStruct hierarchy. Split allocates in setup without
  * releasing earlier state and reads its guess mode there, so every method is
  * recreated from the private arguments before a repeated setup. The hierarchy
  * construction is the reported setup time ("prec" statistics region). */
@@ -1046,17 +1047,17 @@ static void
 SolverStandaloneSetup(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b,
                       HYPRE_Vector x, Stats *stats)
 {
-   if (solver->native_setup_done)
+   if (solver->structured_setup_done)
    {
       solver->ops->destroy(solver->kind, solver->native);
       solver->native            = NULL;
-      solver->native_setup_done = false;
+      solver->structured_setup_done = false;
       solver->ops->create(solver->comm, solver->kind, &solver->args, &solver->native);
       hypredrv_HypreConsumeErrors(solver->comm);
       if (!solver->native && !hypredrv_ErrorCodeActive())
       {
          hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
-         hypredrv_ErrorMsgAdd("Failed to recreate the native solver for a new setup");
+         hypredrv_ErrorMsgAdd("Failed to recreate the hypre solver for a new setup");
       }
       if (!solver->native) return;
    }
@@ -1065,7 +1066,7 @@ SolverStandaloneSetup(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b,
    if (stats) hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "prec");
    solver->ops->setup(solver->native, A, b, x);
    if (stats) hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "prec");
-   solver->native_setup_done = true;
+   solver->structured_setup_done = true;
 }
 
 /* The caller has checked the runtime and operands. `log_comm` only labels
@@ -1084,12 +1085,13 @@ SolverSetup(hypredrv_Solver *solver, HYPRE_Precon precon, HYPRE_Matrix A, HYPRE_
                  "solver setup begin (solver=%d precon=%d skip_precon_setup=%d)",
                  (int)solver->method, precon ? (int)precon->method : (int)PRECON_NONE,
                  skip_precon_setup);
-   bool native = hypredrv_InterfaceIsNative(solver->kind);
-   /* ParCSR Krylov sets up with M and forwards it to the preconditioner. Native
+   bool structured = hypredrv_InterfaceIsStructured(solver->kind);
+   /* ParCSR Krylov sets up with M and forwards it to the preconditioner. Struct/SStruct
     * Krylov builds its matvec state from A and binds M to the preconditioner. */
    HYPRE_Matrix matrix = NULL;
    HYPRE_Vector rhs = NULL, solution = NULL;
-   SolverNativeOperands(solver->kind, native ? A : M, b, x, &matrix, &rhs, &solution);
+   SolverStructuredOperands(solver->kind, structured ? A : M, b, x, &matrix, &rhs,
+                            &solution);
    if (SolverOpsStandalone(solver->ops))
    {
       SolverStandaloneSetup(solver, matrix, rhs, solution, stats);
@@ -1105,8 +1107,8 @@ SolverSetup(hypredrv_Solver *solver, HYPRE_Precon precon, HYPRE_Matrix A, HYPRE_
          HYPREDRV_LOGF(3, rank, name, ls_id,
                        "solver setup: detached preconditioner stats (skip_precon_setup)");
       }
-      if (native ? !hypredrv_PreconBindMatrix(precon, solver->kind, M)
-                 : !hypredrv_PreconValidateSetup(precon, (HYPRE_ParCSRMatrix)matrix))
+      if (structured ? !hypredrv_PreconBindMatrix(precon, solver->kind, M)
+                     : !hypredrv_PreconValidateSetup(precon, (HYPRE_ParCSRMatrix)matrix))
          return;
       if (precon->method != PRECON_NONE)
          solver->ops->set_precond(solver->native, hypredrv_PreconKrylovSolve,
@@ -1182,7 +1184,7 @@ SolverSolve(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vecto
 {
    HYPRE_Matrix matrix = NULL;
    HYPRE_Vector rhs = NULL, solution = NULL;
-   SolverNativeOperands(solver->kind, A, b, x, &matrix, &rhs, &solution);
+   SolverStructuredOperands(solver->kind, A, b, x, &matrix, &rhs, &solution);
    solver->converged_by_residual = false;
    solver->verified_rel_norm     = -1.0;
    SolverSetReference(solver, reference);
@@ -1191,7 +1193,7 @@ SolverSolve(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vecto
    HYPRE_Int iters     = 0;
    solver->ops->get_num_iterations(solver->native, &iters);
    hypredrv_HypreConsumeErrors(solver->comm);
-   /* Standalone native methods never report nonconvergence and their own final
+   /* Standalone Struct/SStruct methods never report nonconvergence and their own final
     * norm is not a status; SolverApply records the verified residual instead. */
    if (SolverOpsStandalone(solver->ops)) return iters;
    if (solver->convergence_tol >= 0.0)
@@ -1245,7 +1247,7 @@ SolverSolve(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vecto
 /* The one definition of standalone convergence: the verified relative L2
  * residual is at or below relative_tol. `relative` is measured against 1 for a
  * zero RHS. A successful hypre return or an iteration count below the limit is
- * never convergence by itself; with rel_change the native solver must also
+ * never convergence by itself; with rel_change the hypre solver must also
  * have stopped before max_iter. relative_tol: 0 (fixed cycles) therefore
  * reports convergence only for an exactly zero residual. */
 static void
@@ -1416,8 +1418,8 @@ hypredrv_SolverGetFinalRelativeResidualNorm(hypredrv_Solver *solver, HYPRE_Real 
       hypredrv_ErrorMsgAdd("Residual query requires a live solver and output pointer");
       return;
    }
-   /* Standalone native methods report the verified value only: their native
-    * norm is taken mid-cycle and is undefined without logging. */
+   /* Standalone Struct/SStruct methods report the verified value only: their
+    * Struct/SStruct norm is taken mid-cycle and is undefined without logging. */
    if (solver->converged_by_residual || !solver->ops->get_final_rel_res_norm ||
        !solver->native)
    {
@@ -1521,7 +1523,7 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
    solver_args parsed;
    if (!hypredrv_SolverSetArgsFromYAML(&method, &parsed, solver_node, precon_node))
       return;
-   /* Nested runtimes are bound to ParCSR: standalone native methods are not
+   /* Nested runtimes are bound to ParCSR: standalone Struct/SStruct methods are not
     * Krylov solvers and cannot be nested. */
    bool standalone = false;
    hypredrv_SolverMethodInterface(method, &standalone);
@@ -1592,7 +1594,7 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
           !any_interface)
       {
          hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
-         hypredrv_ErrorMsgAdd("Nested preconditioner '%s' requires a native "
+         hypredrv_ErrorMsgAdd("Nested preconditioner '%s' requires a Struct/SStruct "
                               "Struct/SStruct interface and cannot be nested",
                               hypredrv_PreconMethodName(parsed_method));
          YAML_NODE_SET_INVALID_KEY(precon_node);

@@ -208,7 +208,7 @@ uint32_t hypredrv_LinearSystemReadMatrix(hypredrv_t *);
 /* Attachment entry points take the opaque handles of the object's bound
  * interface (linear_system.interface): IJ handles follow the documented IJ
  * behavior below; Struct/SStruct handles are validated through their own family
- * and recorded with that kind. Native interfaces accept caller-built objects
+ * and recorded with that kind. Struct/SStruct interfaces accept caller-built objects
  * only: RHS generation, and file or random initial guesses, are rejected.
  *
  * External system matrices are validated and installed locally, including

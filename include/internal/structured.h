@@ -19,14 +19,14 @@
 #include "internal/yaml.h"
 
 /*--------------------------------------------------------------------------
- * Native Struct/SStruct multigrid methods.
+ * Struct/SStruct multigrid methods.
  *
  * Each method lives in its own header/source pair (pfmg, smg, syspfmg, split,
- * ssamg) with one argument type, one schema and one set of native wrappers,
+ * ssamg) with one argument type, one schema and one set of hypre wrappers,
  * shared by its standalone-solver and preconditioner roles. This header holds
  * what the five have in common. The roles differ
  * only in their defaults and in the initial-guess mode chosen at creation.
- * Native execution needs hypre >= 3.0.0 (HYPREDRV_HAVE_NATIVE_STRUCT); older
+ * Struct/SStruct execution needs hypre >= 3.0.0 (HYPREDRV_HAVE_STRUCTURED_STRUCT); older
  * builds keep the schemas so configuration errors stay actionable.
  *--------------------------------------------------------------------------*/
 
@@ -45,7 +45,7 @@ typedef enum
  *   SetDefaultArgs    role-specific defaults
  *   SetArgsFromYAML   parse a method body over already-initialized arguments
  *   ArgsProblem       NULL, or a static description of an invalid option
- *   Create            configure a native solver; records an error and leaves
+ *   Create            configure a Struct/SStruct solver; records an error and leaves
  *                     the output NULL when it cannot (including old hypre)
  *   Setup/Solve       typed adapters with the generic HYPRE_PtrToSolverFcn shape
  *   Destroy/SetTol/GetNumIterations  typed adapters over HYPRE_Solver */
@@ -74,7 +74,8 @@ const char *hypredrv_StructuredStoppingProblem(HYPRE_Int max_iter, HYPRE_Real to
 const char *hypredrv_StructuredWeightProblem(HYPRE_Real weight, const char *message);
 /* True for the on/off options (rel_change, skip_relax, non_galerkin_rap). */
 bool hypredrv_StructuredIsOnOffKey(const char *key);
-/* Records the "requires hypre >= 3.0.0" error for builds without native support. */
+/* Records the "requires hypre >= 3.0.0" error for builds without Struct/SStruct support.
+ */
 void hypredrv_StructuredUnavailable(HYPRE_Solver *);
 
 /* One generator for the schema table, key list, role defaults and body parser. */
@@ -133,8 +134,8 @@ void hypredrv_StructuredUnavailable(HYPRE_Solver *);
       return _hypre##GetNumIterations((_solver_t)solver, iterations);                    \
    }
 
-/* Builds without native support keep the entry points and fail cleanly.
- * Configuration validation rejects native interfaces there, so the stubs are
+/* Builds without Struct/SStruct support keep the entry points and fail cleanly.
+ * Configuration validation rejects Struct/SStruct interfaces there, so the stubs are
  * reached only through direct internal misuse. */
 #define HYPREDRV_STRUCTURED_DEFINE_STUBS(_name)                                      \
    void hypredrv_##_name##Create(MPI_Comm comm, const _name##_args *args,            \

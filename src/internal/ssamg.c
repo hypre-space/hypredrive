@@ -7,7 +7,7 @@
 
 #include "internal/ssamg.h"
 #include <string.h>
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 #include "HYPRE_sstruct_ls.h"
 #endif
 
@@ -88,10 +88,10 @@ hypredrv_SSAMGMatrixProblem(HYPRE_Matrix matrix)
 }
 
 /*-----------------------------------------------------------------------------
- * Native wrappers
+ * hypre wrappers
  *-----------------------------------------------------------------------------*/
 
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 
 // clang-format off
 HYPREDRV_STRUCTURED_DEFINE_ADAPTERS(SSAMG, HYPRE_SStructSSAMG, HYPRE_SStructSolver,
@@ -136,4 +136,4 @@ hypredrv_SSAMGCreate(MPI_Comm comm, const SSAMG_args *args, hypredrv_StructuredR
 HYPREDRV_STRUCTURED_DEFINE_STUBS(SSAMG)
 // clang-format on
 
-#endif /* HYPREDRV_HAVE_NATIVE_STRUCT */
+#endif /* HYPREDRV_HAVE_STRUCTURED_STRUCT */

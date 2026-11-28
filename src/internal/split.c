@@ -7,7 +7,7 @@
 
 #include "internal/split.h"
 #include <string.h>
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 #include "HYPRE_sstruct_ls.h"
 #endif
 
@@ -55,10 +55,10 @@ hypredrv_SplitArgsProblem(const Split_args *args, hypredrv_StructuredRole role)
 }
 
 /*-----------------------------------------------------------------------------
- * Native wrappers
+ * hypre wrappers
  *-----------------------------------------------------------------------------*/
 
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 
 // clang-format off
 HYPREDRV_STRUCTURED_DEFINE_ADAPTERS(Split, HYPRE_SStructSplit, HYPRE_SStructSolver,
@@ -90,4 +90,4 @@ hypredrv_SplitCreate(MPI_Comm comm, const Split_args *args, hypredrv_StructuredR
 HYPREDRV_STRUCTURED_DEFINE_STUBS(Split)
 // clang-format on
 
-#endif /* HYPREDRV_HAVE_NATIVE_STRUCT */
+#endif /* HYPREDRV_HAVE_STRUCTURED_STRUCT */

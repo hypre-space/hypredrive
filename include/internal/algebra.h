@@ -29,7 +29,7 @@ typedef enum
 const char *hypredrv_InterfaceName(hypredrv_Interface);
 
 static inline bool
-hypredrv_InterfaceIsNative(hypredrv_Interface kind)
+hypredrv_InterfaceIsStructured(hypredrv_Interface kind)
 {
    return (bool)(kind != HYPREDRV_INTERFACE_IJ);
 }
@@ -40,7 +40,7 @@ int hypredrv_InterfaceIsAvailable(hypredrv_Interface);
 
 /* Fixed implementations of the few object operations the solve lifecycle
  * needs. Every routine receives non-NULL handles of the stated kind and returns
- * the hypre error code of its native calls. An interface this build cannot
+ * the hypre error code of its hypre calls. An interface this build cannot
  * execute returns HYPRE_ERROR_GENERIC without touching the handles. */
 
 /* Create a zero vector with the layout, ghosts and memory location of `like`. */
@@ -70,7 +70,7 @@ HYPRE_MemoryLocation hypredrv_AlgebraVectorMemoryLocation(hypredrv_Interface,
 HYPRE_MemoryLocation hypredrv_AlgebraMatrixMemoryLocation(hypredrv_Interface,
                                                           HYPRE_Matrix);
 
-/* Rank-local admission checks for native (Struct/SStruct) handles; no MPI
+/* Rank-local admission checks for Struct/SStruct (Struct/SStruct) handles; no MPI
  * collective is entered. Each returns NULL when the handle is usable, or a
  * static description of the first problem: a communicator that is not
  * congruent with `comm`, non-HYPRE_SSTRUCT storage, or a non-square operator.
@@ -80,7 +80,7 @@ const char *hypredrv_AlgebraMatrixProblem(hypredrv_Interface, MPI_Comm comm,
 const char *hypredrv_AlgebraVectorProblem(hypredrv_Interface, MPI_Comm comm,
                                           HYPRE_Vector);
 
-/* The one layout-compatibility predicate for native handles (rank-local).
+/* The one layout-compatibility predicate for Struct/SStruct handles (rank-local).
  * Compatible operands share a grid (pointer identity, otherwise equal boxes and
  * variables), the ghost layout, and the memory location. Returns NULL when
  * compatible, or a static description of the first difference. NULL handles

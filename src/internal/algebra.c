@@ -12,7 +12,7 @@
 #include "internal/error.h"
 #include "internal/linsys.h"
 #include "internal/utils.h"
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 /* hypre's internal Struct/SStruct headers are confined to this adapter. */
 #include "HYPRE_sstruct_mv.h"
 #include "HYPRE_struct_mv.h"
@@ -39,7 +39,7 @@ hypredrv_InterfaceName(hypredrv_Interface kind)
 int
 hypredrv_InterfaceIsAvailable(hypredrv_Interface kind)
 {
-   return kind == HYPREDRV_INTERFACE_IJ || HYPREDRV_HAVE_NATIVE_STRUCT;
+   return kind == HYPREDRV_INTERFACE_IJ || HYPREDRV_HAVE_STRUCTURED_STRUCT;
 }
 
 /*-----------------------------------------------------------------------------
@@ -85,7 +85,7 @@ IJVectorCreateLike(HYPRE_Vector like, HYPRE_Vector *created)
  * Struct/SStruct helpers
  *-----------------------------------------------------------------------------*/
 
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 /* Where the data actually lives. Without GPU support every location label is
  * host memory: hypre's default label is "device" even on CPU-only builds. */
 static HYPRE_MemoryLocation
@@ -216,7 +216,7 @@ SStructMatrixLocation(hypre_SStructMatrix *matrix)
    }
    return HYPRE_MEMORY_UNDEFINED;
 }
-#endif /* HYPREDRV_HAVE_NATIVE_STRUCT */
+#endif /* HYPREDRV_HAVE_STRUCTURED_STRUCT */
 
 /*-----------------------------------------------------------------------------
  * Vector and matrix operations
@@ -231,7 +231,7 @@ hypredrv_AlgebraVectorCreateLike(hypredrv_Interface kind, HYPRE_Vector like,
    {
       case HYPREDRV_INTERFACE_IJ:
          return IJVectorCreateLike(like, created);
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
       {
          HYPRE_StructVector clone = NULL;
@@ -265,7 +265,7 @@ hypredrv_AlgebraVectorFill(hypredrv_Interface kind, HYPRE_Vector vector,
       case HYPREDRV_INTERFACE_IJ:
          return HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)IJParVector(vector),
                                                  value);
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          return HYPRE_StructVectorSetConstantValues((HYPRE_StructVector)vector, value);
       case HYPREDRV_INTERFACE_SSTRUCT:
@@ -285,7 +285,7 @@ hypredrv_AlgebraVectorCopy(hypredrv_Interface kind, HYPRE_Vector x, HYPRE_Vector
       case HYPREDRV_INTERFACE_IJ:
          return HYPRE_ParVectorCopy((HYPRE_ParVector)IJParVector(x),
                                     (HYPRE_ParVector)IJParVector(y));
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          return HYPRE_StructVectorCopy((HYPRE_StructVector)x, (HYPRE_StructVector)y);
       case HYPREDRV_INTERFACE_SSTRUCT:
@@ -305,7 +305,7 @@ hypredrv_AlgebraVectorAxpy(hypredrv_Interface kind, HYPRE_Complex alpha, HYPRE_V
       case HYPREDRV_INTERFACE_IJ:
          return HYPRE_ParVectorAxpy(alpha, (HYPRE_ParVector)IJParVector(x),
                                     (HYPRE_ParVector)IJParVector(y));
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          /* Struct axpy computes y = alpha*x + beta*y; SStruct has no beta. */
          return HYPRE_StructVectorAxpy(alpha, (HYPRE_StructVector)x, 1.0,
@@ -329,7 +329,7 @@ hypredrv_AlgebraVectorInnerProd(hypredrv_Interface kind, HYPRE_Vector x, HYPRE_V
       case HYPREDRV_INTERFACE_IJ:
          return HYPRE_ParVectorInnerProd((HYPRE_ParVector)IJParVector(x),
                                          (HYPRE_ParVector)IJParVector(y), result);
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          return HYPRE_StructVectorInnerProd((HYPRE_StructVector)x, (HYPRE_StructVector)y,
                                             result);
@@ -352,7 +352,7 @@ hypredrv_AlgebraMatvec(hypredrv_Interface kind, HYPRE_Complex alpha, HYPRE_Matri
          return HYPRE_ParCSRMatrixMatvec(alpha, (HYPRE_ParCSRMatrix)IJParCSRMatrix(A),
                                          (HYPRE_ParVector)IJParVector(x), beta,
                                          (HYPRE_ParVector)IJParVector(y));
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          return HYPRE_StructMatrixMatvec(alpha, (HYPRE_StructMatrix)A,
                                          (HYPRE_StructVector)x, beta,
@@ -376,7 +376,7 @@ hypredrv_AlgebraVectorDestroy(hypredrv_Interface kind, HYPRE_Vector vector)
       case HYPREDRV_INTERFACE_IJ:
          HYPRE_IJVectorDestroy((HYPRE_IJVector)vector);
          break;
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          HYPRE_StructVectorDestroy((HYPRE_StructVector)vector);
          break;
@@ -398,7 +398,7 @@ hypredrv_AlgebraMatrixDestroy(hypredrv_Interface kind, HYPRE_Matrix matrix)
       case HYPREDRV_INTERFACE_IJ:
          HYPRE_IJMatrixDestroy((HYPRE_IJMatrix)matrix);
          break;
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          HYPRE_StructMatrixDestroy((HYPRE_StructMatrix)matrix);
          break;
@@ -423,7 +423,7 @@ hypredrv_AlgebraVectorComm(hypredrv_Interface kind, HYPRE_Vector vector)
    {
       case HYPREDRV_INTERFACE_IJ:
          return hypredrv_IJVectorComm((HYPRE_IJVector)vector);
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          return hypre_StructVectorComm((hypre_StructVector *)vector);
       case HYPREDRV_INTERFACE_SSTRUCT:
@@ -442,7 +442,7 @@ hypredrv_AlgebraMatrixComm(hypredrv_Interface kind, HYPRE_Matrix matrix)
    {
       case HYPREDRV_INTERFACE_IJ:
          return hypredrv_IJMatrixComm((HYPRE_IJMatrix)matrix);
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          return hypre_StructMatrixComm((hypre_StructMatrix *)matrix);
       case HYPREDRV_INTERFACE_SSTRUCT:
@@ -464,7 +464,7 @@ hypredrv_AlgebraVectorMemoryLocation(hypredrv_Interface kind, HYPRE_Vector vecto
          hypre_ParVector *par = IJParVector(vector);
          return par ? hypre_ParVectorMemoryLocation(par) : HYPRE_MEMORY_UNDEFINED;
       }
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          return ActualLocation(
             hypre_StructVectorMemoryLocation((hypre_StructVector *)vector));
@@ -487,7 +487,7 @@ hypredrv_AlgebraMatrixMemoryLocation(hypredrv_Interface kind, HYPRE_Matrix matri
          hypre_ParCSRMatrix *par = IJParCSRMatrix(matrix);
          return par ? hypre_ParCSRMatrixMemoryLocation(par) : HYPRE_MEMORY_UNDEFINED;
       }
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
          return ActualLocation(
             hypre_StructMatrixMemoryLocation((hypre_StructMatrix *)matrix));
@@ -507,7 +507,7 @@ const char *
 hypredrv_AlgebraMatrixProblem(hypredrv_Interface kind, MPI_Comm comm, HYPRE_Matrix matrix)
 {
    if (!matrix || kind == HYPREDRV_INTERFACE_IJ) return NULL;
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
    if (kind == HYPREDRV_INTERFACE_STRUCT)
    {
       hypre_StructMatrix *A       = (hypre_StructMatrix *)matrix;
@@ -534,7 +534,7 @@ hypredrv_AlgebraMatrixProblem(hypredrv_Interface kind, MPI_Comm comm, HYPRE_Matr
    return NULL;
 #else
    (void)comm;
-   return "this build of hypre does not support native Struct/SStruct interfaces";
+   return "this build of hypre does not support Struct/SStruct interfaces";
 #endif
 }
 
@@ -542,7 +542,7 @@ const char *
 hypredrv_AlgebraVectorProblem(hypredrv_Interface kind, MPI_Comm comm, HYPRE_Vector vector)
 {
    if (!vector || kind == HYPREDRV_INTERFACE_IJ) return NULL;
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
    if (kind == HYPREDRV_INTERFACE_STRUCT)
    {
       hypre_StructVector *v       = (hypre_StructVector *)vector;
@@ -563,7 +563,7 @@ hypredrv_AlgebraVectorProblem(hypredrv_Interface kind, MPI_Comm comm, HYPRE_Vect
    return NULL;
 #else
    (void)comm;
-   return "this build of hypre does not support native Struct/SStruct interfaces";
+   return "this build of hypre does not support Struct/SStruct interfaces";
 #endif
 }
 
@@ -571,7 +571,7 @@ const char *
 hypredrv_AlgebraVectorsMismatch(hypredrv_Interface kind, HYPRE_Vector a, HYPRE_Vector b)
 {
    if (!a || !b || a == b || kind == HYPREDRV_INTERFACE_IJ) return NULL;
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
    if (kind == HYPREDRV_INTERFACE_STRUCT)
    {
       hypre_StructVector *va = (hypre_StructVector *)a, *vb = (hypre_StructVector *)b;
@@ -593,7 +593,7 @@ hypredrv_AlgebraVectorsMismatch(hypredrv_Interface kind, HYPRE_Vector a, HYPRE_V
       return "vectors reside in different memory locations";
    return NULL;
 #else
-   return "this build of hypre does not support native Struct/SStruct interfaces";
+   return "this build of hypre does not support Struct/SStruct interfaces";
 #endif
 }
 
@@ -602,7 +602,7 @@ hypredrv_AlgebraMatrixVectorMismatch(hypredrv_Interface kind, HYPRE_Matrix A,
                                      HYPRE_Vector v)
 {
    if (!A || !v || kind == HYPREDRV_INTERFACE_IJ) return NULL;
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
    if (kind == HYPREDRV_INTERFACE_STRUCT)
    {
       if (!StructGridsEqual(hypre_StructMatrixGrid((hypre_StructMatrix *)A),
@@ -619,7 +619,7 @@ hypredrv_AlgebraMatrixVectorMismatch(hypredrv_Interface kind, HYPRE_Matrix A,
       return "matrix and vector reside in different memory locations";
    return NULL;
 #else
-   return "this build of hypre does not support native Struct/SStruct interfaces";
+   return "this build of hypre does not support Struct/SStruct interfaces";
 #endif
 }
 
@@ -627,7 +627,7 @@ const char *
 hypredrv_AlgebraMatricesMismatch(hypredrv_Interface kind, HYPRE_Matrix A, HYPRE_Matrix M)
 {
    if (!A || !M || A == M || kind == HYPREDRV_INTERFACE_IJ) return NULL;
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
    if (kind == HYPREDRV_INTERFACE_STRUCT)
    {
       if (!StructGridsEqual(hypre_StructMatrixGrid((hypre_StructMatrix *)A),
@@ -644,14 +644,14 @@ hypredrv_AlgebraMatricesMismatch(hypredrv_Interface kind, HYPRE_Matrix A, HYPRE_
       return "system and preconditioning matrices reside in different memory locations";
    return NULL;
 #else
-   return "this build of hypre does not support native Struct/SStruct interfaces";
+   return "this build of hypre does not support Struct/SStruct interfaces";
 #endif
 }
 
 int
 hypredrv_AlgebraSStructNumParts(hypredrv_Interface kind, HYPRE_Matrix matrix)
 {
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
    if (kind == HYPREDRV_INTERFACE_SSTRUCT && matrix)
       return (int)hypre_SStructMatrixNParts((hypre_SStructMatrix *)matrix);
 #else
@@ -664,7 +664,7 @@ hypredrv_AlgebraSStructNumParts(hypredrv_Interface kind, HYPRE_Matrix matrix)
 int
 hypredrv_AlgebraSStructCellCentered(hypredrv_Interface kind, HYPRE_Matrix matrix)
 {
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
    if (kind != HYPREDRV_INTERFACE_SSTRUCT || !matrix) return 0;
    hypre_SStructGrid *grid = SStructMatrixGrid((hypre_SStructMatrix *)matrix);
    if (!grid) return 0;
@@ -688,7 +688,7 @@ hypredrv_AlgebraSStructCellCentered(hypredrv_Interface kind, HYPRE_Matrix matrix
 int
 hypredrv_AlgebraSStructMaxVars(hypredrv_Interface kind, HYPRE_Matrix matrix)
 {
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
    if (kind != HYPREDRV_INTERFACE_SSTRUCT || !matrix) return 0;
    hypre_SStructGrid *grid  = SStructMatrixGrid((hypre_SStructMatrix *)matrix);
    int                nvars = 0;
@@ -714,7 +714,7 @@ hypredrv_AlgebraMatrixGlobalSize(hypredrv_Interface kind, HYPRE_Matrix matrix)
    {
       case HYPREDRV_INTERFACE_IJ:
          return hypredrv_LinearSystemMatrixGetNumRows((HYPRE_IJMatrix)matrix);
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
       case HYPREDRV_INTERFACE_STRUCT:
       {
          hypre_StructGrid *grid = hypre_StructMatrixGrid((hypre_StructMatrix *)matrix);
@@ -740,7 +740,7 @@ AlgebraRecordFailure(HYPRE_Int code, const char *operation, double *norm)
 {
    if (!code) return;
    hypredrv_ErrorCodeSet(ERROR_HYPRE_INTERNAL);
-   hypredrv_ErrorMsgAdd("%s: native vector operation failed", operation);
+   hypredrv_ErrorMsgAdd("%s: hypre vector operation failed", operation);
    *norm = -1.0;
 }
 

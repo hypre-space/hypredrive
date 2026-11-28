@@ -143,12 +143,12 @@ InputArgsCreate(bool lib_mode, hypredrv_Interface iface)
 
    iargs->ls.iface = (HYPRE_Int)iface;
 
-   /* Set default preconditioner and solver. BoomerAMG is invalid under a native
-    * interface, where the default is no preconditioner; a native multigrid is
+   /* Set default preconditioner and solver. BoomerAMG is invalid under a Struct/SStruct
+    * interface, where the default is no preconditioner; a Struct/SStruct multigrid is
     * never substituted implicitly. */
    iargs->solver_method = SOLVER_PCG;
    iargs->precon_method =
-      hypredrv_InterfaceIsNative(iface) ? PRECON_NONE : PRECON_BOOMERAMG;
+      hypredrv_InterfaceIsStructured(iface) ? PRECON_NONE : PRECON_BOOMERAMG;
    hypredrv_SolverArgsSetDefaultsForMethod(iargs->solver_method, &iargs->solver);
    hypredrv_PreconArgsSetDefaultsForMethod(iargs->precon_method, &iargs->precon);
    hypredrv_PreconReuseSetDefaultArgs(&iargs->precon_reuse);
@@ -355,16 +355,17 @@ InterfaceCheckPrecon(hypredrv_Interface kind, solver_t solver_method, precon_t m
          name, hypredrv_InterfaceName(kind),
          kind == HYPREDRV_INTERFACE_STRUCT    ? "valid: pfmg, smg, none"
          : kind == HYPREDRV_INTERFACE_SSTRUCT ? "valid: syspfmg, split, ssamg, none"
-                                              : "it requires a native interface");
+                                              : "it requires a Struct/SStruct interface");
       return false;
    }
    if (standalone)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
-      hypredrv_ErrorMsgAdd("solver '%s' is a standalone native solver and takes no "
-                           "preconditioner; remove preconditioner '%s' or select a "
-                           "Krylov solver",
-                           hypredrv_SolverMethodName(solver_method), name);
+      hypredrv_ErrorMsgAdd(
+         "solver '%s' is a standalone Struct/SStruct solver and takes no "
+         "preconditioner; remove preconditioner '%s' or select a "
+         "Krylov solver",
+         hypredrv_SolverMethodName(solver_method), name);
       return false;
    }
    const char *problem = hypredrv_PreconArgsProblem(method, args);
@@ -380,7 +381,7 @@ InterfaceCheckPrecon(hypredrv_Interface kind, solver_t solver_method, precon_t m
 /* SSAMG setup with unstructured interpolation crashes on device objects
  * (hypre 3.2.1, in hypre_SSAMGSetupUInterpOp). */
 static bool
-NativeDeviceUnstructuredInterp(const input_args *iargs)
+StructuredDeviceUnstructuredInterp(const input_args *iargs)
 {
 #ifdef HYPRE_USING_GPU
    return iargs->general.exec_policy && ((iargs->solver_method == SOLVER_SSAMG &&
@@ -396,10 +397,10 @@ NativeDeviceUnstructuredInterp(const input_args *iargs)
 /* Explicitly requested IJ-only behavior fails with an actionable message
  * naming the interface; disabled features stay silent. */
 static bool
-InterfaceCheckNativeFeatures(const input_args *iargs, hypredrv_Interface kind)
+InterfaceCheckStructuredFeatures(const input_args *iargs, hypredrv_Interface kind)
 {
    const char *unsupported = NULL;
-   if (NativeDeviceUnstructuredInterp(iargs))
+   if (StructuredDeviceUnstructuredInterp(iargs))
       unsupported = "ssamg.interp_type: unstructured with general.exec_policy: device";
    else if (iargs->scaling.enabled) unsupported = "solver.scaling";
    else if (iargs->ls.print_system.enabled) unsupported = "linear_system.print_system";
@@ -445,8 +446,8 @@ hypredrv_InputArgsValidateInterface(const input_args *iargs, hypredrv_Interface 
          (int)InterfaceCheckPrecon(kind, iargs->solver_method, iargs->precon_methods[i],
                                    &iargs->precon_variants[i]);
    }
-   if (hypredrv_InterfaceIsNative(kind))
-      valid &= (int)InterfaceCheckNativeFeatures(iargs, kind);
+   if (hypredrv_InterfaceIsStructured(kind))
+      valid &= (int)InterfaceCheckStructuredFeatures(iargs, kind);
    return valid;
 }
 
@@ -783,10 +784,10 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
    hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
    if (!parent)
    {
-      /* An omitted section resolves to no preconditioner under a native
+      /* An omitted section resolves to no preconditioner under a Struct/SStruct
        * interface, for every solver. The IJ section stays required. */
       if (!hypredrv_ErrorCodeActive() &&
-          hypredrv_InterfaceIsNative((hypredrv_Interface)iargs->ls.iface))
+          hypredrv_InterfaceIsStructured((hypredrv_Interface)iargs->ls.iface))
       {
          iargs->precon_method = PRECON_NONE;
          hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, &iargs->precon);

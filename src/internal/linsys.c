@@ -4830,18 +4830,18 @@ hypredrv_LinearSystemLoadTimestepSchedule(const char *filename, IntArray **times
    } while (0)
 
 /*-----------------------------------------------------------------------------
- * Native (Struct/SStruct) attachments
+ * Struct/SStruct (Struct/SStruct) attachments
  *
  * The bound interface (linear_system.interface) selects these paths; the kind
  * is recorded with every attachment and never reinterpreted. Applications
- * build and assemble native objects with hypre: nothing is read, generated or
+ * build and assemble Struct/SStruct objects with hypre: nothing is read, generated or
  * migrated here. Attaching an existing handle stays rank-local and validates
  * metadata through the selected family only. Layout compatibility between the
  * registered objects is checked collectively when a solver workflow starts.
  *-----------------------------------------------------------------------------*/
 
 static uint32_t
-NativeReject(const hypredrv_t *hypredrv, const char *label, const char *problem)
+StructuredReject(const hypredrv_t *hypredrv, const char *label, const char *problem)
 {
    hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
    hypredrv_ErrorMsgAdd("%s (linear_system.interface: %s): %s", label,
@@ -4849,27 +4849,27 @@ NativeReject(const hypredrv_t *hypredrv, const char *label, const char *problem)
    return ERROR_INVALID_VAL;
 }
 
-/* Rank-local validation of a caller-supplied native vector. */
+/* Rank-local validation of a caller-supplied Struct/SStruct vector. */
 static uint32_t
-NativeVectorCheck(const hypredrv_t *hypredrv, HYPRE_Vector vector, const char *label)
+StructuredVectorCheck(const hypredrv_t *hypredrv, HYPRE_Vector vector, const char *label)
 {
    const char *problem =
       hypredrv_AlgebraVectorProblem(hypredrv->iface, hypredrv->comm, vector);
-   return problem ? NativeReject(hypredrv, label, problem) : ERROR_NONE;
+   return problem ? StructuredReject(hypredrv, label, problem) : ERROR_NONE;
 }
 
 static uint32_t
-NativeMatrixCheck(const hypredrv_t *hypredrv, HYPRE_Matrix matrix, const char *label)
+StructuredMatrixCheck(const hypredrv_t *hypredrv, HYPRE_Matrix matrix, const char *label)
 {
    const char *problem =
       hypredrv_AlgebraMatrixProblem(hypredrv->iface, hypredrv->comm, matrix);
-   return problem ? NativeReject(hypredrv, label, problem) : ERROR_NONE;
+   return problem ? StructuredReject(hypredrv, label, problem) : ERROR_NONE;
 }
 
 static uint32_t
-NativeSetMatrix(hypredrv_t *hypredrv, HYPRE_Matrix matrix)
+StructuredSetMatrix(hypredrv_t *hypredrv, HYPRE_Matrix matrix)
 {
-   uint32_t status = NativeMatrixCheck(hypredrv, matrix, "SetMatrix");
+   uint32_t status = StructuredMatrixCheck(hypredrv, matrix, "SetMatrix");
    status |= hypredrv_HypreConsumeErrors(MPI_COMM_SELF);
    if (status) return status;
    hypredrv_ObjectReplaceMatrix(hypredrv, &hypredrv->mat_A, matrix,
@@ -4882,12 +4882,12 @@ NativeSetMatrix(hypredrv_t *hypredrv, HYPRE_Matrix matrix)
 }
 
 static uint32_t
-NativeSetPrecMatrix(hypredrv_t *hypredrv, HYPRE_Matrix matrix)
+StructuredSetPrecMatrix(hypredrv_t *hypredrv, HYPRE_Matrix matrix)
 {
    if (matrix)
    {
       /* External registration remains local. */
-      uint32_t status = NativeMatrixCheck(hypredrv, matrix, "SetPrecMatrix");
+      uint32_t status = StructuredMatrixCheck(hypredrv, matrix, "SetPrecMatrix");
       status |= hypredrv_HypreConsumeErrors(MPI_COMM_SELF);
       if (status) return status;
       hypredrv_ObjectReplaceMatrix(hypredrv, &hypredrv->mat_M, matrix,
@@ -4911,13 +4911,13 @@ NativeSetPrecMatrix(hypredrv_t *hypredrv, HYPRE_Matrix matrix)
 }
 
 static uint32_t
-NativeSetRHS(hypredrv_t *hypredrv, HYPRE_Vector vector)
+StructuredSetRHS(hypredrv_t *hypredrv, HYPRE_Vector vector)
 {
    if (!vector)
-      return NativeReject(hypredrv, "SetRHS(NULL)",
-                          "generating or reading a right-hand side is not supported; "
-                          "attach a vector assembled with hypre");
-   uint32_t status = NativeVectorCheck(hypredrv, vector, "SetRHS");
+      return StructuredReject(hypredrv, "SetRHS(NULL)",
+                              "generating or reading a right-hand side is not supported; "
+                              "attach a vector assembled with hypre");
+   uint32_t status = StructuredVectorCheck(hypredrv, vector, "SetRHS");
    status |= hypredrv_HypreConsumeErrors(MPI_COMM_SELF);
    if (!status)
    {
@@ -4931,7 +4931,7 @@ NativeSetRHS(hypredrv_t *hypredrv, HYPRE_Vector vector)
 
 /* Collective: allocate a zero vector laid out like the installed RHS. */
 static uint32_t
-NativeCreateLikeRHS(hypredrv_t *hypredrv, const char *label, HYPRE_Vector *created)
+StructuredCreateLikeRHS(hypredrv_t *hypredrv, const char *label, HYPRE_Vector *created)
 {
    uint32_t status = ERROR_NONE;
    *created        = NULL;
@@ -4950,12 +4950,12 @@ NativeCreateLikeRHS(hypredrv_t *hypredrv, const char *label, HYPRE_Vector *creat
 }
 
 static uint32_t
-NativeSetSolution(hypredrv_t *hypredrv, HYPRE_Vector vector)
+StructuredSetSolution(hypredrv_t *hypredrv, HYPRE_Vector vector)
 {
    if (vector)
    {
       /* A caller-supplied solution buffer is always borrowed. */
-      uint32_t status = NativeVectorCheck(hypredrv, vector, "SetSolution");
+      uint32_t status = StructuredVectorCheck(hypredrv, vector, "SetSolution");
       status |= hypredrv_HypreConsumeErrors(MPI_COMM_SELF);
       if (!status)
       {
@@ -4966,7 +4966,7 @@ NativeSetSolution(hypredrv_t *hypredrv, HYPRE_Vector vector)
       return status;
    }
    HYPRE_Vector replacement = NULL;
-   uint32_t     status = NativeCreateLikeRHS(hypredrv, "SetSolution(NULL)", &replacement);
+   uint32_t status = StructuredCreateLikeRHS(hypredrv, "SetSolution(NULL)", &replacement);
    if (!status)
    {
       const hypredrv_VectorUpdate update = {&hypredrv->vec_x, replacement, true,
@@ -4982,7 +4982,7 @@ NativeSetSolution(hypredrv_t *hypredrv, HYPRE_Vector vector)
  * vector, -1 x0 file, otherwise init_guess_mode. Zeros, ones and previous are
  * supported; file and random initialization are rejected explicitly. */
 static uint32_t
-NativeGuessValidate(hypredrv_t *hypredrv, HYPRE_Vector vector, int *source_ptr)
+StructuredGuessValidate(hypredrv_t *hypredrv, HYPRE_Vector vector, int *source_ptr)
 {
    const LS_args *args   = hypredrv->iargs ? &hypredrv->iargs->ls : NULL;
    uint32_t       status = ERROR_NONE;
@@ -5005,10 +5005,10 @@ NativeGuessValidate(hypredrv_t *hypredrv, HYPRE_Vector vector, int *source_ptr)
       status = ERROR_INVALID_VAL;
    }
    if (source == -1 || source == 2 || source == 3)
-      status |= NativeReject(hypredrv, "Initial guess",
-                             "file and random initialization are not supported; use "
-                             "init_guess_mode zeros, ones or previous, or attach a "
-                             "vector");
+      status |= StructuredReject(hypredrv, "Initial guess",
+                                 "file and random initialization are not supported; use "
+                                 "init_guess_mode zeros, ones or previous, or attach a "
+                                 "vector");
    if (!hypredrv->vec_b.handle || hypredrv->vec_b.kind != hypredrv->iface)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
@@ -5017,18 +5017,18 @@ NativeGuessValidate(hypredrv_t *hypredrv, HYPRE_Vector vector, int *source_ptr)
    }
    else if (vector)
    {
-      status |= NativeVectorCheck(hypredrv, vector, "Initial guess");
+      status |= StructuredVectorCheck(hypredrv, vector, "Initial guess");
       const char *mismatch = status ? NULL
                                     : hypredrv_AlgebraVectorsMismatch(
                                          hypredrv->iface, hypredrv->vec_b.handle, vector);
-      if (mismatch) status |= NativeReject(hypredrv, "Initial guess", mismatch);
+      if (mismatch) status |= StructuredReject(hypredrv, "Initial guess", mismatch);
    }
    return status;
 }
 
 static uint32_t
-NativeSetInitialGuess(hypredrv_t *hypredrv, hypredrv_GuessUpdate update,
-                      HYPRE_Vector vector)
+StructuredSetInitialGuess(hypredrv_t *hypredrv, hypredrv_GuessUpdate update,
+                          HYPRE_Vector vector)
 {
    MPI_Comm           comm    = hypredrv->comm;
    hypredrv_Interface kind    = hypredrv->iface;
@@ -5047,7 +5047,7 @@ NativeSetInitialGuess(hypredrv_t *hypredrv, hypredrv_GuessUpdate update,
    }
    HYPRE_Vector guess = vector, solution = NULL;
    int          source = -3;
-   status              = NativeGuessValidate(hypredrv, vector, &source);
+   status              = StructuredGuessValidate(hypredrv, vector, &source);
    if ((status = LinearSystemBuildStatusSync(comm, status)) != ERROR_NONE) goto cleanup;
    if (!vector)
    {
@@ -5101,21 +5101,21 @@ cleanup:
 }
 
 static uint32_t
-NativeSetReferenceSolution(hypredrv_t *hypredrv, HYPRE_Vector vector)
+StructuredSetReferenceSolution(hypredrv_t *hypredrv, HYPRE_Vector vector)
 {
    if (!vector)
    {
-      /* A configured reference file cannot be read into a native vector. */
+      /* A configured reference file cannot be read into a Struct/SStruct vector. */
       const LS_args *args   = hypredrv->iargs ? &hypredrv->iargs->ls : NULL;
       int            source = ReferenceSourceAgree(hypredrv->comm, args);
       if (source > 0)
-         NativeReject(hypredrv, "Reference solution(NULL)",
-                      "reading a reference solution from file is not supported; "
-                      "attach a vector assembled with hypre");
+         StructuredReject(hypredrv, "Reference solution(NULL)",
+                          "reading a reference solution from file is not supported; "
+                          "attach a vector assembled with hypre");
       hypredrv_DistributedErrorStateSync(hypredrv->comm);
       return hypredrv_ErrorCodeGet();
    }
-   uint32_t status = NativeVectorCheck(hypredrv, vector, "Reference solution");
+   uint32_t status = StructuredVectorCheck(hypredrv, vector, "Reference solution");
    status |= hypredrv_HypreConsumeErrors(MPI_COMM_SELF);
    if (!status)
    {
@@ -5129,7 +5129,7 @@ NativeSetReferenceSolution(hypredrv_t *hypredrv, HYPRE_Vector vector)
 
 /* Reset is local, like a vector copy. */
 static uint32_t
-NativeResetInitialGuess(hypredrv_t *hypredrv)
+StructuredResetInitialGuess(hypredrv_t *hypredrv)
 {
    hypredrv_Interface kind   = hypredrv->iface;
    uint32_t           status = ERROR_NONE;
@@ -5165,32 +5165,32 @@ NativeResetInitialGuess(hypredrv_t *hypredrv)
 uint32_t
 hypredrv_LinearSystemSetMatrix(hypredrv_t *hypredrv, HYPRE_Matrix matrix)
 {
-   return hypredrv_InterfaceIsNative(hypredrv->iface)
-             ? NativeSetMatrix(hypredrv, matrix)
+   return hypredrv_InterfaceIsStructured(hypredrv->iface)
+             ? StructuredSetMatrix(hypredrv, matrix)
              : IJLinearSystemSetMatrix(hypredrv, (HYPRE_IJMatrix)matrix);
 }
 
 uint32_t
 hypredrv_LinearSystemSetPrecMatrix(hypredrv_t *hypredrv, HYPRE_Matrix matrix)
 {
-   return hypredrv_InterfaceIsNative(hypredrv->iface)
-             ? NativeSetPrecMatrix(hypredrv, matrix)
+   return hypredrv_InterfaceIsStructured(hypredrv->iface)
+             ? StructuredSetPrecMatrix(hypredrv, matrix)
              : IJLinearSystemSetPrecMatrix(hypredrv, (HYPRE_IJMatrix)matrix);
 }
 
 uint32_t
 hypredrv_LinearSystemSetRHS(hypredrv_t *hypredrv, HYPRE_Vector vector)
 {
-   return hypredrv_InterfaceIsNative(hypredrv->iface)
-             ? NativeSetRHS(hypredrv, vector)
+   return hypredrv_InterfaceIsStructured(hypredrv->iface)
+             ? StructuredSetRHS(hypredrv, vector)
              : IJLinearSystemSetRHS(hypredrv, (HYPRE_IJVector)vector);
 }
 
 uint32_t
 hypredrv_LinearSystemSetSolution(hypredrv_t *hypredrv, HYPRE_Vector vector)
 {
-   return hypredrv_InterfaceIsNative(hypredrv->iface)
-             ? NativeSetSolution(hypredrv, vector)
+   return hypredrv_InterfaceIsStructured(hypredrv->iface)
+             ? StructuredSetSolution(hypredrv, vector)
              : IJLinearSystemSetSolution(hypredrv, (HYPRE_IJVector)vector);
 }
 
@@ -5198,24 +5198,24 @@ uint32_t
 hypredrv_LinearSystemSetInitialGuess(hypredrv_t *hypredrv, hypredrv_GuessUpdate update,
                                      HYPRE_Vector vector)
 {
-   return hypredrv_InterfaceIsNative(hypredrv->iface)
-             ? NativeSetInitialGuess(hypredrv, update, vector)
+   return hypredrv_InterfaceIsStructured(hypredrv->iface)
+             ? StructuredSetInitialGuess(hypredrv, update, vector)
              : IJLinearSystemSetInitialGuess(hypredrv, update, (HYPRE_IJVector)vector);
 }
 
 uint32_t
 hypredrv_LinearSystemSetReferenceSolution(hypredrv_t *hypredrv, HYPRE_Vector vector)
 {
-   return hypredrv_InterfaceIsNative(hypredrv->iface)
-             ? NativeSetReferenceSolution(hypredrv, vector)
+   return hypredrv_InterfaceIsStructured(hypredrv->iface)
+             ? StructuredSetReferenceSolution(hypredrv, vector)
              : IJLinearSystemSetReferenceSolution(hypredrv, (HYPRE_IJVector)vector);
 }
 
 uint32_t
 hypredrv_LinearSystemResetInitialGuess(hypredrv_t *hypredrv)
 {
-   return hypredrv_InterfaceIsNative(hypredrv->iface)
-             ? NativeResetInitialGuess(hypredrv)
+   return hypredrv_InterfaceIsStructured(hypredrv->iface)
+             ? StructuredResetInitialGuess(hypredrv)
              : IJLinearSystemResetInitialGuess(hypredrv);
 }
 

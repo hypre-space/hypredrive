@@ -81,7 +81,7 @@ void hypredrv_InputArgsParseWithObjectName(MPI_Comm, bool, int, char **, input_a
  * is supplied by the public API. These operations preserve the diagnostic scope. */
 /* Check a complete configuration against an attachment interface: the
  * solver/preconditioner combination table, standalone-method options, and the
- * IJ-only features a native (Struct/SStruct) interface rejects when enabled.
+ * IJ-only features a Struct/SStruct (Struct/SStruct) interface rejects when enabled.
  * Rank-local; records every violation and returns false when any exists.
  * Parsing runs it on the candidate before publication, and solver workflows
  * run it again at create/setup. */

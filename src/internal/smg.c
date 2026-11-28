@@ -7,7 +7,7 @@
 
 #include "internal/smg.h"
 #include <string.h>
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 #include "HYPRE_struct_ls.h"
 #endif
 
@@ -44,10 +44,10 @@ hypredrv_SMGArgsProblem(const SMG_args *args, hypredrv_StructuredRole role)
 }
 
 /*-----------------------------------------------------------------------------
- * Native wrappers
+ * hypre wrappers
  *-----------------------------------------------------------------------------*/
 
-#if HYPREDRV_HAVE_NATIVE_STRUCT
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
 
 // clang-format off
 HYPREDRV_STRUCTURED_DEFINE_ADAPTERS(SMG, HYPRE_StructSMG, HYPRE_StructSolver,
@@ -81,4 +81,4 @@ hypredrv_SMGCreate(MPI_Comm comm, const SMG_args *args, hypredrv_StructuredRole 
 HYPREDRV_STRUCTURED_DEFINE_STUBS(SMG)
 // clang-format on
 
-#endif /* HYPREDRV_HAVE_NATIVE_STRUCT */
+#endif /* HYPREDRV_HAVE_STRUCTURED_STRUCT */

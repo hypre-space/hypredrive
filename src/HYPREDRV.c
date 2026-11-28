@@ -70,12 +70,12 @@
       return hypredrv_ErrorCodeGet();                              \
    }
 
-/* IJ/ParCSR-only entry points are guarded before any IJ cast: under a native
+/* IJ/ParCSR-only entry points are guarded before any IJ cast: under a Struct/SStruct
  * (Struct/SStruct) interface they return an actionable error naming it. The
  * second code is set by no IJ path of these entry points, which lets the
  * language bridges recognize the rejection (internal/bridge_interface.h). */
 #define HYPREDRV_REQUIRE_IJ()                                                      \
-   if (hypredrv_InterfaceIsNative(hypredrv->iface))                                \
+   if (hypredrv_InterfaceIsStructured(hypredrv->iface))                            \
    {                                                                               \
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);                                    \
       hypredrv_ErrorCodeSet(ERROR_UNEXPECTED_VAL);                                 \
@@ -844,9 +844,9 @@ HYPREDRV_LinearSystemGetSolutionNorm(HYPREDRV_t hypredrv, const char *norm_type,
       return hypredrv_ErrorCodeGet();
    }
 
-   if (hypredrv_InterfaceIsNative(hypredrv->iface))
+   if (hypredrv_InterfaceIsStructured(hypredrv->iface))
    {
-      /* Native vectors are never flattened: only the L2 norm is available. */
+      /* Struct/SStruct vectors are never flattened: only the L2 norm is available. */
       if (!hypredrv->vec_x.handle || (strcmp(norm_type, "L2") && strcmp(norm_type, "l2")))
       {
          hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);

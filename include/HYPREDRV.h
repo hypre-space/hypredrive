@@ -2063,7 +2063,7 @@ extern "C"
    /**
     * @brief Change the relative convergence tolerance of the linear solver.
     *
-    * This applies to Krylov solvers and to standalone native multigrid solvers
+    * This applies to Krylov solvers and to standalone Struct/SStruct multigrid solvers
     * (pfmg, smg, syspfmg, split, ssamg).
     *
     * Takes effect on the next HYPREDRV_LinearSolverApply, for the live solver
@@ -2402,7 +2402,7 @@ extern "C"
     *
     * The flag is read from the live solver object, so this function must be
     * called after HYPREDRV_LinearSolverApply and before the solver is destroyed.
-    * For a standalone native multigrid solver (pfmg, smg, syspfmg, split, ssamg)
+    * For a standalone Struct/SStruct multigrid solver (pfmg, smg, syspfmg, split, ssamg)
     * the flag is hypredrive's own: the verified L2 relative residual of the last
     * solve is at or below the relative tolerance (measured against 1 for a zero
     * right-hand side). hypre returns successfully from these solvers when they
@@ -2436,7 +2436,7 @@ extern "C"
     *
     * The norm is read from the live solver object, so this function must be
     * called after HYPREDRV_LinearSolverApply and before the solver is destroyed.
-    * A standalone native multigrid solver always reports the verified L2 relative
+    * A standalone Struct/SStruct multigrid solver always reports the verified L2 relative
     * residual computed after the solve, not hypre's own value, which is taken in
     * the middle of a cycle and is undefined without logging.
     * When HYPREDRV_LinearSolverGetConverged reports convergence verified from the
@@ -2462,7 +2462,7 @@ extern "C"
     * @brief Get the setup time from the last linear solve.
     *
     * This is the preconditioner setup time of a Krylov solver, or the hierarchy
-    * setup time of a standalone native multigrid solver.
+    * setup time of a standalone Struct/SStruct multigrid solver.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param seconds  Pointer to store the setup time in the currently configured

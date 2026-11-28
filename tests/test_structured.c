@@ -6,7 +6,7 @@
  ******************************************************************************/
 
 /*-----------------------------------------------------------------------------
- * Native Struct/SStruct interfaces through the ordinary solve lifecycle.
+ * Struct/SStruct interfaces through the ordinary solve lifecycle.
  * Runs on any number of MPI ranks (registered for one and two).
  *-----------------------------------------------------------------------------*/
 
@@ -25,11 +25,11 @@
 #include "object.h"
 #include "test_helpers.h"
 
-#if HYPREDRV_HAVE_NATIVE_STRUCT
-#include "test_native_helpers.h"
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
+#include "test_structured_helpers.h"
 
 static HYPREDRV_t
-native_create(const char *yaml)
+structured_create(const char *yaml)
 {
    HYPREDRV_t obj     = NULL;
    char      *argv[1] = {(char *)yaml};
@@ -40,20 +40,20 @@ native_create(const char *yaml)
 }
 
 /* Print the queued diagnostics of an unexpected failure before asserting. */
-#define NATIVE_OK(call)                                                       \
-   do                                                                         \
-   {                                                                          \
-      uint32_t native_code = (call);                                          \
-      if (native_code != ERROR_NONE) HYPREDRV_ErrorCodeDescribe(native_code); \
-      ASSERT_EQ(native_code, ERROR_NONE);                                     \
+#define STRUCTURED_OK(call)                                                           \
+   do                                                                                 \
+   {                                                                                  \
+      uint32_t structured_code = (call);                                              \
+      if (structured_code != ERROR_NONE) HYPREDRV_ErrorCodeDescribe(structured_code); \
+      ASSERT_EQ(structured_code, ERROR_NONE);                                         \
    } while (0)
 
 static void
-native_solve(HYPREDRV_t obj)
+structured_solve(HYPREDRV_t obj)
 {
-   NATIVE_OK(HYPREDRV_LinearSolverCreate(obj));
-   NATIVE_OK(HYPREDRV_LinearSolverSetup(obj));
-   NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
 }
 
 #define YAML_HEAD(_iface) \
@@ -68,47 +68,47 @@ typedef struct
    double norm;
    double setup_time;
    double solve_time;
-} NativeResult;
+} StructuredResult;
 
-static NativeResult
-native_query(HYPREDRV_t obj)
+static StructuredResult
+structured_query(HYPREDRV_t obj)
 {
-   NativeResult r = {0, 0, -1.0, -1.0, -1.0};
-   NATIVE_OK(HYPREDRV_LinearSolverGetNumIter(obj, &r.iters));
-   NATIVE_OK(HYPREDRV_LinearSolverGetConverged(obj, &r.converged));
-   NATIVE_OK(HYPREDRV_LinearSolverGetFinalRelativeResidualNorm(obj, &r.norm));
-   NATIVE_OK(HYPREDRV_LinearSolverGetSetupTime(obj, &r.setup_time));
-   NATIVE_OK(HYPREDRV_LinearSolverGetSolveTime(obj, &r.solve_time));
+   StructuredResult r = {0, 0, -1.0, -1.0, -1.0};
+   STRUCTURED_OK(HYPREDRV_LinearSolverGetNumIter(obj, &r.iters));
+   STRUCTURED_OK(HYPREDRV_LinearSolverGetConverged(obj, &r.converged));
+   STRUCTURED_OK(HYPREDRV_LinearSolverGetFinalRelativeResidualNorm(obj, &r.norm));
+   STRUCTURED_OK(HYPREDRV_LinearSolverGetSetupTime(obj, &r.setup_time));
+   STRUCTURED_OK(HYPREDRV_LinearSolverGetSolveTime(obj, &r.solve_time));
    return r;
 }
 
 static void
-native_destroy(HYPREDRV_t *obj)
+structured_destroy(HYPREDRV_t *obj)
 {
-   NATIVE_OK(HYPREDRV_LinearSolverDestroy(*obj));
-   NATIVE_OK(HYPREDRV_Destroy(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverDestroy(*obj));
+   STRUCTURED_OK(HYPREDRV_Destroy(obj));
 }
 
 static void
 struct_attach(HYPREDRV_t obj, TestStructSystem *sys, int with_solution)
 {
-   NATIVE_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)sys->A));
-   NATIVE_OK(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)sys->b));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)sys->A));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)sys->b));
    if (with_solution)
-      NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys->x));
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys->x));
 }
 
 static void
 sstruct_attach(HYPREDRV_t obj, TestSStructSystem *sys, int with_solution)
 {
-   NATIVE_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)sys->A));
-   NATIVE_OK(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)sys->b));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)sys->A));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)sys->b));
    if (with_solution)
-      NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys->x));
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys->x));
 }
 
 /* A call that must fail on every rank; the next API call resets diagnostics. */
-#define NATIVE_FAILS(call) ASSERT_TRUE((call) != ERROR_NONE)
+#define STRUCTURED_FAILS(call) ASSERT_TRUE((call) != ERROR_NONE)
 
 /*-----------------------------------------------------------------------------
  * Direct hypre reference solves (nonzero-guess mode, like the solver role)
@@ -208,10 +208,10 @@ check_struct_standalone(const char *yaml, int use_smg)
 {
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
-   HYPREDRV_t obj = native_create(yaml);
+   HYPREDRV_t obj = structured_create(yaml);
    struct_attach(obj, &sys, 1);
-   native_solve(obj);
-   NativeResult r = native_query(obj);
+   structured_solve(obj);
+   StructuredResult r = structured_query(obj);
    ASSERT_TRUE(r.converged);
    ASSERT_TRUE(r.iters > 0);
    ASSERT_TRUE(r.norm >= 0.0 && r.norm <= 1.0e-8);
@@ -226,17 +226,17 @@ check_struct_standalone(const char *yaml, int use_smg)
    /* The handle getters return the original attachments. */
    HYPRE_Matrix A = NULL;
    HYPRE_Vector b = NULL, x = NULL;
-   NATIVE_OK(HYPREDRV_LinearSystemGetMatrix(obj, &A));
-   NATIVE_OK(HYPREDRV_LinearSystemGetRHS(obj, &b));
-   NATIVE_OK(HYPREDRV_LinearSystemGetSolution(obj, &x));
+   STRUCTURED_OK(HYPREDRV_LinearSystemGetMatrix(obj, &A));
+   STRUCTURED_OK(HYPREDRV_LinearSystemGetRHS(obj, &b));
+   STRUCTURED_OK(HYPREDRV_LinearSystemGetSolution(obj, &x));
    ASSERT_PTR_EQ(A, sys.A);
    ASSERT_PTR_EQ(b, sys.b);
    ASSERT_PTR_EQ(x, sys.x);
    double x_norm = 0.0;
-   NATIVE_OK(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L2", &x_norm));
+   STRUCTURED_OK(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L2", &x_norm));
    ASSERT_EQ_DOUBLE(x_norm, 24.0, 1.0e-4);
 
-   native_destroy(&obj);
+   structured_destroy(&obj);
    /* Caller-owned objects stay usable after the driver is destroyed. */
    ASSERT_TRUE(test_struct_relative_residual(sys.A, sys.b, sys.x) <= 1.0e-8);
    test_struct_system_destroy(&sys);
@@ -262,23 +262,23 @@ check_struct_scalar(const char *yaml, solver_t method)
 {
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
-   HYPREDRV_t obj = native_create(yaml);
+   HYPREDRV_t obj = structured_create(yaml);
    ASSERT_EQ((int)obj->iargs->solver_method, (int)method);
    ASSERT_EQ((int)obj->iargs->precon_method, (int)PRECON_NONE);
    struct_attach(obj, &sys, 0);
-   native_solve(obj);
+   structured_solve(obj);
    ASSERT_NULL(obj->precon);
-   NativeResult r = native_query(obj);
+   StructuredResult r = structured_query(obj);
    ASSERT_TRUE(r.converged);
    ASSERT_TRUE(r.norm >= 0.0 && r.norm <= 1.0e-6);
    HYPRE_Vector x = NULL;
-   NATIVE_OK(HYPREDRV_LinearSystemGetSolution(obj, &x));
+   STRUCTURED_OK(HYPREDRV_LinearSystemGetSolution(obj, &x));
    ASSERT_NOT_NULL(x);
    ASSERT_TRUE(x != (HYPRE_Vector)sys.x);
    ASSERT_TRUE(obj->vec_x.owned);
    ASSERT_TRUE(test_struct_relative_residual(sys.A, sys.b, (HYPRE_StructVector)x) <=
                1.0e-6);
-   native_destroy(&obj);
+   structured_destroy(&obj);
    test_struct_system_destroy(&sys);
 }
 
@@ -304,91 +304,91 @@ test_struct_nonconvergence(void)
    {
       TestStructSystem sys;
       test_struct_system_create(24, &sys);
-      HYPREDRV_t obj = native_create(yamls[i]);
+      HYPREDRV_t obj = structured_create(yamls[i]);
       struct_attach(obj, &sys, 1);
-      native_solve(obj);
-      NativeResult r = native_query(obj);
+      structured_solve(obj);
+      StructuredResult r = structured_query(obj);
       ASSERT_EQ(r.iters, expected_iters[i]);
       ASSERT_FALSE(r.converged);
       ASSERT_TRUE(r.norm > 0.0 && r.norm < 1.0);
       ASSERT_EQ_DOUBLE(r.norm, test_struct_relative_residual(sys.A, sys.b, sys.x),
                        1.0e-12);
-      native_destroy(&obj);
+      structured_destroy(&obj);
       test_struct_system_destroy(&sys);
    }
 }
 
 /* A tolerance change reaches the live solver and survives a repeated setup,
- * which recreates the native hierarchy without an intervening create. */
+ * which recreates the hierarchy without an intervening create. */
 static void
 test_struct_tolerance_and_resetup(void)
 {
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
-   HYPREDRV_t obj = native_create(YAML_STRUCT("solver:\n  pfmg:\n    logging: 0\n"));
+   HYPREDRV_t obj = structured_create(YAML_STRUCT("solver:\n  pfmg:\n    logging: 0\n"));
    struct_attach(obj, &sys, 1);
-   native_solve(obj);
-   NativeResult loose = native_query(obj);
+   structured_solve(obj);
+   StructuredResult loose = structured_query(obj);
    ASSERT_TRUE(loose.converged && loose.norm <= 1.0e-6);
 
    /* Live change, repeated apply from a fresh zero guess. */
-   NATIVE_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-10));
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-10));
    ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
-   NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
-   NativeResult tight = native_query(obj);
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+   StructuredResult tight = structured_query(obj);
    ASSERT_TRUE(tight.converged && tight.norm <= 1.0e-10);
    ASSERT_TRUE(tight.iters > loose.iters);
 
    /* Repeated setup without create: the recreated hierarchy keeps the tolerance. */
    ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
-   NATIVE_OK(HYPREDRV_LinearSolverSetup(obj));
-   NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
-   NativeResult again = native_query(obj);
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+   StructuredResult again = structured_query(obj);
    ASSERT_TRUE(again.converged && again.norm <= 1.0e-10);
    ASSERT_EQ(again.iters, tight.iters);
 
    /* A new create also uses the persisted tolerance. */
    ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
-   native_solve(obj);
-   NativeResult recreated = native_query(obj);
+   structured_solve(obj);
+   StructuredResult recreated = structured_query(obj);
    ASSERT_EQ(recreated.iters, tight.iters);
    ASSERT_TRUE(recreated.setup_time > 0.0);
-   native_destroy(&obj);
+   structured_destroy(&obj);
    test_struct_system_destroy(&sys);
 }
 
 /* The solver role honors the supplied guess: one cycle from the exact solution
- * stays exact. A zero RHS returns x = 0 with no iterations (native behavior),
+ * stays exact. A zero RHS returns x = 0 with no iterations (hypre's behavior),
  * measured against 1 and therefore converged. */
 static void
 test_struct_exact_start_and_zero_rhs(void)
 {
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
-   HYPREDRV_t obj = native_create(
+   HYPREDRV_t obj = structured_create(
       YAML_STRUCT("solver:\n  pfmg:\n    relative_tol: 1.0e-8\n    max_iter: 1\n"));
    struct_attach(obj, &sys, 0);
-   NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys.xref));
-   native_solve(obj);
-   NativeResult exact = native_query(obj);
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys.xref));
+   structured_solve(obj);
+   StructuredResult exact = structured_query(obj);
    ASSERT_EQ(exact.iters, 1); /* multigrid always runs a cycle */
    ASSERT_TRUE(exact.converged);
    ASSERT_TRUE(exact.norm <= 1.0e-12);
-   native_destroy(&obj);
+   structured_destroy(&obj);
 
    HYPRE_StructVector zero = test_struct_vector_create(sys.grid, 0.0);
    HYPRE_StructVector x    = test_struct_vector_create(sys.grid, 3.0);
-   obj                     = native_create(YAML_STRUCT("solver: smg\n"));
-   NATIVE_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)sys.A));
-   NATIVE_OK(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)zero));
-   NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)x));
-   native_solve(obj);
-   NativeResult r = native_query(obj);
+   obj                     = structured_create(YAML_STRUCT("solver: smg\n"));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)sys.A));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)zero));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)x));
+   structured_solve(obj);
+   StructuredResult r = structured_query(obj);
    ASSERT_EQ(r.iters, 0);
    ASSERT_TRUE(r.converged);
    ASSERT_EQ_DOUBLE(r.norm, 0.0, 0.0);
    ASSERT_EQ_DOUBLE(test_struct_distance(x, zero), 0.0, 0.0);
-   native_destroy(&obj);
+   structured_destroy(&obj);
    HYPRE_StructVectorDestroy(zero);
    HYPRE_StructVectorDestroy(x);
    test_struct_system_destroy(&sys);
@@ -402,35 +402,35 @@ test_struct_guess_reset_reference(void)
    test_struct_system_create(24, &sys);
    HYPRE_StructVector guess = test_struct_vector_create(sys.grid, 2.0);
    HYPREDRV_t         obj =
-      native_create(YAML_HEAD("struct") "  init_guess_mode: ones\nsolver: pfmg\n");
+      structured_create(YAML_HEAD("struct") "  init_guess_mode: ones\nsolver: pfmg\n");
    ASSERT_EQ((int)obj->iface, (int)HYPREDRV_INTERFACE_STRUCT);
    struct_attach(obj, &sys, 0);
-   NATIVE_OK(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)sys.xref));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)sys.xref));
 
    /* Supplied guess: borrowed in library mode, with an owned working solution. */
-   NATIVE_OK(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)guess));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)guess));
    ASSERT_PTR_EQ(obj->vec_x0.handle, guess);
    ASSERT_FALSE(obj->vec_x0.owned);
    ASSERT_TRUE(obj->vec_x.owned);
-   NATIVE_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
    ASSERT_EQ_DOUBLE(test_struct_distance((HYPRE_StructVector)obj->vec_x.handle, guess),
                     0.0, 0.0);
-   native_solve(obj);
-   ASSERT_TRUE(native_query(obj).converged);
+   structured_solve(obj);
+   ASSERT_TRUE(structured_query(obj).converged);
    ASSERT_TRUE(test_struct_distance((HYPRE_StructVector)obj->vec_x.handle, sys.xref) <
                1.0e-3);
 
    /* Reset restores the guess; the reference vector is aliased as a guess. */
-   NATIVE_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
    ASSERT_EQ_DOUBLE(test_struct_distance((HYPRE_StructVector)obj->vec_x.handle, guess),
                     0.0, 0.0);
-   NATIVE_OK(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)sys.xref));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)sys.xref));
    ASSERT_PTR_EQ(obj->vec_x0.handle, obj->vec_xref.handle);
-   NATIVE_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
-   NATIVE_OK(HYPREDRV_LinearSolverSetup(obj));
-   NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
-   ASSERT_TRUE(native_query(obj).norm <= 1.0e-12);
-   native_destroy(&obj);
+   STRUCTURED_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+   ASSERT_TRUE(structured_query(obj).norm <= 1.0e-12);
+   structured_destroy(&obj);
    /* Borrowed aliases survive the driver. */
    ASSERT_EQ_DOUBLE(test_struct_distance(sys.xref, sys.xref), 0.0, 0.0);
    HYPRE_StructVectorDestroy(guess);
@@ -444,48 +444,48 @@ test_struct_generated_guesses_and_rel_change(void)
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
    HYPREDRV_t obj =
-      native_create(YAML_HEAD("struct") "  init_guess_mode: ones\nsolver: pfmg\n");
+      structured_create(YAML_HEAD("struct") "  init_guess_mode: ones\nsolver: pfmg\n");
    struct_attach(obj, &sys, 0);
-   NATIVE_OK(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL));
    ASSERT_TRUE(obj->vec_x0.owned && obj->vec_x.owned);
    ASSERT_EQ_DOUBLE(
       test_struct_distance((HYPRE_StructVector)obj->vec_x0.handle, sys.xref), 0.0, 0.0);
-   NATIVE_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
-   native_solve(obj);
-   ASSERT_TRUE(native_query(obj).converged);
+   STRUCTURED_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
+   structured_solve(obj);
+   ASSERT_TRUE(structured_query(obj).converged);
 
    /* `previous` copies the last solution; attachments survive the reparse. */
    char *previous[1] = {"general:\n  statistics: off\nlinear_system:\n"
                         "  init_guess_mode: previous\nsolver:\n  pfmg:\n"
                         "    rel_change: on\n"};
-   NATIVE_OK(HYPREDRV_InputArgsParse(1, previous, obj));
+   STRUCTURED_OK(HYPREDRV_InputArgsParse(1, previous, obj));
    ASSERT_PTR_EQ(obj->vec_b.handle, sys.b);
    HYPRE_StructVector solved = NULL;
    ASSERT_EQ(HYPRE_StructVectorClone((HYPRE_StructVector)obj->vec_x.handle, &solved), 0);
-   NATIVE_OK(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL));
    ASSERT_EQ_DOUBLE(test_struct_distance((HYPRE_StructVector)obj->vec_x0.handle, solved),
                     0.0, 0.0);
    HYPRE_StructVectorDestroy(solved);
 
-   /* rel_change: converged when the native solver stops before max_iter. */
-   NATIVE_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
-   native_solve(obj);
-   NativeResult r = native_query(obj);
+   /* rel_change: converged when the hypre solver stops before max_iter. */
+   STRUCTURED_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
+   structured_solve(obj);
+   StructuredResult r = structured_query(obj);
    ASSERT_TRUE(r.converged);
    ASSERT_TRUE(r.iters < 100);
-   native_destroy(&obj);
+   structured_destroy(&obj);
 
    /* Stopping at max_iter with rel_change is not convergence, even when the
     * residual already meets a loose tolerance. */
-   obj = native_create(YAML_STRUCT("solver:\n  pfmg:\n    rel_change: on\n"
-                                   "    relative_tol: 0.5\n    max_iter: 1\n"));
+   obj = structured_create(YAML_STRUCT("solver:\n  pfmg:\n    rel_change: on\n"
+                                       "    relative_tol: 0.5\n    max_iter: 1\n"));
    struct_attach(obj, &sys, 0);
-   native_solve(obj);
-   r = native_query(obj);
+   structured_solve(obj);
+   r = structured_query(obj);
    ASSERT_EQ(r.iters, 1);
    ASSERT_TRUE(r.norm <= 0.5);
    ASSERT_FALSE(r.converged);
-   native_destroy(&obj);
+   structured_destroy(&obj);
    test_struct_system_destroy(&sys);
 }
 
@@ -497,27 +497,27 @@ test_struct_matrices(void)
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
    HYPRE_StructMatrix M = test_struct_matrix_create(sys.grid, sys.stencil, 24, 5.0, -1.0);
-   HYPREDRV_t         obj = native_create(YAML_STRUCT("solver: pfmg\n"));
+   HYPREDRV_t         obj = structured_create(YAML_STRUCT("solver: pfmg\n"));
    struct_attach(obj, &sys, 1);
    ASSERT_PTR_EQ(obj->mat_A.handle, obj->mat_M.handle);
    ASSERT_FALSE(obj->mat_M.owned);
-   NATIVE_OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
-   NATIVE_OK(HYPREDRV_LinearSolverCreate(obj));
-   NATIVE_FAILS(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
+   STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+   STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
 
    /* Replace the system with the shifted operator (aliases M again). */
-   NATIVE_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)M));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)M));
    ASSERT_PTR_EQ(obj->mat_A.handle, obj->mat_M.handle);
-   native_solve(obj);
-   ASSERT_TRUE(native_query(obj).converged);
+   structured_solve(obj);
+   ASSERT_TRUE(structured_query(obj).converged);
    ASSERT_TRUE(test_struct_relative_residual(M, sys.b, sys.x) <= 1.0e-6);
-   native_destroy(&obj);
+   structured_destroy(&obj);
    HYPRE_StructMatrixDestroy(M);
    test_struct_system_destroy(&sys);
 }
 
 /*-----------------------------------------------------------------------------
- * Struct: optional Krylov acceleration and native preconditioning
+ * Struct: optional Krylov acceleration and Struct/SStruct preconditioning
  *-----------------------------------------------------------------------------*/
 
 static void
@@ -542,11 +542,11 @@ test_struct_krylov(void)
    {
       TestStructSystem sys;
       test_struct_system_create(24, &sys);
-      HYPREDRV_t obj = native_create(yamls[i]);
+      HYPREDRV_t obj = structured_create(yamls[i]);
       if (i >= 4) ASSERT_EQ((int)obj->iargs->precon_method, (int)PRECON_NONE);
       struct_attach(obj, &sys, 1);
-      native_solve(obj);
-      NativeResult r = native_query(obj);
+      structured_solve(obj);
+      StructuredResult r = structured_query(obj);
       ASSERT_TRUE(r.converged);
       ASSERT_TRUE(test_struct_relative_residual(sys.A, sys.b, sys.x) <= 1.0e-7);
       if (i < 4)
@@ -557,14 +557,14 @@ test_struct_krylov(void)
       }
       /* Repeated apply reuses the setup. */
       ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
-      NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
-      ASSERT_EQ(native_query(obj).iters, r.iters);
-      native_destroy(&obj);
+      STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+      ASSERT_EQ(structured_query(obj).iters, r.iters);
+      structured_destroy(&obj);
       test_struct_system_destroy(&sys);
    }
 }
 
-/* Static reuse with a native preconditioner: the second system skips the
+/* Static reuse with a Struct/SStruct preconditioner: the second system skips the
  * hierarchy setup and still converges with the retained multigrid. */
 static void
 test_struct_precon_reuse(void)
@@ -572,27 +572,27 @@ test_struct_precon_reuse(void)
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
    /* Reuse schedules follow the statistics' linear-system counter. */
-   HYPREDRV_t obj =
-      native_create("general:\n  statistics: on\nlinear_system:\n  interface: struct\n"
-                    "solver:\n  pcg:\n    relative_tol: 1.0e-8\n    print_level: 0\n"
-                    "preconditioner:\n  pfmg:\n    num_pre_relax: 1\n  reuse: always\n");
+   HYPREDRV_t obj = structured_create(
+      "general:\n  statistics: on\nlinear_system:\n  interface: struct\n"
+      "solver:\n  pcg:\n    relative_tol: 1.0e-8\n    print_level: 0\n"
+      "preconditioner:\n  pfmg:\n    num_pre_relax: 1\n  reuse: always\n");
    struct_attach(obj, &sys, 1);
    /* A library caller marks each new system; the schedule counts them. */
-   NATIVE_OK(HYPREDRV_AnnotateBegin(obj, "system", -1));
-   NATIVE_OK(HYPREDRV_AnnotateEnd(obj, "system", -1));
-   native_solve(obj);
-   NativeResult first = native_query(obj);
+   STRUCTURED_OK(HYPREDRV_AnnotateBegin(obj, "system", -1));
+   STRUCTURED_OK(HYPREDRV_AnnotateEnd(obj, "system", -1));
+   structured_solve(obj);
+   StructuredResult first = structured_query(obj);
    ASSERT_TRUE(first.converged);
    ASSERT_TRUE(obj->precon_is_setup);
    HYPRE_Precon retained = obj->precon;
-   NATIVE_OK(HYPREDRV_LinearSolverDestroy(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverDestroy(obj));
    ASSERT_PTR_EQ(obj->precon, retained);
 
    ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
-   NATIVE_OK(HYPREDRV_AnnotateBegin(obj, "system", -1));
-   NATIVE_OK(HYPREDRV_AnnotateEnd(obj, "system", -1));
-   native_solve(obj);
-   NativeResult second = native_query(obj);
+   STRUCTURED_OK(HYPREDRV_AnnotateBegin(obj, "system", -1));
+   STRUCTURED_OK(HYPREDRV_AnnotateEnd(obj, "system", -1));
+   structured_solve(obj);
+   StructuredResult second = structured_query(obj);
    ASSERT_PTR_EQ(obj->precon, retained);
    ASSERT_TRUE(second.converged);
    ASSERT_EQ(second.iters, first.iters);
@@ -602,8 +602,8 @@ test_struct_precon_reuse(void)
    char *adaptive[1] = {
       YAML_STRUCT("solver: pcg\npreconditioner:\n  pfmg:\n    num_pre_relax: 1\n"
                   "  reuse:\n    policy: adaptive\n")};
-   NATIVE_FAILS(HYPREDRV_InputArgsParse(1, adaptive, obj));
-   native_destroy(&obj);
+   STRUCTURED_FAILS(HYPREDRV_InputArgsParse(1, adaptive, obj));
+   structured_destroy(&obj);
    test_struct_system_destroy(&sys);
 }
 
@@ -637,14 +637,14 @@ test_struct_distinct_precmat(void)
    test_struct_system_create(24, &sys);
    /* Same layout, different coefficients. */
    HYPRE_StructMatrix M = test_struct_matrix_create(sys.grid, sys.stencil, 24, 4.5, -1.0);
-   HYPREDRV_t         obj = native_create(
+   HYPREDRV_t         obj = structured_create(
       YAML_STRUCT("solver:\n  pcg:\n    relative_tol: 1.0e-10\n    print_level: 0\n"
                                   "preconditioner: pfmg\n"));
    struct_attach(obj, &sys, 1);
-   NATIVE_OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
    ASSERT_TRUE(obj->mat_A.handle != obj->mat_M.handle);
-   native_solve(obj);
-   NativeResult r = native_query(obj);
+   structured_solve(obj);
+   StructuredResult r = structured_query(obj);
    ASSERT_TRUE(r.converged);
    ASSERT_TRUE(test_struct_relative_residual(sys.A, sys.b, sys.x) <= 1.0e-9);
 
@@ -673,7 +673,7 @@ test_struct_distinct_precmat(void)
    ASSERT_TRUE(test_struct_distance(sys.x, reference) < 1.0e-10);
    HYPRE_StructVectorDestroy(reference);
 
-   native_destroy(&obj);
+   structured_destroy(&obj);
    HYPRE_StructMatrixDestroy(M);
    test_struct_system_destroy(&sys);
 }
@@ -685,13 +685,13 @@ test_struct_precon_standalone(void)
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
    HYPRE_StructVector out = test_struct_vector_create(sys.grid, 7.0);
-   HYPREDRV_t obj = native_create(YAML_STRUCT("solver: pcg\npreconditioner: pfmg\n"));
+   HYPREDRV_t obj = structured_create(YAML_STRUCT("solver: pcg\npreconditioner: pfmg\n"));
    struct_attach(obj, &sys, 0);
-   NATIVE_OK(HYPREDRV_PreconCreate(obj));
+   STRUCTURED_OK(HYPREDRV_PreconCreate(obj));
    /* Setup allocates the omitted solution it needs for layouts. */
-   NATIVE_OK(HYPREDRV_PreconSetup(obj));
+   STRUCTURED_OK(HYPREDRV_PreconSetup(obj));
    ASSERT_NOT_NULL(obj->vec_x.handle);
-   NATIVE_OK(HYPREDRV_PreconApply(obj, (HYPRE_Vector)sys.b, (HYPRE_Vector)out));
+   STRUCTURED_OK(HYPREDRV_PreconApply(obj, (HYPRE_Vector)sys.b, (HYPRE_Vector)out));
 
    HYPRE_StructVector reference = test_struct_vector_create(sys.grid, 0.0);
    HYPRE_StructSolver pfmg      = NULL;
@@ -709,12 +709,12 @@ test_struct_precon_standalone(void)
    /* Apply vectors must be laid out like the setup vectors. */
    HYPRE_StructGrid   other_grid = test_struct_grid_create(12);
    HYPRE_StructVector other      = test_struct_vector_create(other_grid, 0.0);
-   NATIVE_FAILS(HYPREDRV_PreconApply(obj, (HYPRE_Vector)sys.b, (HYPRE_Vector)other));
+   STRUCTURED_FAILS(HYPREDRV_PreconApply(obj, (HYPRE_Vector)sys.b, (HYPRE_Vector)other));
    HYPRE_StructVectorDestroy(other);
    HYPRE_StructGridDestroy(other_grid);
 
-   NATIVE_OK(HYPREDRV_PreconDestroy(obj));
-   NATIVE_OK(HYPREDRV_Destroy(&obj));
+   STRUCTURED_OK(HYPREDRV_PreconDestroy(obj));
+   STRUCTURED_OK(HYPREDRV_Destroy(&obj));
    HYPRE_StructVectorDestroy(out);
    test_struct_system_destroy(&sys);
 }
@@ -733,7 +733,7 @@ test_config_rejections(void)
       YAML_STRUCT("solver: pcg\npreconditioner: ssamg\n"),
       /* A standalone method takes no preconditioner. */
       YAML_STRUCT("solver: pfmg\npreconditioner: smg\n"),
-      /* Native solver names need their own interface. */
+      /* Struct/SStruct solver names need their own interface. */
       "general:\n  statistics: off\nsolver: pfmg\npreconditioner: amg\n",
       YAML_HEAD("ij") "solver: ssamg\npreconditioner: amg\n",
       YAML_STRUCT("solver: syspfmg\n"),
@@ -757,7 +757,7 @@ test_config_rejections(void)
 #endif
       YAML_HEAD("bogus") "solver: pcg\npreconditioner: amg\n",
    };
-   HYPREDRV_t        obj       = native_create(valid);
+   HYPREDRV_t        obj       = structured_create(valid);
    const input_args *installed = obj->iargs;
    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
    {
@@ -772,11 +772,11 @@ test_config_rejections(void)
       ASSERT_EQ((int)obj->iargs->solver_method, (int)SOLVER_PFMG);
       ASSERT_EQ((int)obj->iface, (int)HYPREDRV_INTERFACE_STRUCT);
    }
-   NATIVE_OK(HYPREDRV_Destroy(&obj));
+   STRUCTURED_OK(HYPREDRV_Destroy(&obj));
 }
 
 #ifdef HYPRE_USING_GPU
-/* hypredrive never migrates native objects: they must live where
+/* hypredrive never migrates Struct/SStruct objects: they must live where
  * general.exec_policy runs, and a host run needs host-built objects. */
 static void
 test_struct_residency(void)
@@ -796,15 +796,15 @@ test_struct_residency(void)
       test_struct_system_create(24, &sys);
       for (int host_policy = 0; host_policy < 2; host_policy++)
       {
-         HYPREDRV_t obj = native_create(yamls[host_policy]);
+         HYPREDRV_t obj = structured_create(yamls[host_policy]);
          struct_attach(obj, &sys, 1);
          uint32_t code = HYPREDRV_LinearSolverCreate(obj);
          if (code == ERROR_NONE) code = HYPREDRV_LinearSolverSetup(obj);
          if (host_objects == host_policy)
          {
             ASSERT_EQ_U32(code, ERROR_NONE);
-            NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
-            NativeResult r = native_query(obj);
+            STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+            StructuredResult r = structured_query(obj);
             ASSERT_TRUE(r.converged && r.norm <= 1.0e-6);
             ASSERT_TRUE(test_struct_relative_residual(sys.A, sys.b, sys.x) <= 1.0e-6);
             ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
@@ -833,20 +833,20 @@ test_config_interface_binding(void)
 {
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
-   HYPREDRV_t obj = native_create(YAML_STRUCT("solver: pfmg\n"));
+   HYPREDRV_t obj = structured_create(YAML_STRUCT("solver: pfmg\n"));
    struct_attach(obj, &sys, 1);
-   native_solve(obj);
+   structured_solve(obj);
 
    /* Reparse without the key: still struct, attachments preserved. */
    char *inherit[1] = {"general:\n  statistics: off\nsolver: smg\n"};
-   NATIVE_OK(HYPREDRV_InputArgsParse(1, inherit, obj));
+   STRUCTURED_OK(HYPREDRV_InputArgsParse(1, inherit, obj));
    ASSERT_EQ((int)obj->iface, (int)HYPREDRV_INTERFACE_STRUCT);
    ASSERT_EQ((int)obj->iargs->precon_method, (int)PRECON_NONE);
    ASSERT_PTR_EQ(obj->mat_A.handle, sys.A);
    ASSERT_EQ((int)obj->mat_A.kind, (int)HYPREDRV_INTERFACE_STRUCT);
    ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
-   native_solve(obj);
-   ASSERT_TRUE(native_query(obj).converged);
+   structured_solve(obj);
+   ASSERT_TRUE(structured_query(obj).converged);
 
    /* Changing the interface of attached objects is rejected transactionally. */
    const input_args *installed = obj->iargs;
@@ -854,7 +854,7 @@ test_config_interface_binding(void)
                                   YAML_SSTRUCT("solver: ssamg\n")};
    for (int i = 0; i < 2; i++)
    {
-      NATIVE_FAILS(HYPREDRV_InputArgsParse(1, &change[i], obj));
+      STRUCTURED_FAILS(HYPREDRV_InputArgsParse(1, &change[i], obj));
       ASSERT_PTR_EQ(obj->iargs, installed);
       ASSERT_NOT_NULL(obj->solver);
       ASSERT_EQ((int)obj->iface, (int)HYPREDRV_INTERFACE_STRUCT);
@@ -862,25 +862,25 @@ test_config_interface_binding(void)
 
    /* Presets: a Krylov solver is compatible; an ij preconditioner, a solver of
     * another interface and a preconditioner under a standalone solver are not. */
-   NATIVE_FAILS(HYPREDRV_InputArgsSetPreconPreset(obj, "poisson"));
-   NATIVE_FAILS(HYPREDRV_InputArgsSetSolverPreset(obj, "ssamg"));
-   NATIVE_FAILS(HYPREDRV_InputArgsSetPreconPreset(obj, "native_pfmg"));
+   STRUCTURED_FAILS(HYPREDRV_InputArgsSetPreconPreset(obj, "poisson"));
+   STRUCTURED_FAILS(HYPREDRV_InputArgsSetSolverPreset(obj, "ssamg"));
+   STRUCTURED_FAILS(HYPREDRV_InputArgsSetPreconPreset(obj, "structured_pfmg"));
    ASSERT_EQ((int)obj->iargs->solver_method, (int)SOLVER_SMG);
    ASSERT_NOT_NULL(obj->solver);
-   NATIVE_OK(HYPREDRV_InputArgsSetSolverPreset(obj, "gmres"));
+   STRUCTURED_OK(HYPREDRV_InputArgsSetSolverPreset(obj, "gmres"));
    ASSERT_EQ((int)obj->iargs->solver_method, (int)SOLVER_GMRES);
-   NATIVE_OK(HYPREDRV_InputArgsSetPreconPreset(obj, "native_pfmg"));
+   STRUCTURED_OK(HYPREDRV_InputArgsSetPreconPreset(obj, "structured_pfmg"));
    ASSERT_EQ((int)obj->iargs->precon_method, (int)PRECON_PFMG);
-   NATIVE_FAILS(HYPREDRV_InputArgsSetSolverPreset(obj, "pfmg"));
+   STRUCTURED_FAILS(HYPREDRV_InputArgsSetSolverPreset(obj, "pfmg"));
    ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
-   native_solve(obj);
-   ASSERT_TRUE(native_query(obj).converged);
-   native_destroy(&obj);
+   structured_solve(obj);
+   ASSERT_TRUE(structured_query(obj).converged);
+   structured_destroy(&obj);
 
    /* A fresh object accepts the other interface. */
-   obj = native_create(YAML_SSTRUCT("solver: ssamg\n"));
+   obj = structured_create(YAML_SSTRUCT("solver: ssamg\n"));
    ASSERT_EQ((int)obj->iface, (int)HYPREDRV_INTERFACE_SSTRUCT);
-   NATIVE_OK(HYPREDRV_Destroy(&obj));
+   STRUCTURED_OK(HYPREDRV_Destroy(&obj));
    test_struct_system_destroy(&sys);
 }
 
@@ -891,27 +891,27 @@ test_config_variants(void)
 {
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
-   HYPREDRV_t obj = native_create(
+   HYPREDRV_t obj = structured_create(
       YAML_STRUCT("solver:\n  pcg:\n    relative_tol: 1.0e-8\n    print_level: 0\n"
                   "preconditioner:\n  variants:\n    - pfmg:\n        num_pre_relax: 1\n"
                   "    - smg:\n        num_pre_relax: 1\n"));
    int variants = 0;
-   NATIVE_OK(HYPREDRV_InputArgsGetNumPreconVariants(obj, &variants));
+   STRUCTURED_OK(HYPREDRV_InputArgsGetNumPreconVariants(obj, &variants));
    ASSERT_EQ(variants, 2);
    struct_attach(obj, &sys, 1);
    for (int v = 0; v < 2; v++)
    {
-      NATIVE_OK(HYPREDRV_InputArgsSetPreconVariant(obj, v));
+      STRUCTURED_OK(HYPREDRV_InputArgsSetPreconVariant(obj, v));
       ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
-      native_solve(obj);
-      ASSERT_TRUE(native_query(obj).converged);
+      structured_solve(obj);
+      ASSERT_TRUE(structured_query(obj).converged);
    }
    char *mixed[1] = {YAML_STRUCT(
       "solver: pcg\npreconditioner:\n  variants:\n    - pfmg:\n        num_pre_relax: 1\n"
       "    - amg:\n        print_level: 0\n")};
-   NATIVE_FAILS(HYPREDRV_InputArgsParse(1, mixed, obj));
+   STRUCTURED_FAILS(HYPREDRV_InputArgsParse(1, mixed, obj));
    ASSERT_EQ(obj->iargs->num_precon_variants, 2);
-   native_destroy(&obj);
+   structured_destroy(&obj);
    test_struct_system_destroy(&sys);
 }
 
@@ -921,7 +921,7 @@ test_unsupported_entry_points(void)
 {
    TestStructSystem sys;
    test_struct_system_create(24, &sys);
-   HYPREDRV_t obj = native_create(YAML_STRUCT("solver: pfmg\n"));
+   HYPREDRV_t obj = structured_create(YAML_STRUCT("solver: pfmg\n"));
    struct_attach(obj, &sys, 1);
    HYPRE_Complex       *values   = NULL;
    HYPRE_MemoryLocation location = HYPRE_MEMORY_UNDEFINED;
@@ -929,37 +929,38 @@ test_unsupported_entry_points(void)
    HYPRE_Complex        buffer[1] = {0.0};
    int                  dofmap[1] = {0};
    double               norm      = 0.0;
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetRHS(obj, NULL));
-   NATIVE_FAILS(HYPREDRV_LinearSystemGetSolutionValues(obj, &values, &location));
-   NATIVE_FAILS(HYPREDRV_LinearSystemCopySolutionValues(obj, 0, buffer));
-   NATIVE_FAILS(HYPREDRV_LinearSystemGetSolutionLength(obj, &length));
-   NATIVE_FAILS(HYPREDRV_LinearSystemGetRHSValues(obj, &values));
-   NATIVE_FAILS(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L1", &norm));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetDofmap(obj, 1, dofmap));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, 1, 1));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetNullSpace(obj, 1, 1, buffer));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, buffer));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, -1, indptr, NULL, NULL));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, -1, NULL));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)sys.A));
-   NATIVE_FAILS(
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetRHS(obj, NULL));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemGetSolutionValues(obj, &values, &location));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemCopySolutionValues(obj, 0, buffer));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemGetSolutionLength(obj, &length));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemGetRHSValues(obj, &values));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L1", &norm));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetDofmap(obj, 1, dofmap));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, 1, 1));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetNullSpace(obj, 1, 1, buffer));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, buffer));
+   STRUCTURED_FAILS(
+      HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, -1, indptr, NULL, NULL));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, -1, NULL));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)sys.A));
+   STRUCTURED_FAILS(
       HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)sys.b, NULL, NULL));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)sys.A));
-   NATIVE_FAILS(HYPREDRV_LinearSystemBuild(obj));
-   NATIVE_FAILS(HYPREDRV_LinearSystemReadMatrix(obj));
-   NATIVE_FAILS(HYPREDRV_LinearSystemPrint(obj));
-   NATIVE_FAILS(HYPREDRV_StateVectorUpdateAll(obj));
-   NATIVE_FAILS(HYPREDRV_StateVectorApplyCorrection(obj, 0));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)sys.A));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemBuild(obj));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemReadMatrix(obj));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemPrint(obj));
+   STRUCTURED_FAILS(HYPREDRV_StateVectorUpdateAll(obj));
+   STRUCTURED_FAILS(HYPREDRV_StateVectorApplyCorrection(obj, 0));
    /* The language bridges recognize the rejection by its dedicated bit before
     * they read a driver handle as an IJ object. */
    uint32_t rejected = HYPREDRV_LinearSystemCopySolutionValues(obj, 0, NULL);
-   ASSERT_TRUE((rejected & HYPREDRV_BRIDGE_NATIVE_INTERFACE_BIT) != 0u);
+   ASSERT_TRUE((rejected & HYPREDRV_BRIDGE_STRUCTURED_INTERFACE_BIT) != 0u);
    ASSERT_EQ_U32(hypredrv_BridgeRequireIJ(rejected, HYPREDRV_ErrorCodeClear), rejected);
    /* Nothing was disturbed: the system still solves. */
    ASSERT_PTR_EQ(obj->mat_A.handle, sys.A);
-   native_solve(obj);
-   ASSERT_TRUE(native_query(obj).converged);
-   native_destroy(&obj);
+   structured_solve(obj);
+   ASSERT_TRUE(structured_query(obj).converged);
+   structured_destroy(&obj);
    test_struct_system_destroy(&sys);
 }
 
@@ -987,37 +988,37 @@ test_struct_incompatible_layouts(void)
    ASSERT_EQ(HYPRE_StructVectorInitialize(wide), 0);
    ASSERT_EQ(HYPRE_StructVectorAssemble(wide), 0);
 
-   HYPREDRV_t obj = native_create(YAML_STRUCT("solver: pfmg\n"));
+   HYPREDRV_t obj = structured_create(YAML_STRUCT("solver: pfmg\n"));
    struct_attach(obj, &sys, 0);
-   NATIVE_OK(HYPREDRV_LinearSolverCreate(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
 
    HYPRE_StructVector bad[2] = {other, wide};
    for (int i = 0; i < 2; i++)
    {
       /* Attachment is rank-local and succeeds; the collective check rejects. */
-      NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)bad[i]));
-      NATIVE_FAILS(HYPREDRV_LinearSolverSetup(obj));
-      NATIVE_FAILS(HYPREDRV_LinearSolverApply(obj));
-      NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys.x));
-      NATIVE_FAILS(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)bad[i]));
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)bad[i]));
+      STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
+      STRUCTURED_FAILS(HYPREDRV_LinearSolverApply(obj));
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys.x));
+      STRUCTURED_FAILS(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)bad[i]));
    }
 
    /* The same problem on the last rank only: every rank must fail together,
     * before any hypre collective is entered. */
-   NATIVE_OK(HYPREDRV_LinearSystemSetSolution(
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(
       obj, (HYPRE_Vector)(rank == size - 1 ? wide : sys.x)));
-   NATIVE_FAILS(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
    /* A missing right-hand side on one rank only. */
-   NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys.x));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys.x));
    HYPRE_Vector saved = obj->vec_b.handle;
    if (rank == size - 1) obj->vec_b.handle = NULL;
-   NATIVE_FAILS(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
    obj->vec_b.handle = saved;
 
    /* The valid system still works afterwards. */
-   native_solve(obj);
-   ASSERT_TRUE(native_query(obj).converged);
-   native_destroy(&obj);
+   structured_solve(obj);
+   ASSERT_TRUE(structured_query(obj).converged);
+   structured_destroy(&obj);
    HYPRE_StructVectorDestroy(wide);
    HYPRE_StructVectorDestroy(other);
    HYPRE_StructGridDestroy(other_grid);
@@ -1035,12 +1036,12 @@ check_sstruct_standalone(const char *yaml, DirectSStruct method, int coupled_var
    TestSStructSystem sys;
    if (coupled_vars) test_sstruct_coupled_create(n, &sys);
    else test_sstruct_two_part_create(n, HYPRE_SSTRUCT, &sys);
-   HYPREDRV_t obj = native_create(yaml);
+   HYPREDRV_t obj = structured_create(yaml);
    ASSERT_EQ((int)obj->iargs->precon_method, (int)PRECON_NONE);
    sstruct_attach(obj, &sys, 1);
-   native_solve(obj);
+   structured_solve(obj);
    ASSERT_NULL(obj->precon);
-   NativeResult r = native_query(obj);
+   StructuredResult r = structured_query(obj);
    ASSERT_TRUE(r.converged);
    ASSERT_TRUE(r.iters > 0 && r.iters < max_iter);
    ASSERT_TRUE(r.norm >= 0.0 && r.norm <= tol);
@@ -1054,25 +1055,25 @@ check_sstruct_standalone(const char *yaml, DirectSStruct method, int coupled_var
 
    /* Repeated apply, then a repeated setup without create. */
    ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(sys.x, 0.0), 0);
-   NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
-   ASSERT_EQ(native_query(obj).iters, r.iters);
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+   ASSERT_EQ(structured_query(obj).iters, r.iters);
    ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(sys.x, 0.0), 0);
-   NATIVE_OK(HYPREDRV_LinearSolverSetup(obj));
-   NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
-   ASSERT_EQ(native_query(obj).iters, r.iters);
-   ASSERT_TRUE(native_query(obj).converged);
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+   ASSERT_EQ(structured_query(obj).iters, r.iters);
+   ASSERT_TRUE(structured_query(obj).converged);
 
    /* Iteration-limit nonconvergence is reported, not inferred from success. */
-   NATIVE_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-15));
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-15));
    ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(sys.x, 0.0), 0);
-   NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
    if (method != DIRECT_SPLIT)
    {
-      NativeResult limited = native_query(obj);
+      StructuredResult limited = structured_query(obj);
       ASSERT_TRUE(limited.iters >= r.iters);
       ASSERT_EQ(limited.converged, limited.norm <= 1.0e-15);
    }
-   native_destroy(&obj);
+   structured_destroy(&obj);
    ASSERT_TRUE(test_sstruct_relative_residual(&sys, sys.b, sys.x) <= tol);
    test_sstruct_system_destroy(&sys);
 }
@@ -1121,17 +1122,17 @@ test_sstruct_scalar_and_options(void)
    {
       TestSStructSystem sys;
       test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &sys);
-      HYPREDRV_t obj = native_create(yamls[i]);
+      HYPREDRV_t obj = structured_create(yamls[i]);
       /* Internally allocated solution. */
       sstruct_attach(obj, &sys, 0);
-      native_solve(obj);
-      NativeResult r = native_query(obj);
+      structured_solve(obj);
+      StructuredResult r = structured_query(obj);
       ASSERT_TRUE(r.converged && r.norm <= 1.0e-6);
       HYPRE_Vector x = NULL;
-      NATIVE_OK(HYPREDRV_LinearSystemGetSolution(obj, &x));
+      STRUCTURED_OK(HYPREDRV_LinearSystemGetSolution(obj, &x));
       ASSERT_TRUE(test_sstruct_relative_residual(&sys, sys.b, (HYPRE_SStructVector)x) <=
                   1.0e-6);
-      native_destroy(&obj);
+      structured_destroy(&obj);
       test_sstruct_system_destroy(&sys);
    }
 }
@@ -1151,12 +1152,12 @@ test_sstruct_early_exits(void)
       char yaml[256];
       snprintf(yaml, sizeof(yaml), YAML_SSTRUCT("solver: %s\n"), names[i]);
       HYPRE_SStructVector x   = test_sstruct_vector_create(&sys, 3.0);
-      HYPREDRV_t          obj = native_create(yaml);
-      NATIVE_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)sys.A));
-      NATIVE_OK(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)zero));
-      NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)x));
-      native_solve(obj);
-      NativeResult r = native_query(obj);
+      HYPREDRV_t          obj = structured_create(yaml);
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)sys.A));
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)zero));
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)x));
+      structured_solve(obj);
+      StructuredResult r = structured_query(obj);
       ASSERT_TRUE(r.converged);
       ASSERT_TRUE(r.norm <= 1.0e-6);
       if (i == 1)
@@ -1168,25 +1169,25 @@ test_sstruct_early_exits(void)
       {
          ASSERT_TRUE(r.iters > 0);
       }
-      native_destroy(&obj);
+      structured_destroy(&obj);
 
       /* Exact start. */
-      obj = native_create(yaml);
+      obj = structured_create(yaml);
       sstruct_attach(obj, &sys, 0);
-      NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys.xref));
-      native_solve(obj);
-      r = native_query(obj);
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)sys.xref));
+      structured_solve(obj);
+      r = structured_query(obj);
       ASSERT_TRUE(r.converged);
       ASSERT_TRUE(r.norm <= 1.0e-10);
       ASSERT_TRUE(i == 1 ? r.iters == 0 : r.iters >= 1);
-      native_destroy(&obj);
+      structured_destroy(&obj);
       HYPRE_SStructVectorDestroy(x);
    }
    HYPRE_SStructVectorDestroy(zero);
    test_sstruct_system_destroy(&sys);
 }
 
-/* Admission hypre leaves to the caller, and non-native storage. */
+/* Admission hypre leaves to the caller, and other SStruct storage. */
 static void
 test_sstruct_admission(void)
 {
@@ -1196,40 +1197,40 @@ test_sstruct_admission(void)
    test_sstruct_two_part_create(16, HYPRE_PARCSR, &parcsr);
 
    /* SysPFMG reads part 0 only: a multipart system is rejected. */
-   HYPREDRV_t obj = native_create(YAML_SSTRUCT("solver: syspfmg\n"));
+   HYPREDRV_t obj = structured_create(YAML_SSTRUCT("solver: syspfmg\n"));
    sstruct_attach(obj, &two_part, 1);
-   NATIVE_OK(HYPREDRV_LinearSolverCreate(obj));
-   NATIVE_FAILS(HYPREDRV_LinearSolverSetup(obj));
-   native_destroy(&obj);
+   STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+   STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
+   structured_destroy(&obj);
 
    /* SSAMG is admitted for one variable per part. */
-   obj = native_create(YAML_SSTRUCT("solver: ssamg\n"));
+   obj = structured_create(YAML_SSTRUCT("solver: ssamg\n"));
    sstruct_attach(obj, &coupled, 1);
-   NATIVE_OK(HYPREDRV_LinearSolverCreate(obj));
-   NATIVE_FAILS(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+   STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
    /* The same rule applies to the preconditioner role. */
-   NATIVE_OK(HYPREDRV_InputArgsSetSolverPreset(obj, "gmres"));
-   NATIVE_OK(HYPREDRV_InputArgsSetPreconPreset(obj, "native_ssamg"));
-   NATIVE_OK(HYPREDRV_LinearSolverCreate(obj));
-   NATIVE_FAILS(HYPREDRV_LinearSolverSetup(obj));
-   native_destroy(&obj);
+   STRUCTURED_OK(HYPREDRV_InputArgsSetSolverPreset(obj, "gmres"));
+   STRUCTURED_OK(HYPREDRV_InputArgsSetPreconPreset(obj, "structured_ssamg"));
+   STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+   STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
+   structured_destroy(&obj);
 
    /* HYPRE_PARCSR storage is rejected at attachment; nothing is installed. */
-   obj = native_create(YAML_SSTRUCT("solver: ssamg\n"));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)parcsr.A));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)parcsr.b));
-   NATIVE_FAILS(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)parcsr.x));
+   obj = structured_create(YAML_SSTRUCT("solver: ssamg\n"));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)parcsr.A));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)parcsr.b));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)parcsr.x));
    ASSERT_NULL(obj->mat_A.handle);
    ASSERT_NULL(obj->vec_b.handle);
    /* A vector from another grid is rejected by the collective check. */
    sstruct_attach(obj, &two_part, 0);
-   NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)coupled.x));
-   NATIVE_OK(HYPREDRV_LinearSolverCreate(obj));
-   NATIVE_FAILS(HYPREDRV_LinearSolverSetup(obj));
-   NATIVE_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)two_part.x));
-   native_solve(obj);
-   ASSERT_TRUE(native_query(obj).converged);
-   native_destroy(&obj);
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)coupled.x));
+   STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+   STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)two_part.x));
+   structured_solve(obj);
+   ASSERT_TRUE(structured_query(obj).converged);
+   structured_destroy(&obj);
 
    test_sstruct_system_destroy(&parcsr);
    test_sstruct_system_destroy(&coupled);
@@ -1243,11 +1244,12 @@ test_sstruct_precon_standalone(void)
    TestSStructSystem sys;
    test_sstruct_two_part_create(16, HYPRE_SSTRUCT, &sys);
    HYPRE_SStructVector out = test_sstruct_vector_create(&sys, 5.0);
-   HYPREDRV_t obj = native_create(YAML_SSTRUCT("solver: gmres\npreconditioner: ssamg\n"));
+   HYPREDRV_t          obj =
+      structured_create(YAML_SSTRUCT("solver: gmres\npreconditioner: ssamg\n"));
    sstruct_attach(obj, &sys, 0);
-   NATIVE_OK(HYPREDRV_PreconCreate(obj));
-   NATIVE_OK(HYPREDRV_PreconSetup(obj));
-   NATIVE_OK(HYPREDRV_PreconApply(obj, (HYPRE_Vector)sys.b, (HYPRE_Vector)out));
+   STRUCTURED_OK(HYPREDRV_PreconCreate(obj));
+   STRUCTURED_OK(HYPREDRV_PreconSetup(obj));
+   STRUCTURED_OK(HYPREDRV_PreconApply(obj, (HYPRE_Vector)sys.b, (HYPRE_Vector)out));
 
    HYPRE_SStructVector reference = test_sstruct_vector_create(&sys, 0.0);
    HYPRE_SStructSolver ssamg     = NULL;
@@ -1263,8 +1265,8 @@ test_sstruct_precon_standalone(void)
    ASSERT_TRUE(test_sstruct_distance(&sys, out, reference) < 1.0e-12);
    HYPRE_SStructVectorDestroy(reference);
 
-   NATIVE_OK(HYPREDRV_PreconDestroy(obj));
-   NATIVE_OK(HYPREDRV_Destroy(&obj));
+   STRUCTURED_OK(HYPREDRV_PreconDestroy(obj));
+   STRUCTURED_OK(HYPREDRV_Destroy(&obj));
    HYPRE_SStructVectorDestroy(out);
    test_sstruct_system_destroy(&sys);
 }
@@ -1286,31 +1288,32 @@ test_sstruct_krylov(void)
    {
       TestSStructSystem sys;
       test_sstruct_two_part_create(16, HYPRE_SSTRUCT, &sys);
-      HYPREDRV_t obj = native_create(two_part[i]);
+      HYPREDRV_t obj = structured_create(two_part[i]);
       sstruct_attach(obj, &sys, 1);
-      NATIVE_OK(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)sys.xref));
-      native_solve(obj);
-      ASSERT_TRUE(native_query(obj).converged);
+      STRUCTURED_OK(
+         HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)sys.xref));
+      structured_solve(obj);
+      ASSERT_TRUE(structured_query(obj).converged);
       ASSERT_TRUE(test_sstruct_relative_residual(&sys, sys.b, sys.x) <= 1.0e-7);
-      native_destroy(&obj);
+      structured_destroy(&obj);
       test_sstruct_system_destroy(&sys);
    }
    TestSStructSystem sys;
    test_sstruct_coupled_create(24, &sys);
-   HYPREDRV_t obj = native_create(
+   HYPREDRV_t obj = structured_create(
       YAML_SSTRUCT("solver:\n  gmres:\n    relative_tol: 1.0e-8\n    print_level: 0\n"
                    "preconditioner: syspfmg\n"));
    sstruct_attach(obj, &sys, 1);
-   native_solve(obj);
-   ASSERT_TRUE(native_query(obj).converged);
-   ASSERT_TRUE(native_query(obj).iters < 20);
-   native_destroy(&obj);
+   structured_solve(obj);
+   ASSERT_TRUE(structured_query(obj).converged);
+   ASSERT_TRUE(structured_query(obj).iters < 20);
+   structured_destroy(&obj);
    test_sstruct_system_destroy(&sys);
 }
-#endif /* HYPREDRV_HAVE_NATIVE_STRUCT */
+#endif /* HYPREDRV_HAVE_STRUCTURED_STRUCT */
 
-/* The IJ interface is unaffected, and builds without native support reject a
- * native interface at parse time with an actionable message. */
+/* The IJ interface is unaffected, and builds without Struct/SStruct support reject a
+ * Struct/SStruct interface at parse time with an actionable message. */
 static void
 test_ij_default_and_old_hypre(void)
 {
@@ -1330,16 +1333,16 @@ test_ij_default_and_old_hypre(void)
     * unrelated reason (no solution is attached here). */
    uint32_t probe = HYPREDRV_LinearSystemCopySolutionValues(obj, 0, NULL);
    ASSERT_TRUE(probe != ERROR_NONE);
-   ASSERT_TRUE((probe & HYPREDRV_BRIDGE_NATIVE_INTERFACE_BIT) == 0u);
+   ASSERT_TRUE((probe & HYPREDRV_BRIDGE_STRUCTURED_INTERFACE_BIT) == 0u);
    ASSERT_EQ_U32(hypredrv_BridgeRequireIJ(probe, HYPREDRV_ErrorCodeClear), 0u);
    /* The IJ preconditioner section stays required. */
    ASSERT_TRUE(HYPREDRV_InputArgsParse(1, omit, obj) != ERROR_NONE);
-#if !HYPREDRV_HAVE_NATIVE_STRUCT
-   char *native[2] = {"linear_system:\n  interface: struct\nsolver: pfmg\n",
-                      "linear_system:\n  interface: sstruct\nsolver: gmres\n"};
+#if !HYPREDRV_HAVE_STRUCTURED_STRUCT
+   char *structured[2] = {"linear_system:\n  interface: struct\nsolver: pfmg\n",
+                          "linear_system:\n  interface: sstruct\nsolver: gmres\n"};
    for (int i = 0; i < 2; i++)
    {
-      ASSERT_TRUE(HYPREDRV_InputArgsParse(1, &native[i], obj) != ERROR_NONE);
+      ASSERT_TRUE(HYPREDRV_InputArgsParse(1, &structured[i], obj) != ERROR_NONE);
       ASSERT_EQ((int)obj->iface, (int)HYPREDRV_INTERFACE_IJ);
       ASSERT_EQ((int)obj->iargs->precon_method, (int)PRECON_NONE);
    }
@@ -1353,10 +1356,10 @@ main(int argc, char **argv)
    MPI_Init(&argc, &argv);
    ASSERT_EQ(HYPREDRV_Initialize(), ERROR_NONE);
    RUN_TEST(test_ij_default_and_old_hypre);
-#if HYPREDRV_HAVE_NATIVE_STRUCT
-   ASSERT_EQ(HYPREDRV_PreconPresetRegister("native_pfmg", "pfmg", "Struct PFMG"),
+#if HYPREDRV_HAVE_STRUCTURED_STRUCT
+   ASSERT_EQ(HYPREDRV_PreconPresetRegister("structured_pfmg", "pfmg", "Struct PFMG"),
              ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_PreconPresetRegister("native_ssamg", "ssamg", "SStruct SSAMG"),
+   ASSERT_EQ(HYPREDRV_PreconPresetRegister("structured_ssamg", "ssamg", "SStruct SSAMG"),
              ERROR_NONE);
    RUN_TEST(test_struct_pfmg_mapped);
    RUN_TEST(test_struct_smg_mapped);

@@ -50,7 +50,7 @@ typedef enum precon_type_enum
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
    PRECON_SCHWARZ,
 #endif
-   /* Native multigrid, one cycle per application from a zero guess. */
+   /* Struct/SStruct multigrid, one cycle per application from a zero guess. */
    PRECON_PFMG,    /* interface: struct */
    PRECON_SMG,     /* interface: struct */
    PRECON_SYSPFMG, /* interface: sstruct */
@@ -139,9 +139,9 @@ typedef struct hypre_Precon_struct
    struct Stats_struct *stats;
    /* Interface of the method's operands (IJ for every ParCSR method). */
    hypredrv_Interface kind;
-   /* Native methods only: the borrowed preconditioning matrix bound at setup.
+   /* Struct/SStruct methods only: the borrowed preconditioning matrix bound at setup.
     * Both Krylov callbacks pass it and ignore the matrix they are handed,
-    * because a native multigrid apply rebinds its finest operator to whatever
+    * because a Struct/SStruct multigrid apply rebinds its finest operator to whatever
     * it receives. Refreshed by every setup; never owned. */
    HYPRE_Matrix bound_matrix;
 } hypre_Precon;
@@ -188,13 +188,13 @@ void hypredrv_PreconApply(HYPRE_Precon, HYPRE_IJMatrix, HYPRE_IJVector, HYPRE_IJ
  * reports `any` true. */
 hypredrv_Interface hypredrv_PreconMethodInterface(precon_t, bool *any);
 const char        *hypredrv_PreconMethodName(precon_t);
-/* NULL, or a static description of an invalid option of a native method. */
+/* NULL, or a static description of an invalid option of a Struct/SStruct method. */
 const char *hypredrv_PreconArgsProblem(precon_t, const precon_args *);
-/* Rank-local admission of the operator for a native method; NULL when
+/* Rank-local admission of the operator for a Struct/SStruct method; NULL when
  * admissible. */
 const char *hypredrv_PreconMatrixProblem(precon_t, HYPRE_Matrix);
 
-/* Native (Struct/SStruct) counterparts of ValidateSetup/Setup/Apply.
+/* Struct/SStruct (Struct/SStruct) counterparts of ValidateSetup/Setup/Apply.
  * BindMatrix is the collective setup preflight: it rejects a method of another
  * interface or a missing matrix on every rank, then records the borrowed
  * preconditioning matrix. Structured hierarchy setup reads the layouts of real

@@ -214,13 +214,13 @@ hypredrv_ObjectApplyRuntimeSettings(hypredrv_t *hypredrv)
       return;
    }
 
-   /* Native Struct/SStruct objects fix their memory location when the
+   /* Struct/SStruct objects fix their memory location when the
     * application initializes them, and hypre's structured solvers require the
     * global memory location to still match it: SSAMG setup fails when the
     * global location is changed after its operands were created, even on
     * CPU-only builds. Leave hypre's global state to the application; object
     * residency is checked, never changed. */
-   if (hypredrv_InterfaceIsNative(hypredrv->iface))
+   if (hypredrv_InterfaceIsStructured(hypredrv->iface))
    {
 #if HYPRE_CHECK_MIN_VERSION(22500, 0)
       /* The vendor-kernel switches do not touch object residency. Multi-part
@@ -388,8 +388,8 @@ void
 hypredrv_ObjectDumpLinearSystem(hypredrv_t *hypredrv, int stage)
 {
    /* Dumps are IJ-only; configuration validation rejects them when enabled
-    * under a native interface, so this is the disabled no-op. */
-   if (hypredrv_InterfaceIsNative(hypredrv->iface)) return;
+    * under a Struct/SStruct interface, so this is the disabled no-op. */
+   if (hypredrv_InterfaceIsStructured(hypredrv->iface)) return;
    PrintSystemContext ctx = {0};
    ctx.stage              = stage;
    ctx.system_index =
@@ -797,8 +797,9 @@ RequireSystem(hypredrv_t *hypredrv, SolverPreparation operation, HYPRE_Matrix ma
       (operation != PREPARE_PRECON_SETUP ||
        (hypredrv->iargs && hypredrv->iargs->precon_method != PRECON_NONE)) != 0;
    /* Structured hierarchy setup reads the layout of a real right-hand side. */
-   bool needs_rhs = (operation != PREPARE_PRECON_SETUP ||
-                     (needs_matrix && hypredrv_InterfaceIsNative(hypredrv->iface))) != 0;
+   bool needs_rhs =
+      (operation != PREPARE_PRECON_SETUP ||
+       (needs_matrix && hypredrv_InterfaceIsStructured(hypredrv->iface))) != 0;
    if ((needs_matrix && !matrix) || (needs_rhs && (!rhs || (apply && !solution))) ||
        (solver && !hypredrv->mat_A.handle))
    {
@@ -809,7 +810,7 @@ RequireSystem(hypredrv_t *hypredrv, SolverPreparation operation, HYPRE_Matrix ma
 }
 
 static void
-NativeProblem(const hypredrv_t *hypredrv, const char *what, const char *problem)
+StructuredProblem(const hypredrv_t *hypredrv, const char *what, const char *problem)
 {
    if (!problem) return;
    hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
@@ -817,12 +818,12 @@ NativeProblem(const hypredrv_t *hypredrv, const char *what, const char *problem)
                         hypredrv_InterfaceName(hypredrv->iface), problem);
 }
 
-/* hypredrive never migrates native objects: they must already live where
+/* hypredrive never migrates Struct/SStruct objects: they must already live where
  * general.exec_policy runs. A location that cannot be read is left to the layout
  * checks. Without GPU support everything is host memory and the policy has no
  * effect. */
 static const char *
-NativeResidencyProblem(const hypredrv_t *hypredrv, HYPRE_MemoryLocation location)
+StructuredResidencyProblem(const hypredrv_t *hypredrv, HYPRE_MemoryLocation location)
 {
 #if !defined(HYPRE_USING_GPU)
    (void)hypredrv;
@@ -843,17 +844,17 @@ NativeResidencyProblem(const hypredrv_t *hypredrv, HYPRE_MemoryLocation location
 #endif
 }
 
-/* The one compatibility/capability check for native interfaces, run rank-locally
- * before any native inspection or collective setup; the caller synchronizes the
+/* The one compatibility/capability check for Struct/SStruct interfaces, run rank-locally
+ * before any hypre inspection or collective setup; the caller synchronizes the
  * recorded errors. It covers the interface/method combination, object residency,
  * the layout predicate over A/M/b/x/x0/xref (plus the operands of a standalone
  * preconditioner apply), and the method admission rules hypre leaves to callers. */
 static void
-RequireNativeCompatibility(hypredrv_t *hypredrv, SolverPreparation operation,
-                           HYPRE_Vector rhs, HYPRE_Vector solution)
+RequireStructuredCompatibility(hypredrv_t *hypredrv, SolverPreparation operation,
+                               HYPRE_Vector rhs, HYPRE_Vector solution)
 {
    hypredrv_Interface kind = hypredrv->iface;
-   if (!hypredrv_InterfaceIsNative(kind) || !hypredrv->iargs) return;
+   if (!hypredrv_InterfaceIsStructured(kind) || !hypredrv->iargs) return;
    if (!hypredrv_InputArgsValidateInterface(hypredrv->iargs, kind)) return;
 
    bool solver =
@@ -874,23 +875,24 @@ RequireNativeCompatibility(hypredrv_t *hypredrv, SolverPreparation operation,
       if (!matrices[i]->handle) continue;
       if (matrices[i]->kind != kind)
       {
-         NativeProblem(hypredrv, matrix_names[i],
-                       "object was attached under a different interface");
+         StructuredProblem(hypredrv, matrix_names[i],
+                           "object was attached under a different interface");
          return;
       }
-      NativeProblem(
+      StructuredProblem(
          hypredrv, matrix_names[i],
          hypredrv_AlgebraMatrixProblem(kind, hypredrv->comm, matrices[i]->handle));
-      NativeProblem(hypredrv, matrix_names[i],
-                    NativeResidencyProblem(hypredrv, hypredrv_AlgebraMatrixMemoryLocation(
-                                                        kind, matrices[i]->handle)));
+      StructuredProblem(
+         hypredrv, matrix_names[i],
+         StructuredResidencyProblem(
+            hypredrv, hypredrv_AlgebraMatrixMemoryLocation(kind, matrices[i]->handle)));
    }
    for (int i = 0; i < 4; i++)
    {
       if (slots[i]->handle && slots[i]->kind != kind)
       {
-         NativeProblem(hypredrv, vector_names[i],
-                       "object was attached under a different interface");
+         StructuredProblem(hypredrv, vector_names[i],
+                           "object was attached under a different interface");
          return;
       }
    }
@@ -901,17 +903,17 @@ RequireNativeCompatibility(hypredrv_t *hypredrv, SolverPreparation operation,
       const char *problem =
          hypredrv_AlgebraVectorProblem(kind, hypredrv->comm, vectors[i]);
       if (!problem)
-         problem = NativeResidencyProblem(
+         problem = StructuredResidencyProblem(
             hypredrv, hypredrv_AlgebraVectorMemoryLocation(kind, vectors[i]));
       if (!problem) problem = hypredrv_AlgebraMatrixVectorMismatch(kind, A, vectors[i]);
       if (!problem && i > 0)
          problem = hypredrv_AlgebraVectorsMismatch(kind, vectors[0], vectors[i]);
       if (!problem && i == 5)
          problem = hypredrv_AlgebraVectorsMismatch(kind, vectors[4], vectors[5]);
-      NativeProblem(hypredrv, vector_names[i], problem);
+      StructuredProblem(hypredrv, vector_names[i], problem);
    }
-   NativeProblem(hypredrv, "Preconditioning matrix",
-                 hypredrv_AlgebraMatricesMismatch(kind, A, M));
+   StructuredProblem(hypredrv, "Preconditioning matrix",
+                     hypredrv_AlgebraMatricesMismatch(kind, A, M));
    if (hypredrv_ErrorCodeActive()) return;
 
    bool standalone = false;
@@ -919,17 +921,19 @@ RequireNativeCompatibility(hypredrv_t *hypredrv, SolverPreparation operation,
    if (solver && standalone)
    {
       if (A && M && A != M)
-         NativeProblem(hypredrv, "Preconditioning matrix",
-                       "a standalone native solver sets up and solves with the system "
-                       "matrix; a distinct preconditioning matrix is not supported");
-      NativeProblem(hypredrv, hypredrv_SolverMethodName(hypredrv->iargs->solver_method),
-                    hypredrv_SolverMatrixProblem(hypredrv->iargs->solver_method, A));
+         StructuredProblem(
+            hypredrv, "Preconditioning matrix",
+            "a standalone Struct/SStruct solver sets up and solves with the system "
+            "matrix; a distinct preconditioning matrix is not supported");
+      StructuredProblem(hypredrv,
+                        hypredrv_SolverMethodName(hypredrv->iargs->solver_method),
+                        hypredrv_SolverMatrixProblem(hypredrv->iargs->solver_method, A));
    }
    else
    {
       /* The Krylov path builds the preconditioner from M; standalone
        * preconditioner setup/apply uses A. */
-      NativeProblem(
+      StructuredProblem(
          hypredrv, hypredrv_PreconMethodName(hypredrv->iargs->precon_method),
          hypredrv_PreconMatrixProblem(hypredrv->iargs->precon_method, solver ? M : A));
    }
@@ -939,7 +943,7 @@ RequireNativeCompatibility(hypredrv_t *hypredrv, SolverPreparation operation,
  * memory space. Reading host values can migrate a registered vector after
  * attachment. Native setup must create its work vectors in the configured
  * memory space, and apply must restore that space before reusing the resulting
- * solver/preconditioner. Native Struct/SStruct objects fix their memory
+ * solver/preconditioner. Struct/SStruct objects fix their memory
  * location when the application initializes them: they are checked, never
  * migrated. Returns true when the operation must not proceed. */
 static bool
@@ -950,10 +954,10 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation operation,
       (operation == PREPARE_SOLVER_SETUP || operation == PREPARE_SOLVER_APPLY) != 0;
    bool apply =
       (operation == PREPARE_SOLVER_APPLY || operation == PREPARE_PRECON_APPLY) != 0;
-   bool native = hypredrv_InterfaceIsNative(hypredrv->iface);
-   /* IJ solver setup works from M (the Krylov solver forwards it); native
+   bool structured = hypredrv_InterfaceIsStructured(hypredrv->iface);
+   /* IJ solver setup works from M (the Krylov solver forwards it); Struct/SStruct
     * workflows always need the system matrix. */
-   HYPRE_Matrix matrix = (operation == PREPARE_SOLVER_SETUP && !native)
+   HYPRE_Matrix matrix = (operation == PREPARE_SOLVER_SETUP && !structured)
                             ? hypredrv->mat_M.handle
                             : hypredrv->mat_A.handle;
    RequireSolverArguments(hypredrv);
@@ -964,17 +968,17 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation operation,
    }
    RequirePrecon(hypredrv, solver, apply);
    RequireSystem(hypredrv, operation, matrix, rhs, solution);
-   if (native && operation == PREPARE_SOLVER_SETUP && !hypredrv->mat_M.handle)
+   if (structured && operation == PREPARE_SOLVER_SETUP && !hypredrv->mat_M.handle)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
       hypredrv_ErrorMsgAdd("Solver setup requires a preconditioning matrix");
    }
-   RequireNativeCompatibility(hypredrv, operation, rhs, solution);
+   RequireStructuredCompatibility(hypredrv, operation, rhs, solution);
    hypredrv_HypreConsumeErrors(hypredrv->comm);
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) return true;
 #ifdef HYPRE_USING_GPU
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
-   if (native) return false;
+   if (structured) return false;
    HYPRE_MemoryLocation location =
       hypredrv->iargs->general.exec_policy ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST;
    if (matrix) hypredrv_IJMatrixMigrate((HYPRE_IJMatrix)matrix, location);
@@ -1322,7 +1326,7 @@ hypredrv_ObjectLinearSolverCreate(hypredrv_t *hypredrv)
 {
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverCreate begin");
 
-   /* A standalone native solver owns its hierarchy: no external preconditioner
+   /* A standalone Struct/SStruct solver owns its hierarchy: no external preconditioner
     * is created or registered, and no reuse decision applies. The method is a
     * collective-consistent parsed option, so every rank takes the same branch. */
    bool standalone = false;
@@ -1379,15 +1383,15 @@ uint32_t
 hypredrv_ObjectPreconSetup(hypredrv_t *hypredrv)
 {
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_PreconSetup begin");
-   bool native = hypredrv_InterfaceIsNative(hypredrv->iface);
+   bool structured = hypredrv_InterfaceIsStructured(hypredrv->iface);
    if (PrepareSolverExecution(hypredrv, PREPARE_PRECON_SETUP,
-                              native ? hypredrv->vec_b.handle : NULL,
-                              native ? hypredrv->vec_x.handle : NULL))
+                              structured ? hypredrv->vec_b.handle : NULL,
+                              structured ? hypredrv->vec_x.handle : NULL))
       return hypredrv_ErrorCodeGet();
    if (RestoreScaledSystemState(hypredrv, 0)) return hypredrv_ErrorCodeGet();
    /* Structured hierarchy setup reads the layouts of real vectors: share the
     * ensure-solution step of solver setup when the solution is omitted. */
-   if (native && hypredrv->iargs->precon_method != PRECON_NONE &&
+   if (structured && hypredrv->iargs->precon_method != PRECON_NONE &&
        hypredrv_LinearSystemSetInitialGuess(hypredrv, GUESS_ENSURE_SOLUTION, NULL))
       return hypredrv_ErrorCodeGet();
    /* Standalone setup builds the hierarchy in the original coordinates. */
@@ -1491,10 +1495,10 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
    {
       return RestoreSystemAndFail(hypredrv);
    }
-   bool native     = hypredrv_InterfaceIsNative(hypredrv->iface);
+   bool structured = hypredrv_InterfaceIsStructured(hypredrv->iface);
    bool standalone = hypredrv_SolverIsStandalone(hypredrv->solver);
-   /* Vector tags need a dofmap, which native interfaces do not accept. */
-   uint32_t code = native ? ERROR_NONE : hypredrv_VectorTagsSet(hypredrv);
+   /* Vector tags need a dofmap, which Struct/SStruct interfaces do not accept. */
+   uint32_t code = structured ? ERROR_NONE : hypredrv_VectorTagsSet(hypredrv);
    if (code != ERROR_NONE)
    {
       return code;
@@ -1502,7 +1506,7 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
    SyncLibraryModeSystemIndex(hypredrv);
 
    int next_ls_id = hypredrv_StatsGetLinearSystemID(hypredrv->stats) + 1;
-   /* A standalone native solver owns its hierarchy and always rebuilds it. */
+   /* A standalone Struct/SStruct solver owns its hierarchy and always rebuilds it. */
    int should_rebuild =
       standalone ? 1 : (int)hypredrv_PreconReuseDecide(hypredrv, PRECON_REUSE_SETUP);
    if (hypredrv_ErrorCodeActive())
@@ -1526,12 +1530,12 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
       hypredrv, diagnostic_object_name, sizeof(diagnostic_object_name));
    /* Block diagnostics need a dofmap over ParCSR rows; scaling is IJ-only and
     * rejected by configuration validation when enabled. */
-   if (!native)
+   if (!structured)
       hypredrv_LinearSystemLogBlockFrobenius(
          hypredrv->comm, hypredrv_MatrixSlotIJ(&hypredrv->mat_A), hypredrv->dofmap,
          hypredrv->iargs->ls.dof_labels, setup_object_name, next_ls_id);
 
-   if (!native && !ScaleSystemForSetup(hypredrv)) return hypredrv_ErrorCodeGet();
+   if (!structured && !ScaleSystemForSetup(hypredrv)) return hypredrv_ErrorCodeGet();
    if (rerun_mgr_component_setup && !RefreshMGRComponents(hypredrv, next_ls_id))
    {
       return hypredrv_ErrorCodeGet();
@@ -1601,7 +1605,7 @@ hypredrv_ObjectLinearSolverDestroy(hypredrv_t *hypredrv)
 
    HYPREDRV_LOG_OBJECTF(2, hypredrv,
                         "linear solver destroy: evaluating preconditioner teardown");
-   /* A standalone native solver has no preconditioner or reuse decision. */
+   /* A standalone Struct/SStruct solver has no preconditioner or reuse decision. */
    bool standalone = false;
    if (hypredrv->iargs)
       hypredrv_SolverMethodInterface(hypredrv->iargs->solver_method, &standalone);
@@ -1797,7 +1801,7 @@ hypredrv_ObjectLinearSolverApply(hypredrv_t *hypredrv)
    char        residual_object_name[32] = {0};
    const char *solve_object_name        = hypredrv_ResolveLogObjectName(
       hypredrv, residual_object_name, sizeof(residual_object_name));
-   if (!hypredrv_InterfaceIsNative(hypredrv->iface))
+   if (!hypredrv_InterfaceIsStructured(hypredrv->iface))
       hypredrv_LinearSystemLogBlockResidualNorms(
          hypredrv->comm, hypredrv_MatrixSlotIJ(&hypredrv->mat_A),
          hypredrv_VectorSlotIJ(&hypredrv->vec_b), hypredrv_VectorSlotIJ(&hypredrv->vec_x),
@@ -1823,7 +1827,7 @@ uint32_t
 hypredrv_ObjectPreconApply(hypredrv_t *hypredrv, HYPRE_Vector vec_b, HYPRE_Vector vec_x)
 {
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_PreconApply begin");
-   bool native = hypredrv_InterfaceIsNative(hypredrv->iface);
+   bool structured = hypredrv_InterfaceIsStructured(hypredrv->iface);
    if (PrepareSolverExecution(hypredrv, PREPARE_PRECON_APPLY, vec_b, vec_x))
    {
       return RestoreSystemAndFail(hypredrv);
@@ -1832,7 +1836,7 @@ hypredrv_ObjectPreconApply(hypredrv_t *hypredrv, HYPRE_Vector vec_b, HYPRE_Vecto
                         (int)hypredrv->iargs->precon_method,
                         (hypredrv->precon != NULL)); /* GCOVR_EXCL_BR_LINE */
 
-   if (!native && hypredrv->scaling_ctx && hypredrv->iargs->scaling.enabled)
+   if (!structured && hypredrv->scaling_ctx && hypredrv->iargs->scaling.enabled)
    {
       hypredrv_ScalingApplyToSystem(hypredrv->scaling_ctx,
                                     hypredrv_MatrixSlotIJ(&hypredrv->mat_A),
@@ -1848,7 +1852,7 @@ hypredrv_ObjectPreconApply(hypredrv_t *hypredrv, HYPRE_Vector vec_b, HYPRE_Vecto
    hypredrv_HypreConsumeErrors(hypredrv->comm); /* GCOVR_EXCL_BR_LINE */
    if (RestoreScaledSystemState(hypredrv, 0)) return hypredrv_ErrorCodeGet();
    /* Fix the solution gauge when exact null space modes are set */
-   if (!native && hypredrv->vec_ns && hypredrv->num_ns > 0)
+   if (!structured && hypredrv->vec_ns && hypredrv->num_ns > 0)
    {
       hypredrv_LinearSystemProjectOutNullSpace(hypredrv->vec_ns, hypredrv->num_ns,
                                                (HYPRE_IJVector)vec_x);

@@ -5,10 +5,10 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 
-#ifndef TEST_NATIVE_HELPERS_HEADER
-#define TEST_NATIVE_HELPERS_HEADER
+#ifndef TEST_STRUCTURED_HELPERS_HEADER
+#define TEST_STRUCTURED_HELPERS_HEADER
 
-/* Native Struct/SStruct test systems, built solely with hypre's construction
+/* Struct/SStruct test systems, built solely with hypre's construction
  * APIs (hypre >= 3.0.0). Every builder works on MPI_COMM_WORLD with any number
  * of ranks: 2D grids are cut into strips along y, and the two-part SStruct
  * system places its parts on different ranks when more than one is available.
@@ -37,9 +37,9 @@
 /* hypre reads the values of a SetBoxValues call in the object's memory location,
  * so host-built values are staged where new objects are created. The staged
  * copy replaces (and frees) the host buffer; release it with
- * test_native_values_free. */
+ * test_structured_values_free. */
 static inline double *
-test_native_values_stage(double *host, size_t count)
+test_structured_values_stage(double *host, size_t count)
 {
 #ifdef HYPRE_USING_GPU
    HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
@@ -58,7 +58,7 @@ test_native_values_stage(double *host, size_t count)
 }
 
 static inline void
-test_native_values_free(double *values)
+test_structured_values_free(double *values)
 {
 #ifdef HYPRE_USING_GPU
    HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
@@ -74,7 +74,7 @@ test_native_values_free(double *values)
 
 /* This rank's strip [*lo, *hi] of the rows 1..n (empty when lo > hi). */
 static inline void
-test_native_strip(int n, int *lo, int *hi)
+test_structured_strip(int n, int *lo, int *hi)
 {
    int rank = 0, size = 1;
    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -86,8 +86,8 @@ test_native_strip(int n, int *lo, int *hi)
 /* Values of the 5-point stencil {C, W, E, S, N} over the box [ilo, ihi], with
  * entries leaving the domain x in [xmin, xmax], y in [1, n] set to zero. */
 static inline double *
-test_native_stencil_values(const HYPRE_Int *ilo, const HYPRE_Int *ihi, int xmin, int xmax,
-                           int n, double center, double offdiag)
+test_structured_stencil_values(const HYPRE_Int *ilo, const HYPRE_Int *ihi, int xmin,
+                               int xmax, int n, double center, double offdiag)
 {
    int     nx = ihi[0] - ilo[0] + 1, ny = ihi[1] - ilo[1] + 1;
    double *values = (double *)malloc(sizeof(double) * 5 * (size_t)nx * (size_t)ny);
@@ -104,7 +104,7 @@ test_native_stencil_values(const HYPRE_Int *ilo, const HYPRE_Int *ihi, int xmin,
          values[k++] = j < n ? offdiag : 0.0;
       }
    }
-   return test_native_values_stage(values, k);
+   return test_structured_values_stage(values, k);
 }
 
 /*-----------------------------------------------------------------------------
@@ -138,7 +138,7 @@ test_struct_grid_create(int n)
 {
    HYPRE_StructGrid grid = NULL;
    int              lo, hi;
-   test_native_strip(n, &lo, &hi);
+   test_structured_strip(n, &lo, &hi);
    ASSERT_EQ(HYPRE_StructGridCreate(MPI_COMM_WORLD, 2, &grid), 0);
    if (lo <= hi)
    {
@@ -156,15 +156,15 @@ test_struct_matrix_create(HYPRE_StructGrid grid, HYPRE_StructStencil stencil, in
 {
    HYPRE_StructMatrix A = NULL;
    int                lo, hi;
-   test_native_strip(n, &lo, &hi);
+   test_structured_strip(n, &lo, &hi);
    ASSERT_EQ(HYPRE_StructMatrixCreate(MPI_COMM_WORLD, grid, stencil, &A), 0);
    ASSERT_EQ(HYPRE_StructMatrixInitialize(A), 0);
    if (lo <= hi)
    {
       HYPRE_Int ilo[2] = {1, lo}, ihi[2] = {n, hi}, entries[5] = {0, 1, 2, 3, 4};
-      double   *values = test_native_stencil_values(ilo, ihi, 1, n, n, center, offdiag);
+      double *values = test_structured_stencil_values(ilo, ihi, 1, n, n, center, offdiag);
       ASSERT_EQ(HYPRE_StructMatrixSetBoxValues(A, ilo, ihi, 5, entries, values), 0);
-      test_native_values_free(values);
+      test_structured_values_free(values);
    }
    ASSERT_EQ(HYPRE_StructMatrixAssemble(A), 0);
    return A;
@@ -341,11 +341,11 @@ test_sstruct_two_part_create(int n, int object_type, TestSStructSystem *sys)
       HYPRE_Int entries[5] = {0, 1, 2, 3, 4};
       /* The domain spans both parts, so the stencil keeps its entry across the
        * shared boundary. */
-      double *values = test_native_stencil_values(ilo, ihi, 1, 2 * n, n, 4.0, -1.0);
+      double *values = test_structured_stencil_values(ilo, ihi, 1, 2 * n, n, 4.0, -1.0);
       ASSERT_EQ(
          HYPRE_SStructMatrixSetBoxValues(sys->A, part, ilo, ihi, 0, 5, entries, values),
          0);
-      test_native_values_free(values);
+      test_structured_values_free(values);
    }
    test_sstruct_finish(sys);
 }
@@ -365,7 +365,7 @@ test_sstruct_coupled_create(int n, TestSStructSystem *sys)
    sys->nparts      = 1;
    sys->nvars       = 2;
    sys->object_type = HYPRE_SSTRUCT;
-   test_native_strip(n, &lo, &hi);
+   test_structured_strip(n, &lo, &hi);
    HYPRE_Int ilo[2] = {1, lo}, ihi[2] = {n, hi};
 
    ASSERT_EQ(HYPRE_SStructGridCreate(MPI_COMM_WORLD, 2, 1, &sys->grid), 0);
@@ -396,11 +396,11 @@ test_sstruct_coupled_create(int n, TestSStructSystem *sys)
    {
       HYPRE_Int entries[5] = {0, 1, 2, 3, 4}, coupling_entry[1] = {5};
       size_t    count    = (size_t)n * (size_t)(hi - lo + 1);
-      double   *values   = test_native_stencil_values(ilo, ihi, 1, n, n, 4.2, -1.0);
+      double   *values   = test_structured_stencil_values(ilo, ihi, 1, n, n, 4.2, -1.0);
       double   *coupling = (double *)malloc(sizeof(double) * count);
       ASSERT_NOT_NULL(coupling);
       for (size_t k = 0; k < count; k++) coupling[k] = 0.1;
-      coupling = test_native_values_stage(coupling, count);
+      coupling = test_structured_values_stage(coupling, count);
       for (int var = 0; var < 2; var++)
       {
          ASSERT_EQ(
@@ -410,8 +410,8 @@ test_sstruct_coupled_create(int n, TestSStructSystem *sys)
                                                    coupling_entry, coupling),
                    0);
       }
-      test_native_values_free(coupling);
-      test_native_values_free(values);
+      test_structured_values_free(coupling);
+      test_structured_values_free(values);
    }
    test_sstruct_finish(sys);
 }
@@ -456,4 +456,4 @@ test_sstruct_distance(const TestSStructSystem *sys, HYPRE_SStructVector x,
    return sqrt((double)dot);
 }
 
-#endif /* TEST_NATIVE_HELPERS_HEADER */
+#endif /* TEST_STRUCTURED_HELPERS_HEADER */

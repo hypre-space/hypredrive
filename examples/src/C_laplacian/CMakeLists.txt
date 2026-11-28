@@ -96,7 +96,7 @@ if(HYPREDRV_ENABLE_TESTING)
             "STATISTICS SUMMARY"
     )
 
-    # Native Struct/SStruct objects and solvers (hypre >= 3.0.0). The driver
+    # Struct/SStruct objects and solvers (hypre >= 3.0.0). The driver
     # pins linear_system.interface to match the objects it builds.
     hypredrv_check_hypre_version(30000 0)
     if(HYPREDRV_HAVE_HYPRE_30000_DEV0)
@@ -136,10 +136,10 @@ if(HYPREDRV_ENABLE_TESTING)
             REQUIRE_CONTAINS "2 parts" "converged"
             FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
         )
-        # Observed with hypre 3.2.1: parallel SSAMG setup aborts in
-        # hypre_SStructMatmultCommunicate on three-part grids whose dimensions are
-        # not powers of two, on CPU and GPU alike (unpreconditioned PCG solves the
-        # same systems). These two keep their grid size on GPU builds.
+        # hypre 3.2.1 aborts in parallel SSAMG setup (hypre_SStructMatmultCommunicate)
+        # when a process owns boxes of one part but not of another on some level,
+        # on CPU and GPU alike. The grids below avoid that; the sizes that GPU
+        # builds scale them to do not, so these two keep their grid size.
         add_executable_test(laplacian_amr_ssamg_4proc laplacian 4
             ARGS -n 16 16 16 -P 2 2 1 -m sstruct -amr 2 -ns 1 -v 1
             FIXED_SIZE

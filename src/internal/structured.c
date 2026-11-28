@@ -38,5 +38,5 @@ hypredrv_StructuredUnavailable(HYPRE_Solver *solver_ptr)
 {
    *solver_ptr = NULL;
    hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
-   hypredrv_ErrorMsgAdd("Native Struct/SStruct solvers require hypre >= 3.0.0");
+   hypredrv_ErrorMsgAdd("Struct/SStruct solvers require hypre >= 3.0.0");
 }

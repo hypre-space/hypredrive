@@ -256,19 +256,19 @@ typedef struct PreconOps_struct
    PreconParFn     setup;
    PreconParFn     solve;
    PreconDestroyFn destroy;
-   /* Native Struct/SStruct methods use generic operands instead of the ParCSR
+   /* Struct/SStruct methods use generic operands instead of the ParCSR
     * entries above, and are recreated from their arguments before a repeated
     * setup (Split allocates in setup without releasing earlier state). */
-   void (*native_create)(MPI_Comm, const precon_args *, HYPRE_Solver *);
-   HYPRE_PtrToSolverFcn native_setup;
-   HYPRE_PtrToSolverFcn native_solve;
+   void (*structured_create)(MPI_Comm, const precon_args *, HYPRE_Solver *);
+   HYPRE_PtrToSolverFcn structured_setup;
+   HYPRE_PtrToSolverFcn structured_solve;
    const char *(*args_problem)(const precon_args *);
    const char *(*matrix_problem)(HYPRE_Matrix);
    hypredrv_Interface interface_kind;
 } PreconOps;
 
 /* Preconditioner-role thunks over the shared implementation in structured.c. */
-#define PRECON_DEFINE_NATIVE(_Name, _field)                                              \
+#define PRECON_DEFINE_STRUCTURED(_Name, _field)                                          \
    static void Precon##_Name##Create(MPI_Comm comm, const precon_args *args,             \
                                      HYPRE_Solver *solver)                               \
    {                                                                                     \
@@ -280,19 +280,20 @@ typedef struct PreconOps_struct
    }
 
 // clang-format off
-PRECON_DEFINE_NATIVE(PFMG, pfmg)
-PRECON_DEFINE_NATIVE(SMG, smg)
-PRECON_DEFINE_NATIVE(SysPFMG, syspfmg)
-PRECON_DEFINE_NATIVE(Split, split)
-PRECON_DEFINE_NATIVE(SSAMG, ssamg)
+PRECON_DEFINE_STRUCTURED(PFMG, pfmg)
+PRECON_DEFINE_STRUCTURED(SMG, smg)
+PRECON_DEFINE_STRUCTURED(SysPFMG, syspfmg)
+PRECON_DEFINE_STRUCTURED(Split, split)
+PRECON_DEFINE_STRUCTURED(SSAMG, ssamg)
 // clang-format on
 
-#define PRECON_NATIVE_OPS(_Name, _yaml, _field, _interface, _matrix_problem)            \
+#define PRECON_STRUCTURED_OPS(_Name, _yaml, _field, _interface, _matrix_problem)        \
    {                                                                                    \
       .name = (_yaml), .parse_args = hypredrv_##_Name##SetArgsFromYAML,                 \
       .args_offset = offsetof(precon_args, _field),                                     \
-      .destroy = hypredrv_##_Name##Destroy, .native_create = Precon##_Name##Create,     \
-      .native_setup = hypredrv_##_Name##Setup, .native_solve = hypredrv_##_Name##Solve, \
+      .destroy = hypredrv_##_Name##Destroy, .structured_create = Precon##_Name##Create, \
+      .structured_setup = hypredrv_##_Name##Setup,                                      \
+      .structured_solve = hypredrv_##_Name##Solve,                                      \
       .args_problem = Precon##_Name##ArgsProblem, .matrix_problem = (_matrix_problem),  \
       .interface_kind = (_interface),                                                   \
    }
@@ -357,16 +358,17 @@ static const PreconOps precon_ops[] = {
                        .solve       = HYPRE_SchwarzSolve,
                        .destroy     = HYPRE_SchwarzDestroy},
 #endif
-   [PRECON_PFMG] = PRECON_NATIVE_OPS(PFMG, "pfmg", pfmg, HYPREDRV_INTERFACE_STRUCT, NULL),
-   [PRECON_SMG]  = PRECON_NATIVE_OPS(SMG, "smg", smg, HYPREDRV_INTERFACE_STRUCT, NULL),
+   [PRECON_PFMG] =
+      PRECON_STRUCTURED_OPS(PFMG, "pfmg", pfmg, HYPREDRV_INTERFACE_STRUCT, NULL),
+   [PRECON_SMG] = PRECON_STRUCTURED_OPS(SMG, "smg", smg, HYPREDRV_INTERFACE_STRUCT, NULL),
    [PRECON_SYSPFMG] =
-      PRECON_NATIVE_OPS(SysPFMG, "syspfmg", syspfmg, HYPREDRV_INTERFACE_SSTRUCT,
-                        hypredrv_SysPFMGMatrixProblem),
+      PRECON_STRUCTURED_OPS(SysPFMG, "syspfmg", syspfmg, HYPREDRV_INTERFACE_SSTRUCT,
+                            hypredrv_SysPFMGMatrixProblem),
    [PRECON_SPLIT] =
-      PRECON_NATIVE_OPS(Split, "split", split, HYPREDRV_INTERFACE_SSTRUCT, NULL),
-   [PRECON_SSAMG] = PRECON_NATIVE_OPS(SSAMG, "ssamg", ssamg, HYPREDRV_INTERFACE_SSTRUCT,
-                                      hypredrv_SSAMGMatrixProblem),
-   [PRECON_NONE]  = {.name = "none", .setup = NULL, .solve = NULL, .destroy = NULL},
+      PRECON_STRUCTURED_OPS(Split, "split", split, HYPREDRV_INTERFACE_SSTRUCT, NULL),
+   [PRECON_SSAMG] = PRECON_STRUCTURED_OPS(
+      SSAMG, "ssamg", ssamg, HYPREDRV_INTERFACE_SSTRUCT, hypredrv_SSAMGMatrixProblem),
+   [PRECON_NONE] = {.name = "none", .setup = NULL, .solve = NULL, .destroy = NULL},
 };
 
 /* Parser names follow the method table, with BoomerAMG's shorter YAML key.
@@ -432,15 +434,15 @@ hypredrv_PreconKrylovSetup(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
    {
       return 0;
    }
-   if (precon->ops->native_setup)
+   if (precon->ops->structured_setup)
    {
-      /* A rebuild recreates the native object, uniformly for every method. */
+      /* A rebuild recreates the hypre object, uniformly for every method. */
       if (precon->setup_called)
       {
          if (precon->main) precon->ops->destroy(precon->main);
          precon->main         = NULL;
          precon->setup_called = 0;
-         precon->ops->native_create(precon->comm, precon->args, &precon->main);
+         precon->ops->structured_create(precon->comm, precon->args, &precon->main);
          if (!precon->main || hypredrv_ErrorCodeActive()) return HYPRE_ERROR_GENERIC;
       }
       if (precon->stats)
@@ -448,14 +450,14 @@ hypredrv_PreconKrylovSetup(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
          hypredrv_StatsAnnotate(precon->stats, HYPREDRV_ANNOTATE_BEGIN, "prec");
       }
       /* The bound preconditioning matrix replaces the Krylov solver's operand. */
-      HYPRE_Int native_ierr = precon->ops->native_setup(
+      HYPRE_Int structured_ierr = precon->ops->structured_setup(
          precon->main, precon->bound_matrix ? precon->bound_matrix : A, b, x);
       if (precon->stats)
       {
          hypredrv_StatsAnnotate(precon->stats, HYPREDRV_ANNOTATE_END, "prec");
       }
       precon->setup_called = 1;
-      return native_ierr;
+      return structured_ierr;
    }
 #if !HYPRE_CHECK_MIN_VERSION(30000, 0)
    if (precon->method == PRECON_MGR && precon->setup_called)
@@ -492,8 +494,8 @@ hypredrv_PreconKrylovSolve(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
    {
       return 0;
    }
-   if (precon->ops->native_solve)
-      return precon->ops->native_solve(
+   if (precon->ops->structured_solve)
+      return precon->ops->structured_solve(
          precon->main, precon->bound_matrix ? precon->bound_matrix : A, b, x);
    if (precon->method == PRECON_MGR)
       return hypredrv_MGRSolve(&precon->args->mgr, precon->main, (HYPRE_ParCSRMatrix)A,
@@ -754,9 +756,9 @@ PreconCreateCheckMethod(precon_t precon_method, const PreconOps *method_ops,
       hypredrv_ErrorMsgAdd("Invalid preconditioner method (%d)", (int)precon_method);
       return 0;
    }
-   if (method_ops->native_setup)
+   if (method_ops->structured_setup)
    {
-      if (!HYPREDRV_HAVE_NATIVE_STRUCT)
+      if (!HYPREDRV_HAVE_STRUCTURED_STRUCT)
       {
          hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
          hypredrv_ErrorMsgAdd("Preconditioner '%s' requires hypre >= 3.0.0",
@@ -829,9 +831,9 @@ PreconCreateMain(MPI_Comm comm, precon_t precon_method, precon_args *args,
          break;
 
       default:
-         /* Native Struct/SStruct methods share one creation path. */
-         if (precon_ops[precon_method].native_create)
-            precon_ops[precon_method].native_create(comm, args, main);
+         /* Struct/SStruct methods share one creation path. */
+         if (precon_ops[precon_method].structured_create)
+            precon_ops[precon_method].structured_create(comm, args, main);
          break;
    }
 }
@@ -1182,7 +1184,7 @@ hypredrv_PreconApply(HYPRE_Precon precon, HYPRE_IJMatrix A, HYPRE_IJVector b,
 }
 
 /*-----------------------------------------------------------------------------
- * Native (Struct/SStruct) setup preflight, setup and apply
+ * Struct/SStruct (Struct/SStruct) setup preflight, setup and apply
  *-----------------------------------------------------------------------------*/
 
 int
@@ -1240,8 +1242,9 @@ hypredrv_PreconSetupSystem(HYPRE_Precon precon, hypredrv_Interface kind, HYPRE_M
    if (!b || !x)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Native preconditioner setup requires right-hand side and "
-                           "solution vectors");
+      hypredrv_ErrorMsgAdd(
+         "Struct/SStruct preconditioner setup requires right-hand side and "
+         "solution vectors");
    }
    if (!hypredrv_PreconBindMatrix(precon, kind, A))
    {
@@ -1271,16 +1274,17 @@ hypredrv_PreconApplySystem(HYPRE_Precon precon, hypredrv_Interface kind, HYPRE_M
    {
       return;
    }
-   if (!precon->ops->native_solve || !precon->bound_matrix || !precon->setup_called)
+   if (!precon->ops->structured_solve || !precon->bound_matrix || !precon->setup_called)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
-      hypredrv_ErrorMsgAdd("Native preconditioner apply requires a completed setup");
+      hypredrv_ErrorMsgAdd(
+         "Struct/SStruct preconditioner apply requires a completed setup");
       return;
    }
    (void)A;
    /* Each application starts from a zero guess, as a Krylov solver provides. */
    hypredrv_AlgebraVectorFill(kind, x, 0.0);
-   precon->ops->native_solve(precon->main, precon->bound_matrix, b, x);
+   precon->ops->structured_solve(precon->main, precon->bound_matrix, b, x);
 }
 
 /*-----------------------------------------------------------------------------

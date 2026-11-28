@@ -514,8 +514,8 @@ Struct and SStruct objects
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The same driver can build the 7-point system with hypre's Struct or SStruct
-interface and solve it with the native multigrid methods (hypre 3.0.0 or newer). See
-:ref:`NativeInterfaces` for the rules that apply.
+interface and solve it with the Struct/SStruct multigrid methods (hypre 3.0.0 or newer). See
+:ref:`StructuredInterfaces` for the rules that apply.
 
 ``-m struct`` builds a ``HYPRE_StructMatrix`` and a ``HYPRE_StructVector`` on the same
 grid and partition as the IJ system. Without ``-i`` the driver uses standalone PFMG:
@@ -549,11 +549,12 @@ Every refined level needs at least four cells per direction.
 
 .. note::
 
-   Observed with hypre 3.2.1: SSAMG setup aborts in parallel runs with two or more
-   refinement levels when the grid dimensions are not powers of two (an MPI error
-   raised from ``hypre_SStructMatmultCommunicate``; sizes 20, 24, 36, 40 and 48 fail,
-   16, 32 and 64 work). Serial runs, one refinement level, and unpreconditioned PCG
-   on the same parallel systems are not affected.
+   With hypre 3.2.1, SSAMG setup can abort in parallel runs with two or more
+   refinement levels (an MPI error raised from ``hypre_SStructMatmultCommunicate``).
+   It happens when, on some multigrid level, a process owns boxes of one part but not
+   of another part that its neighbors still own. With this driver, grid sizes 16, 32
+   and 64 work, and 20, 24, 36, 40 and 48 fail. Serial runs and one refinement level
+   are not affected.
 
    With GPU support the driver builds Struct and SStruct objects in device memory,
    so ``general.exec_policy: host`` is rejected for ``-m struct`` and ``-m sstruct``.
@@ -570,7 +571,7 @@ objects it builds. A YAML file given with ``-i`` selects the solver, for example
 
 For each solve the driver prints the iteration count, the verified relative residual
 and whether the solver converged. Solution output (``-vis``) and linear-system
-printing use flat IJ data and are skipped for native objects.
+printing use flat IJ data and are skipped for Struct/SStruct objects.
 
 .. note::
    Python examples are in ``interfaces/python/examples``. See :ref:`PythonInterface`.

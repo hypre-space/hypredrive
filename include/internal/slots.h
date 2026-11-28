@@ -38,7 +38,7 @@ hypredrv_AttachmentIsOwned(bool library_mode)
 }
 
 /* Checked IJ accessors: the only way to use a slot handle as an IJ object.
- * A slot attached under a native interface yields NULL, so IJ-only code paths
+ * A slot attached under a Struct/SStruct interface yields NULL, so IJ-only code paths
  * see a missing object instead of misreading a Struct/SStruct handle. */
 static inline HYPRE_IJMatrix
 hypredrv_MatrixSlotIJ(const hypredrv_MatrixSlot *slot)

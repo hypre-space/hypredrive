@@ -1786,7 +1786,7 @@ HYPREDRV_MatlabCmdGetRhsValues(int nlhs, mxArray *plhs[], int na, const mxArray 
     * from the RHS itself, which exists before any solve. */
    HYPRE_Vector rhs = NULL;
    HD_CHECK(HYPREDRV_LinearSystemGetRHS(drv, &rhs));
-   /* The IJ-only value getter runs first: it rejects a native interface
+   /* The IJ-only value getter runs first: it rejects a Struct/SStruct interface
     * before the handle is read as an IJ vector. */
    HYPRE_Complex *data = NULL;
    HD_CHECK(HYPREDRV_LinearSystemGetRHSValues(drv, &data));

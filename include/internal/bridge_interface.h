@@ -17,10 +17,10 @@
  * opaque. The bridges see only the public API, which has no interface query,
  * so they ask through an IJ-only entry point instead.
  *
- * hypredrive rejects every IJ-only entry point under a native interface with
+ * hypredrive rejects every IJ-only entry point under a Struct/SStruct interface with
  * this bit set next to the invalid-value bit; no IJ code path of those entry
  * points sets it. */
-#define HYPREDRV_BRIDGE_NATIVE_INTERFACE_BIT 0x00000400u /* ERROR_UNEXPECTED_VAL */
+#define HYPREDRV_BRIDGE_STRUCTURED_INTERFACE_BIT 0x00000400u /* ERROR_UNEXPECTED_VAL */
 
 /* Returns 0 when the object uses the IJ interface, and otherwise the error code
  * of the rejected call, whose message names the interface. `probe` is a call
@@ -31,7 +31,7 @@
 static inline uint32_t
 hypredrv_BridgeRequireIJ(uint32_t probe, void (*clear)(void))
 {
-   if (probe & HYPREDRV_BRIDGE_NATIVE_INTERFACE_BIT)
+   if (probe & HYPREDRV_BRIDGE_STRUCTURED_INTERFACE_BIT)
    {
       return probe;
    }

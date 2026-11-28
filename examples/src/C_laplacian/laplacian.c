@@ -26,16 +26,16 @@
 #define HYPREDRV_IJ_VECTOR_INIT_HOST(vec) HYPRE_IJVectorInitialize((vec))
 #endif
 
-/* Native Struct/SStruct systems need hypre >= 3.0.0 (as hypredrive does). */
+/* Struct/SStruct systems need hypre >= 3.0.0 (as hypredrive does). */
 #if defined(HYPRE_RELEASE_NUMBER) && HYPRE_RELEASE_NUMBER >= 30000
-#define LAPLACIAN_HAVE_NATIVE 1
+#define LAPLACIAN_HAVE_STRUCTURED 1
 #include "HYPRE_sstruct_mv.h"
 #include "HYPRE_struct_mv.h"
 #ifdef HYPRE_USING_GPU
 #include "_hypre_utilities.h" /* device staging of box values */
 #endif
 #else
-#define LAPLACIAN_HAVE_NATIVE 0
+#define LAPLACIAN_HAVE_STRUCTURED 0
 #endif
 
 /* Object type the linear system is built with (-m) */
@@ -87,10 +87,10 @@ enum
  *   ---------------------------
  *     ij       HYPRE_IJMatrix/IJVector (default; all stencils)
  *     struct   HYPRE_StructMatrix/StructVector, 7-point stencil, for the
- *              native PFMG/SMG solvers
+ *              Struct/SStruct PFMG/SMG solvers
  *     sstruct  HYPRE_SStructMatrix/SStructVector, 7-point stencil, for SSAMG,
  *              Split and SysPFMG; -amr <L> adds L refinement levels, one
- *              part per level (see the native section below)
+ *              part per level (see the Struct/SStruct section below)
  *==========================================================================*/
 
 /*--------------------------------------------------------------------------
@@ -172,8 +172,8 @@ PrintUsage(void)
    printf("  -s <val>          : Stencil type: 7 19 27 125 (7)\n");
    printf("  -m <type>         : Matrix/vector objects: ij struct sstruct (ij)\n");
    printf("                         struct/sstruct use the 7-point stencil and the\n");
-   printf(
-      "                         native solvers (pfmg, smg / ssamg, split, syspfmg);\n");
+   printf("                         Struct/SStruct solvers (pfmg, smg / ssamg, split, "
+          "syspfmg);\n");
    printf("                         they require hypre >= 3.0.0\n");
    printf("  -amr <L>          : Refinement levels of the sstruct grid (0)\n");
    printf("                         each level refines the central half of the\n");
@@ -358,10 +358,10 @@ ParseArguments(int argc, char *argv[], ProblemParams *params, int myid, int num_
       return 1;
    }
 
-   /* Native objects: 7-point stencil only, and refinement needs SStruct parts */
+   /* Struct/SStruct objects: 7-point stencil only, and refinement needs SStruct parts */
    if (params->matrix_type != LAPLACIAN_IJ)
    {
-      if (!LAPLACIAN_HAVE_NATIVE)
+      if (!LAPLACIAN_HAVE_STRUCTURED)
       {
          if (!myid) printf("Error: -m struct/sstruct requires hypre >= 3.0.0\n");
          return 1;
@@ -429,9 +429,9 @@ ParseArguments(int argc, char *argv[], ProblemParams *params, int myid, int num_
    return 0;
 }
 
-#if LAPLACIAN_HAVE_NATIVE
+#if LAPLACIAN_HAVE_STRUCTURED
 /*==========================================================================
- *   Native Struct/SStruct systems (7-point stencil, hypre >= 3.0.0)
+ *   Struct/SStruct systems (7-point stencil, hypre >= 3.0.0)
  *==========================================================================
  *
  *   -m struct   builds a HYPRE_StructMatrix/HYPRE_StructVector on the same
@@ -637,7 +637,7 @@ LaplacianCellRow(const PartLayout *layout, const HYPRE_Real *c, int part,
  * location of the object. On GPU builds new objects live where hypre's global
  * memory location points, so host-built values are staged there first. */
 static HYPRE_Real *
-NativeValuesStage(HYPRE_Real *host, size_t count)
+StructuredValuesStage(HYPRE_Real *host, size_t count)
 {
 #ifdef HYPRE_USING_GPU
    HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
@@ -657,7 +657,7 @@ NativeValuesStage(HYPRE_Real *host, size_t count)
 }
 
 static void
-NativeValuesFree(HYPRE_Real *values)
+StructuredValuesFree(HYPRE_Real *values)
 {
 #ifdef HYPRE_USING_GPU
    HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
@@ -697,8 +697,8 @@ LaplacianBoxValues(const PartLayout *layout, const HYPRE_Real *c, int part,
          }
       }
    }
-   *matrix_values = NativeValuesStage(values, 7 * ncells);
-   *rhs_values    = NativeValuesStage(rhs, ncells);
+   *matrix_values = StructuredValuesStage(values, 7 * ncells);
+   *rhs_values    = StructuredValuesStage(rhs, ncells);
 }
 
 static int
@@ -732,8 +732,8 @@ BuildStructSystem_7pt(DistMesh *mesh, ProblemParams *params, StructSystem *sys)
    HYPRE_StructVectorInitialize(sys->b);
    HYPRE_StructVectorSetBoxValues(sys->b, lo, hi, rhs);
    HYPRE_StructVectorAssemble(sys->b);
-   NativeValuesFree(values);
-   NativeValuesFree(rhs);
+   StructuredValuesFree(values);
+   StructuredValuesFree(rhs);
    return 0;
 }
 
@@ -810,8 +810,8 @@ BuildSStructSystem_7pt(DistMesh *mesh, ProblemParams *params, SStructSystem *sys
       LaplacianBoxValues(&layout, params->c, part, &values, &rhs);
       HYPRE_SStructMatrixSetBoxValues(sys->A, part, lo, hi, 0, 7, entries, values);
       HYPRE_SStructVectorSetBoxValues(sys->b, part, lo, hi, 0, rhs);
-      NativeValuesFree(values);
-      NativeValuesFree(rhs);
+      StructuredValuesFree(values);
+      StructuredValuesFree(rhs);
       if (nparts == 1) continue;
       /* Graph entries follow the stencil entries, in the order they were added. */
       for (HYPRE_Int k = lo[2]; k <= hi[2]; k++)
@@ -841,7 +841,7 @@ DestroySStructSystem(SStructSystem *sys)
    HYPRE_SStructStencilDestroy(sys->stencil);
    HYPRE_SStructGridDestroy(sys->grid);
 }
-#endif /* LAPLACIAN_HAVE_NATIVE */
+#endif /* LAPLACIAN_HAVE_STRUCTURED */
 
 /*--------------------------------------------------------------------------
  * Main driver
@@ -860,7 +860,7 @@ main(int argc, char *argv[])
    /* The system handed to hypredrive, whatever objects it is built with */
    HYPRE_Matrix system_matrix = NULL;
    HYPRE_Vector system_rhs    = NULL;
-#if LAPLACIAN_HAVE_NATIVE
+#if LAPLACIAN_HAVE_STRUCTURED
    StructSystem  struct_system;
    SStructSystem sstruct_system;
 #endif
@@ -941,7 +941,7 @@ main(int argc, char *argv[])
    }
    else if (params.matrix_type != LAPLACIAN_IJ)
    {
-      /* Standalone native multigrid: no Krylov solver or preconditioner. */
+      /* Standalone Struct/SStruct multigrid: no Krylov solver or preconditioner. */
       char  yaml[256];
       char *hypredrv_argv[1] = {yaml};
       snprintf(yaml, sizeof(yaml),
@@ -988,7 +988,7 @@ main(int argc, char *argv[])
    /* Create the linear system */
    if (!myid && (params.verbose > 0)) printf("Assembling linear system...");
    HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateBegin(hypredrv, "system", -1));
-#if LAPLACIAN_HAVE_NATIVE
+#if LAPLACIAN_HAVE_STRUCTURED
    if (params.matrix_type == LAPLACIAN_STRUCT)
    {
       BuildStructSystem_7pt(mesh, &params, &struct_system);
@@ -1068,7 +1068,7 @@ main(int argc, char *argv[])
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverSetup(hypredrv));
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverApply(hypredrv));
 
-      /* Native solvers report convergence through the usual queries: the
+      /* Struct/SStruct solvers report convergence through the usual queries: the
        * verified relative residual, not hypre's return code. */
       if (params.matrix_type != LAPLACIAN_IJ)
       {
@@ -1095,7 +1095,7 @@ main(int argc, char *argv[])
    }
 
    /* Visualization phase (flat solution values exist for IJ objects only; a
-    * native solution is read from its handle with hypre's own getters) */
+    * Struct/SStruct solution is read from its handle with hypre's own getters) */
    if (params.visualize && params.matrix_type != LAPLACIAN_IJ)
    {
       if (!myid) printf("Skipping visualization for -m %s\n", interface_name);
@@ -1114,7 +1114,7 @@ main(int argc, char *argv[])
 
    /* Release hypredrive's solver, which holds references to the system, then
     * the objects this driver built and still owns (library mode borrows them). */
-#if LAPLACIAN_HAVE_NATIVE
+#if LAPLACIAN_HAVE_STRUCTURED
    if (params.matrix_type == LAPLACIAN_STRUCT) DestroyStructSystem(&struct_system);
    if (params.matrix_type == LAPLACIAN_SSTRUCT) DestroySStructSystem(&sstruct_system);
 #endif
