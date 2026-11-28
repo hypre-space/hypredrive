@@ -835,8 +835,9 @@ endfunction()
 
 # Function for adding tests for standalone executable drivers
 function(add_executable_test test_name target num_procs)
+    # FIXED_SIZE keeps the -n arguments as written on GPU builds.
     cmake_parse_arguments(EXEC_TEST
-        "RUN_SERIAL"
+        "RUN_SERIAL;FIXED_SIZE"
         "FAIL_REGULAR_EXPRESSION;WORKING_DIRECTORY"
         "ARGS;REQUIRE_CONTAINS;REQUIRE_PATHS"
         ${ARGN}
@@ -860,7 +861,10 @@ function(add_executable_test test_name target num_procs)
             -DMPI_PREFLAGS=${MPIEXEC_PREFLAGS}
             -DMPI_POSTFLAGS=${MPIEXEC_POSTFLAGS}
     )
-    if(EXEC_TEST_ARGS)
+    if(EXEC_TEST_ARGS AND EXEC_TEST_FIXED_SIZE)
+        string(JOIN "|" _driver_args ${EXEC_TEST_ARGS})
+        list(APPEND _driver_command "-DTARGET_ARGS:STRING=${_driver_args}")
+    elseif(EXEC_TEST_ARGS)
         hypredrv_scale_problem_size_args(_scaled_exec_test_args ${EXEC_TEST_ARGS})
         string(JOIN "|" _driver_args ${_scaled_exec_test_args})
         list(APPEND _driver_command "-DTARGET_ARGS:STRING=${_driver_args}")

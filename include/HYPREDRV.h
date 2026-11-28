@@ -777,8 +777,9 @@ extern "C"
     * - The interface is a caller contract: a handle does not identify its type,
     *   and attaching a handle of another kind is undefined behavior.
     * - SStruct objects must use HYPRE_SSTRUCT storage. All attached objects must
-    *   share one grid, ghost layout and (host) memory location; this is checked
-    *   on every rank when a solver workflow starts.
+    *   share one grid and ghost layout, and live in the memory that
+    *   general.exec_policy selects (hypredrive does not migrate them); this is
+    *   checked on every rank when a solver workflow starts.
     * - Right-hand-side generation (a NULL argument), file and random initial
     *   guesses, and the IJ/ParCSR-only entry points (CSR/array input, flat value
     *   getters, dofmaps, scaling, null-space modes, state vectors, printing,

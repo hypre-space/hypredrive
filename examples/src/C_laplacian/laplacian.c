@@ -31,6 +31,9 @@
 #define LAPLACIAN_HAVE_NATIVE 1
 #include "HYPRE_sstruct_mv.h"
 #include "HYPRE_struct_mv.h"
+#ifdef HYPRE_USING_GPU
+#include "_hypre_utilities.h" /* device staging of box values */
+#endif
 #else
 #define LAPLACIAN_HAVE_NATIVE 0
 #endif
@@ -630,6 +633,44 @@ LaplacianCellRow(const PartLayout *layout, const HYPRE_Real *c, int part,
    }
 }
 
+/* hypre reads the values of a Struct/SStruct SetBoxValues call in the memory
+ * location of the object. On GPU builds new objects live where hypre's global
+ * memory location points, so host-built values are staged there first. */
+static HYPRE_Real *
+NativeValuesStage(HYPRE_Real *host, size_t count)
+{
+#ifdef HYPRE_USING_GPU
+   HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
+   HYPRE_GetMemoryLocation(&location);
+   if (location == HYPRE_MEMORY_DEVICE)
+   {
+      HYPRE_Real *staged = hypre_TAlloc(HYPRE_Real, count, HYPRE_MEMORY_DEVICE);
+      hypre_TMemcpy(staged, host, HYPRE_Real, count, HYPRE_MEMORY_DEVICE,
+                    HYPRE_MEMORY_HOST);
+      free(host);
+      return staged;
+   }
+#else
+   (void)count;
+#endif
+   return host;
+}
+
+static void
+NativeValuesFree(HYPRE_Real *values)
+{
+#ifdef HYPRE_USING_GPU
+   HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
+   HYPRE_GetMemoryLocation(&location);
+   if (location == HYPRE_MEMORY_DEVICE)
+   {
+      hypre_TFree(values, HYPRE_MEMORY_DEVICE);
+      return;
+   }
+#endif
+   free(values);
+}
+
 /* Stencil coefficients (7 per cell) and right-hand side of this rank's box. */
 static void
 LaplacianBoxValues(const PartLayout *layout, const HYPRE_Real *c, int part,
@@ -656,8 +697,8 @@ LaplacianBoxValues(const PartLayout *layout, const HYPRE_Real *c, int part,
          }
       }
    }
-   *matrix_values = values;
-   *rhs_values    = rhs;
+   *matrix_values = NativeValuesStage(values, 7 * ncells);
+   *rhs_values    = NativeValuesStage(rhs, ncells);
 }
 
 static int
@@ -691,8 +732,8 @@ BuildStructSystem_7pt(DistMesh *mesh, ProblemParams *params, StructSystem *sys)
    HYPRE_StructVectorInitialize(sys->b);
    HYPRE_StructVectorSetBoxValues(sys->b, lo, hi, rhs);
    HYPRE_StructVectorAssemble(sys->b);
-   free(values);
-   free(rhs);
+   NativeValuesFree(values);
+   NativeValuesFree(rhs);
    return 0;
 }
 
@@ -769,8 +810,8 @@ BuildSStructSystem_7pt(DistMesh *mesh, ProblemParams *params, SStructSystem *sys
       LaplacianBoxValues(&layout, params->c, part, &values, &rhs);
       HYPRE_SStructMatrixSetBoxValues(sys->A, part, lo, hi, 0, 7, entries, values);
       HYPRE_SStructVectorSetBoxValues(sys->b, part, lo, hi, 0, rhs);
-      free(values);
-      free(rhs);
+      NativeValuesFree(values);
+      NativeValuesFree(rhs);
       if (nparts == 1) continue;
       /* Graph entries follow the stencil entries, in the order they were added. */
       for (HYPRE_Int k = lo[2]; k <= hi[2]; k++)

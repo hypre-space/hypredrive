@@ -563,16 +563,29 @@ Rules for the native interfaces:
   attached objects must share one grid, ghost layout and memory location. SStruct
   objects must use ``HYPRE_SSTRUCT`` storage; ``HYPRE_PARCSR`` and ``HYPRE_STRUCT``
   storage are rejected. hypredrive checks compatibility on all ranks before setup.
-- **Host execution only.** hypredrive does not migrate native objects and does not
-  change hypre's global memory location under these interfaces. Build the objects in
-  host memory; ``general.exec_policy: device`` is rejected.
+- **Objects must live where the solve runs.** hypredrive does not migrate native
+  objects and does not change hypre's global memory location under these interfaces.
+  With GPU support, hypre creates new objects in device memory, which matches the
+  default ``general.exec_policy: device``. For a host run on a GPU-enabled build, call
+  ``HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST)`` and
+  ``HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST)`` before creating the objects and set
+  ``general.exec_policy: host``. A mismatch is reported as an error before setup.
+- **Assembly values on GPUs.** hypre reads the values passed to
+  ``HYPRE_StructMatrixSetBoxValues``, ``HYPRE_SStructMatrixSetBoxValues`` and the
+  vector equivalents in the memory location of the object, so pass device memory
+  for device objects (see ``NativeValuesStage`` in ``examples/src/C_laplacian``).
+- **Device limits (observed with hypre 3.2.1 and CUDA 13.3).** ``ssamg`` with
+  ``interp_type: unstructured`` crashes in hypre's setup on device objects, so it is
+  rejected under ``general.exec_policy: device``. SSAMG setup on multi-part grids
+  fails in cuSPARSE SpGEMM, so these interfaces always use hypre's own SpGEMM:
+  ``general.use_vendor_spgemm`` is ignored.
 - **Do not change hypre's global memory location after building native objects.**
   hypre's structured solvers require it to match the location their operands were
   created with, even on CPU-only builds. An ``ij`` object in the same process sets it
-  when its solver is created (``HYPRE_SetMemoryLocation``). If an application mixes
-  ``ij`` and native objects, it should build the native objects after the first ``ij``
-  solver is created, or call ``HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST)`` itself
-  before building them.
+  from its own ``general.exec_policy`` when its solver is created
+  (``HYPRE_SetMemoryLocation``). If an application mixes ``ij`` and native objects, it
+  should use the same ``general.exec_policy`` for both and build the native objects
+  after the first ``ij`` solver is created.
 - **Valid solvers and preconditioners:**
 
   .. list-table::

@@ -547,6 +547,17 @@ The refined operator is a cell-centered finite-volume discretization:
 The matrix is symmetric, and on a single level it equals the IJ 7-point system.
 Every refined level needs at least four cells per direction.
 
+.. note::
+
+   Observed with hypre 3.2.1: SSAMG setup aborts in parallel runs with two or more
+   refinement levels when the grid dimensions are not powers of two (an MPI error
+   raised from ``hypre_SStructMatmultCommunicate``; sizes 20, 24, 36, 40 and 48 fail,
+   16, 32 and 64 work). Serial runs, one refinement level, and unpreconditioned PCG
+   on the same parallel systems are not affected.
+
+   With GPU support the driver builds Struct and SStruct objects in device memory,
+   so ``general.exec_policy: host`` is rejected for ``-m struct`` and ``-m sstruct``.
+
 The driver sets ``linear_system.interface`` itself, because the value must match the
 objects it builds. A YAML file given with ``-i`` selects the solver, for example
 ``examples/laplacian-struct.yml`` (PCG preconditioned by SMG) and

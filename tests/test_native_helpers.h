@@ -30,6 +30,47 @@
 #include "HYPRE_struct_ls.h"
 #include "HYPRE_struct_mv.h"
 #include "test_helpers.h"
+#ifdef HYPRE_USING_GPU
+#include "_hypre_utilities.h"
+#endif
+
+/* hypre reads the values of a SetBoxValues call in the object's memory location,
+ * so host-built values are staged where new objects are created. The staged
+ * copy replaces (and frees) the host buffer; release it with
+ * test_native_values_free. */
+static inline double *
+test_native_values_stage(double *host, size_t count)
+{
+#ifdef HYPRE_USING_GPU
+   HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
+   HYPRE_GetMemoryLocation(&location);
+   if (location == HYPRE_MEMORY_DEVICE)
+   {
+      double *staged = hypre_TAlloc(double, count, HYPRE_MEMORY_DEVICE);
+      hypre_TMemcpy(staged, host, double, count, HYPRE_MEMORY_DEVICE, HYPRE_MEMORY_HOST);
+      free(host);
+      return staged;
+   }
+#else
+   (void)count;
+#endif
+   return host;
+}
+
+static inline void
+test_native_values_free(double *values)
+{
+#ifdef HYPRE_USING_GPU
+   HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
+   HYPRE_GetMemoryLocation(&location);
+   if (location == HYPRE_MEMORY_DEVICE)
+   {
+      hypre_TFree(values, HYPRE_MEMORY_DEVICE);
+      return;
+   }
+#endif
+   free(values);
+}
 
 /* This rank's strip [*lo, *hi] of the rows 1..n (empty when lo > hi). */
 static inline void
@@ -63,7 +104,7 @@ test_native_stencil_values(const HYPRE_Int *ilo, const HYPRE_Int *ihi, int xmin,
          values[k++] = j < n ? offdiag : 0.0;
       }
    }
-   return values;
+   return test_native_values_stage(values, k);
 }
 
 /*-----------------------------------------------------------------------------
@@ -123,7 +164,7 @@ test_struct_matrix_create(HYPRE_StructGrid grid, HYPRE_StructStencil stencil, in
       HYPRE_Int ilo[2] = {1, lo}, ihi[2] = {n, hi}, entries[5] = {0, 1, 2, 3, 4};
       double   *values = test_native_stencil_values(ilo, ihi, 1, n, n, center, offdiag);
       ASSERT_EQ(HYPRE_StructMatrixSetBoxValues(A, ilo, ihi, 5, entries, values), 0);
-      free(values);
+      test_native_values_free(values);
    }
    ASSERT_EQ(HYPRE_StructMatrixAssemble(A), 0);
    return A;
@@ -304,7 +345,7 @@ test_sstruct_two_part_create(int n, int object_type, TestSStructSystem *sys)
       ASSERT_EQ(
          HYPRE_SStructMatrixSetBoxValues(sys->A, part, ilo, ihi, 0, 5, entries, values),
          0);
-      free(values);
+      test_native_values_free(values);
    }
    test_sstruct_finish(sys);
 }
@@ -359,6 +400,7 @@ test_sstruct_coupled_create(int n, TestSStructSystem *sys)
       double   *coupling = (double *)malloc(sizeof(double) * count);
       ASSERT_NOT_NULL(coupling);
       for (size_t k = 0; k < count; k++) coupling[k] = 0.1;
+      coupling = test_native_values_stage(coupling, count);
       for (int var = 0; var < 2; var++)
       {
          ASSERT_EQ(
@@ -368,8 +410,8 @@ test_sstruct_coupled_create(int n, TestSStructSystem *sys)
                                                    coupling_entry, coupling),
                    0);
       }
-      free(coupling);
-      free(values);
+      test_native_values_free(coupling);
+      test_native_values_free(values);
    }
    test_sstruct_finish(sys);
 }

@@ -222,6 +222,18 @@ hypredrv_ObjectApplyRuntimeSettings(hypredrv_t *hypredrv)
     * residency is checked, never changed. */
    if (hypredrv_InterfaceIsNative(hypredrv->iface))
    {
+#if HYPRE_CHECK_MIN_VERSION(22500, 0)
+      /* The vendor-kernel switches do not touch object residency. Multi-part
+       * SStruct solvers use them for their unstructured (ParCSR) couplings;
+       * SSAMG setup fails in cuSPARSE SpGEMM at hypre 3.2.1 ("insufficient
+       * resources"), so these interfaces always use hypre's own SpGEMM. */
+      if (hypredrv->iargs->general.exec_policy) /* GCOVR_EXCL_BR_LINE */
+      {
+         HYPRE_SetSpGemmUseVendor(0);
+         HYPRE_SetSpMVUseVendor(hypredrv->iargs->general.use_vendor_spmv);
+         HYPRE_SetSpTransUseVendor(hypredrv->iargs->general.use_vendor_sptrans);
+      }
+#endif
       return;
    }
 
@@ -805,6 +817,32 @@ NativeProblem(const hypredrv_t *hypredrv, const char *what, const char *problem)
                         hypredrv_InterfaceName(hypredrv->iface), problem);
 }
 
+/* hypredrive never migrates native objects: they must already live where
+ * general.exec_policy runs. A location that cannot be read is left to the layout
+ * checks. Without GPU support everything is host memory and the policy has no
+ * effect. */
+static const char *
+NativeResidencyProblem(const hypredrv_t *hypredrv, HYPRE_MemoryLocation location)
+{
+#if !defined(HYPRE_USING_GPU)
+   (void)hypredrv;
+   (void)location;
+   return NULL;
+#else
+   bool device = hypredrv->iargs->general.exec_policy != 0;
+   if (location == HYPRE_MEMORY_DEVICE && !device)
+      return "object is in device memory but general.exec_policy is host; call "
+             "HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST) and "
+             "HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST) before creating it, or set "
+             "general.exec_policy: device";
+   if (location == HYPRE_MEMORY_HOST && device)
+      return "object is in host memory but general.exec_policy is device; create it "
+             "with hypre's memory location set to HYPRE_MEMORY_DEVICE, or set "
+             "general.exec_policy: host";
+   return NULL;
+#endif
+}
+
 /* The one compatibility/capability check for native interfaces, run rank-locally
  * before any native inspection or collective setup; the caller synchronizes the
  * recorded errors. It covers the interface/method combination, object residency,
@@ -843,11 +881,9 @@ RequireNativeCompatibility(hypredrv_t *hypredrv, SolverPreparation operation,
       NativeProblem(
          hypredrv, matrix_names[i],
          hypredrv_AlgebraMatrixProblem(kind, hypredrv->comm, matrices[i]->handle));
-      if (hypredrv_AlgebraMatrixMemoryLocation(kind, matrices[i]->handle) ==
-          HYPRE_MEMORY_DEVICE)
-         NativeProblem(hypredrv, matrix_names[i],
-                       "device-resident objects are not supported yet; native "
-                       "interfaces run on the host");
+      NativeProblem(hypredrv, matrix_names[i],
+                    NativeResidencyProblem(hypredrv, hypredrv_AlgebraMatrixMemoryLocation(
+                                                        kind, matrices[i]->handle)));
    }
    for (int i = 0; i < 4; i++)
    {
@@ -864,10 +900,9 @@ RequireNativeCompatibility(hypredrv_t *hypredrv, SolverPreparation operation,
       if (!vectors[i]) continue;
       const char *problem =
          hypredrv_AlgebraVectorProblem(kind, hypredrv->comm, vectors[i]);
-      if (!problem &&
-          hypredrv_AlgebraVectorMemoryLocation(kind, vectors[i]) == HYPRE_MEMORY_DEVICE)
-         problem = "device-resident objects are not supported yet; native interfaces "
-                   "run on the host";
+      if (!problem)
+         problem = NativeResidencyProblem(
+            hypredrv, hypredrv_AlgebraVectorMemoryLocation(kind, vectors[i]));
       if (!problem) problem = hypredrv_AlgebraMatrixVectorMismatch(kind, A, vectors[i]);
       if (!problem && i > 0)
          problem = hypredrv_AlgebraVectorsMismatch(kind, vectors[0], vectors[i]);

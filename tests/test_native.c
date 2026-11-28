@@ -749,8 +749,12 @@ test_config_rejections(void)
       /* IJ-only features requested explicitly. */
       YAML_STRUCT("solver:\n  pcg:\n    max_iter: 10\n  scaling:\n    enabled: on\n"),
       YAML_HEAD("struct") "  init_guess_mode: random\nsolver: pfmg\n",
-      "general:\n  statistics: off\n  exec_policy: device\nlinear_system:\n"
-      "  interface: struct\nsolver: pfmg\n",
+#ifdef HYPRE_USING_GPU
+      /* hypre's unstructured SSAMG interpolation setup crashes on device objects. */
+      YAML_SSTRUCT("solver:\n  ssamg:\n    interp_type: unstructured\n"),
+      YAML_SSTRUCT("solver: pcg\npreconditioner:\n  ssamg:\n"
+                   "    interp_type: unstructured\n"),
+#endif
       YAML_HEAD("bogus") "solver: pcg\npreconditioner: amg\n",
    };
    HYPREDRV_t        obj       = native_create(valid);
@@ -770,6 +774,57 @@ test_config_rejections(void)
    }
    NATIVE_OK(HYPREDRV_Destroy(&obj));
 }
+
+#ifdef HYPRE_USING_GPU
+/* hypredrive never migrates native objects: they must live where
+ * general.exec_policy runs, and a host run needs host-built objects. */
+static void
+test_struct_residency(void)
+{
+   const char *device_yaml = YAML_STRUCT("solver: pfmg\n");
+   const char *host_yaml   = "general:\n  statistics: off\n  exec_policy: host\n"
+                             "linear_system:\n  interface: struct\nsolver: pfmg\n";
+   const char *yamls[2]    = {device_yaml, host_yaml};
+   for (int host_objects = 0; host_objects < 2; host_objects++)
+   {
+      TestStructSystem sys;
+      if (host_objects)
+      {
+         ASSERT_EQ(HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST), 0);
+         ASSERT_EQ(HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST), 0);
+      }
+      test_struct_system_create(24, &sys);
+      for (int host_policy = 0; host_policy < 2; host_policy++)
+      {
+         HYPREDRV_t obj = native_create(yamls[host_policy]);
+         struct_attach(obj, &sys, 1);
+         uint32_t code = HYPREDRV_LinearSolverCreate(obj);
+         if (code == ERROR_NONE) code = HYPREDRV_LinearSolverSetup(obj);
+         if (host_objects == host_policy)
+         {
+            ASSERT_EQ_U32(code, ERROR_NONE);
+            NATIVE_OK(HYPREDRV_LinearSolverApply(obj));
+            NativeResult r = native_query(obj);
+            ASSERT_TRUE(r.converged && r.norm <= 1.0e-6);
+            ASSERT_TRUE(test_struct_relative_residual(sys.A, sys.b, sys.x) <= 1.0e-6);
+            ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
+         }
+         else
+         {
+            ASSERT_TRUE(code != ERROR_NONE);
+            HYPREDRV_ErrorCodeClear();
+         }
+         ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+      }
+      test_struct_system_destroy(&sys);
+      if (host_objects)
+      {
+         ASSERT_EQ(HYPRE_SetMemoryLocation(HYPRE_MEMORY_DEVICE), 0);
+         ASSERT_EQ(HYPRE_SetExecutionPolicy(HYPRE_EXEC_DEVICE), 0);
+      }
+   }
+}
+#endif
 
 /* An omitted interface inherits the bound one; an explicit change is rejected
  * while attachments exist, and compatible/incompatible presets follow suit. */
@@ -1054,8 +1109,13 @@ test_sstruct_scalar_and_options(void)
       YAML_SSTRUCT("solver: ssamg\n"),
       YAML_SSTRUCT("solver: split\n"),
       YAML_SSTRUCT("solver:\n  split:\n    struct_solver: pfmg\n    max_iter: 500\n"),
+      /* hypre's unstructured interpolation setup crashes on device objects. */
       YAML_SSTRUCT("solver:\n  ssamg:\n    relax_type: l1-jacobi\n    num_pre_relax: 2\n"
-                   "    skip_relax: off\n    interp_type: unstructured\n"),
+                   "    skip_relax: off\n"
+#ifndef HYPRE_USING_GPU
+                   "    interp_type: unstructured\n"
+#endif
+                   ),
    };
    for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
    {
@@ -1311,6 +1371,9 @@ main(int argc, char **argv)
    RUN_TEST(test_struct_distinct_precmat);
    RUN_TEST(test_struct_precon_standalone);
    RUN_TEST(test_struct_precon_reuse);
+#ifdef HYPRE_USING_GPU
+   RUN_TEST(test_struct_residency);
+#endif
    RUN_TEST(test_config_rejections);
    RUN_TEST(test_config_interface_binding);
    RUN_TEST(test_config_variants);

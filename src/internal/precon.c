@@ -1026,18 +1026,6 @@ hypredrv_PreconSupportsDevice(precon_t precon_method, const precon_args *args,
       return 1;
    }
 
-   /* Native Struct/SStruct methods are host-only until a device run of each
-    * method has been validated. */
-   const PreconOps *native_ops = PreconOpsLookup(precon_method);
-   if (native_ops && native_ops->native_setup)
-   {
-      hypredrv_FormatReason(
-         reason, reason_size,
-         "the native %s preconditioner currently runs on the host only",
-         native_ops->name);
-      return 0;
-   }
-
    if (precon_method == PRECON_BOOMERAMG)
    {
       int interp_type = args->amg.interpolation.prolongation_type;

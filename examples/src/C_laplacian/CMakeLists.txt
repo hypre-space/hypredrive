@@ -136,14 +136,20 @@ if(HYPREDRV_ENABLE_TESTING)
             REQUIRE_CONTAINS "2 parts" "converged"
             FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
         )
+        # Observed with hypre 3.2.1: parallel SSAMG setup aborts in
+        # hypre_SStructMatmultCommunicate on three-part grids whose dimensions are
+        # not powers of two, on CPU and GPU alike (unpreconditioned PCG solves the
+        # same systems). These two keep their grid size on GPU builds.
         add_executable_test(laplacian_amr_ssamg_4proc laplacian 4
             ARGS -n 16 16 16 -P 2 2 1 -m sstruct -amr 2 -ns 1 -v 1
+            FIXED_SIZE
             REQUIRE_CONTAINS "3 parts" "converged"
             FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
         )
         set(_laplacian_amr_yaml "${CMAKE_SOURCE_DIR}/examples/laplacian-amr.yml")
         add_executable_test(laplacian_amr_pcg_ssamg_8proc laplacian 8
             ARGS -n 16 16 16 -P 2 2 2 -m sstruct -amr 2 -ns 1 -v 1 -i "${_laplacian_amr_yaml}"
+            FIXED_SIZE
             REQUIRE_CONTAINS "3 parts" "converged"
             FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|NOT converged"
         )

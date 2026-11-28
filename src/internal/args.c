@@ -377,14 +377,30 @@ InterfaceCheckPrecon(hypredrv_Interface kind, solver_t solver_method, precon_t m
    return true;
 }
 
+/* SSAMG setup with unstructured interpolation crashes on device objects
+ * (hypre 3.2.1, in hypre_SSAMGSetupUInterpOp). */
+static bool
+NativeDeviceUnstructuredInterp(const input_args *iargs)
+{
+#ifdef HYPRE_USING_GPU
+   return iargs->general.exec_policy && ((iargs->solver_method == SOLVER_SSAMG &&
+                                          iargs->solver.ssamg.interp_type != -1) ||
+                                         (iargs->precon_method == PRECON_SSAMG &&
+                                          iargs->precon.ssamg.interp_type != -1));
+#else
+   (void)iargs;
+   return false;
+#endif
+}
+
 /* Explicitly requested IJ-only behavior fails with an actionable message
  * naming the interface; disabled features stay silent. */
 static bool
 InterfaceCheckNativeFeatures(const input_args *iargs, hypredrv_Interface kind)
 {
    const char *unsupported = NULL;
-   if (iargs->general.exec_policy)
-      unsupported = "general.exec_policy: device (native interfaces run on the host)";
+   if (NativeDeviceUnstructuredInterp(iargs))
+      unsupported = "ssamg.interp_type: unstructured with general.exec_policy: device";
    else if (iargs->scaling.enabled) unsupported = "solver.scaling";
    else if (iargs->ls.print_system.enabled) unsupported = "linear_system.print_system";
    else if (iargs->ls.eigspec.enable) unsupported = "linear_system.eigspec";
