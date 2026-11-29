@@ -9,7 +9,7 @@ add_library(HYPREDRV_CXX INTERFACE)
 add_library(HYPREDRV::CXX ALIAS HYPREDRV_CXX)
 set_target_properties(HYPREDRV_CXX PROPERTIES EXPORT_NAME CXX)
 target_compile_features(HYPREDRV_CXX INTERFACE cxx_std_17)
-target_link_libraries(HYPREDRV_CXX INTERFACE HYPREDRV::HYPREDRV)
+target_link_libraries(HYPREDRV_CXX INTERFACE HYPREDRV::HYPREDRV MPI::MPI_CXX)
 target_include_directories(HYPREDRV_CXX
     INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

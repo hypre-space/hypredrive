@@ -705,10 +705,17 @@ Differences between the methods:
 
 - ``fsai`` always runs ``max_iter`` iterations: hypre's tolerance test for FSAI is not a
   relative residual test. ``tolerance`` still defines convergence.
-- ``ilu`` and ``schwarz`` are Richardson iterations on a one-level factorization and need
-  many iterations on large systems.
+- ``ilu`` is a Richardson iteration on a one-level factorization and needs many
+  iterations on large systems.
+- ``schwarz`` iterates only for the overlapping variants (``ras-*`` and ``as-*``). The
+  domain-based variants (``mp``, ``ad``, ``par-ad``, ``par-mp`` and ``mp-fw``) apply one
+  sweep per solve in hypre: ``max_iter`` and ``tolerance`` do not drive them, the reported
+  iteration count is 1, and convergence is whatever the verified residual says.
 - ``mgr`` needs a dofmap, and ``ams`` and ``ads`` need their discrete operators and
-  coordinates, exactly as preconditioners. A missing input is reported at setup.
+  coordinates, exactly as preconditioners. A missing input is reported at setup. An ``mgr``
+  without reduction levels and with a coarsest-level solver other than ``amg`` (or with a
+  nested Krylov solver) applies that solver once per solve, so ``max_iter`` does not
+  drive it and the reported iteration count is 1.
 - ``schwarz`` is not available on GPUs.
 
 Examples: ``examples/ex1-amg-solver.yml``, ``examples/ex1-ilu-solver.yml``,
@@ -1205,7 +1212,9 @@ Preconditioner reuse
 For a **sequence of linear systems**, you can reuse one preconditioner across multiple
 systems. Examples include multiple right-hand sides and time steps. This reuse reduces
 setup work. `hypredrive` rebuilds the preconditioner only at selected system indices. At
-other indices, it applies the previous factorization.
+other indices, it applies the previous factorization. The reused preconditioner was built
+for the first system's size (and, for Struct/SStruct, its grid and ghost layout), so every
+system of the sequence must keep it: a system of another size needs a rebuild.
 
 A ``reuse`` subsection under ``preconditioner`` configures this behavior.
 

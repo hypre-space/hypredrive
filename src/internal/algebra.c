@@ -176,6 +176,36 @@ StructGhostsEqual(hypre_StructVector *a, hypre_StructVector *b)
    return 1;
 }
 
+/* Same owned boxes can carry different ghost layouts, part by part and variable by
+ * variable, exactly as for Struct vectors. */
+static int
+SStructGhostsEqual(hypre_SStructVector *a, hypre_SStructVector *b)
+{
+   for (HYPRE_Int part = 0; part < hypre_SStructVectorNParts(a); part++)
+   {
+      hypre_SStructPVector *pa = hypre_SStructVectorPVector(a, part);
+      hypre_SStructPVector *pb = hypre_SStructVectorPVector(b, part);
+      if (!pa || !pb)
+      {
+         if (pa != pb) return 0;
+         continue;
+      }
+      if (hypre_SStructPVectorNVars(pa) != hypre_SStructPVectorNVars(pb)) return 0;
+      for (HYPRE_Int var = 0; var < hypre_SStructPVectorNVars(pa); var++)
+      {
+         hypre_StructVector *sa = hypre_SStructPVectorSVector(pa, var);
+         hypre_StructVector *sb = hypre_SStructPVectorSVector(pb, var);
+         if (!sa || !sb)
+         {
+            if (sa != sb) return 0;
+            continue;
+         }
+         if (!StructGhostsEqual(sa, sb)) return 0;
+      }
+   }
+   return 1;
+}
+
 static hypre_SStructGrid *
 SStructMatrixGrid(hypre_SStructMatrix *matrix)
 {
@@ -208,12 +238,26 @@ SStructMatrixLocation(hypre_SStructMatrix *matrix)
    {
       hypre_SStructPMatrix *pmatrix = hypre_SStructMatrixPMatrix(matrix, part);
       if (!pmatrix) continue;
+      /* Diagonal blocks first; a system coupling only different variables has
+       * none, so any populated block of the part decides. */
       for (HYPRE_Int var = 0; var < hypre_SStructPMatrixNVars(pmatrix); var++)
       {
          hypre_StructMatrix *smatrix = hypre_SStructPMatrixSMatrix(pmatrix, var, var);
          if (smatrix) return ActualLocation(hypre_StructMatrixMemoryLocation(smatrix));
       }
+      for (HYPRE_Int row = 0; row < hypre_SStructPMatrixNVars(pmatrix); row++)
+      {
+         for (HYPRE_Int col = 0; col < hypre_SStructPMatrixNVars(pmatrix); col++)
+         {
+            hypre_StructMatrix *smatrix = hypre_SStructPMatrixSMatrix(pmatrix, row, col);
+            if (smatrix) return ActualLocation(hypre_StructMatrixMemoryLocation(smatrix));
+         }
+      }
    }
+   /* Only unstructured couplings (graph entries) remain. */
+   hypre_ParCSRMatrix *unstructured = hypre_SStructMatrixParCSRMatrix(matrix);
+   if (unstructured)
+      return ActualLocation(hypre_ParCSRMatrixMemoryLocation(unstructured));
    return HYPRE_MEMORY_UNDEFINED;
 }
 #endif /* HYPREDRV_HAVE_STRUCTURED_STRUCT */
@@ -587,6 +631,7 @@ hypredrv_AlgebraVectorsMismatch(hypredrv_Interface kind, HYPRE_Vector a, HYPRE_V
          return "vectors must use HYPRE_SSTRUCT object storage";
       if (!SStructGridsEqual(hypre_SStructVectorGrid(va), hypre_SStructVectorGrid(vb)))
          return "vectors are defined on different grids";
+      if (!SStructGhostsEqual(va, vb)) return "vectors have different ghost layouts";
    }
    if (hypredrv_AlgebraVectorMemoryLocation(kind, a) !=
        hypredrv_AlgebraVectorMemoryLocation(kind, b))

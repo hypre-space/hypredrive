@@ -691,6 +691,17 @@ MGRCoarseSolverOperations(HYPRE_Int type)
    return NULL;
 }
 
+/* Without fine levels a coarsest-level solver other than hypre's BoomerAMG, or a
+ * nested Krylov solver, is applied directly: hypre's outer iteration never runs. */
+bool
+hypredrv_MGRSolveBypassesHypre(const MGR_args *args)
+{
+   if (args->num_active_levels != 0) return false;
+   if (args->csolver && args->csolver_type != 0) return true;
+   return !args->csolver && args->coarsest_level.krylov &&
+          args->coarsest_level.krylov->runtime;
+}
+
 HYPRE_Int
 hypredrv_MGRSolve(MGR_args *args, HYPRE_Solver parent, HYPRE_ParCSRMatrix A,
                   HYPRE_ParVector b, HYPRE_ParVector x)
@@ -698,17 +709,15 @@ hypredrv_MGRSolve(MGR_args *args, HYPRE_Solver parent, HYPRE_ParCSRMatrix A,
    /* Native scalar MGR unconditionally queries AMG statistics on its coarse
     * handle, even for ILU/FSAI/Schwarz or nested Krylov. Use the bound solver
     * directly when the admitted hierarchy has no fine levels. */
-   if (args->num_active_levels == 0)
+   if (hypredrv_MGRSolveBypassesHypre(args))
    {
-      if (args->csolver && args->csolver_type != 0)
+      if (args->csolver)
       {
          const MGRCoarseSolverOps *ops = MGRCoarseSolverOperations(args->csolver_type);
          return ops->solve(args->csolver, A, b, x);
       }
-      if (!args->csolver && args->coarsest_level.krylov &&
-          args->coarsest_level.krylov->runtime)
-         return hypredrv_MGRBaseParSolverSolve((HYPRE_Solver)args->coarsest_level.krylov,
-                                               A, b, x);
+      return hypredrv_MGRBaseParSolverSolve((HYPRE_Solver)args->coarsest_level.krylov, A,
+                                            b, x);
    }
    return HYPRE_MGRSolve(parent, A, b, x);
 }

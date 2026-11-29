@@ -992,6 +992,42 @@ hypredrv_AMGSetDofFunc(const AMG_args *args, const IntArray *dofmap, HYPRE_Solve
 }
 
 /*-----------------------------------------------------------------------------
+ * hypredrv_AMGSupportsDevice
+ *-----------------------------------------------------------------------------*/
+
+int
+hypredrv_AMGSupportsDevice(const AMG_args *args, char *reason, size_t reason_size)
+{
+   if (!args) return 1;
+
+   /* hypre runs the down, up and coarsest cycle types (AMGApplySweepCounts); the
+    * global `type` only seeds them. Several types exist on the host only: 0, 5 and
+    * 10 segfault on device data, and 1 and 2 cannot be selected from the input. */
+   const AMGrlx_args *rlx    = &args->relaxation;
+   const HYPRE_Int    used[] = {rlx->down_type, rlx->up_type, rlx->coarse_type};
+   for (size_t i = 0; i < sizeof(used) / sizeof(used[0]); i++)
+   {
+      if (used[i] == 0 || used[i] == 1 || used[i] == 2 || used[i] == 5 || used[i] == 10)
+      {
+         hypredrv_FormatReason(
+            reason, reason_size, "BoomerAMG %s relaxation type %d is not ported to GPUs",
+            i == 0 ? "down-cycle" : (i == 1 ? "up-cycle" : "coarsest"), (int)used[i]);
+         return 0;
+      }
+   }
+
+   int interp_type = args->interpolation.prolongation_type;
+   if (interp_type == 8 || interp_type == 9)
+   {
+      hypredrv_FormatReason(reason, reason_size,
+                            "BoomerAMG interpolation type %d is not ported to GPUs",
+                            interp_type);
+      return 0;
+   }
+   return 1;
+}
+
+/*-----------------------------------------------------------------------------
  * AMGCreate
  *-----------------------------------------------------------------------------*/
 

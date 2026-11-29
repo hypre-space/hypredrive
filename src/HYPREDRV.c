@@ -1103,6 +1103,12 @@ HYPREDRV_LinearSolverSetRelativeTol(HYPREDRV_t hypredrv, double tol)
    /* Persist in the arguments so solvers created later use it too. */
    hypredrv_SolverArgsSetRelativeTol(hypredrv->iargs->solver_method,
                                      &hypredrv->iargs->solver, tol);
+   /* A ParCSR method used as a solver keeps its stopping options with the method. */
+   if (hypredrv_SolverMethodUsesPrecon(hypredrv->iargs->solver_method))
+   {
+      hypredrv_PreconArgsSetTolerance(hypredrv->iargs->precon_method,
+                                      &hypredrv->iargs->precon, tol);
+   }
    /* Update the live solver, if any (it stays valid across reuse cycles). */
    hypredrv_SolverSetRelativeTol(hypredrv->solver, tol);
 

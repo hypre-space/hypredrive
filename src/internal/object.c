@@ -447,6 +447,8 @@ ReleasePrecon(hypredrv_t *hypredrv)
 {
    if (hypredrv->precon)
    {
+      /* A ParCSR method used as a solver borrows the object about to be freed. */
+      hypredrv_SolverBindPrecon(hypredrv->solver, NULL);
       hypredrv_PreconDestroy(&hypredrv->precon, hypredrv->stats,
                              hypredrv_StatsGetLinearSystemID(hypredrv->stats) + 1);
    }
@@ -1289,6 +1291,7 @@ hypredrv_ObjectPreconCreate(hypredrv_t *hypredrv)
       hypredrv_PreconCreate(hypredrv->comm, hypredrv->iargs->precon_method,
                             &hypredrv->iargs->precon, hypredrv->dofmap, hypredrv->vec_nn,
                             &hypredrv->precon, hypredrv->stats, next_ls_id, &precon_ops);
+      hypredrv_SolverBindPrecon(hypredrv->solver, hypredrv->precon);
       if (!hypredrv_ErrorCodeActive() && hypredrv->precon &&
           hypredrv->iargs->precon_method == PRECON_BOOMERAMG)
       {

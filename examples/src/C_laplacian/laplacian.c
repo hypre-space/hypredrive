@@ -917,7 +917,9 @@ main(int argc, char *argv[])
    if (params.yaml_file)
    {
       HYPRE_Int n_print       = (params.verbose >= 1) ? 2 : 0;
-      HYPRE_Int n_iface       = (params.matrix_type != LAPLACIAN_IJ) ? 2 : 0;
+      /* Every -m value is pinned, IJ included: an IJ system must not be attached to
+       * an interface the file selected for Struct or SStruct objects. */
+      HYPRE_Int n_iface       = 2;
       HYPRE_Int hypredrv_argc = 1 + params.hypredrv_argc + n_print + n_iface;
       char     *hypredrv_argv[hypredrv_argc];
       HYPRE_Int next        = 0;

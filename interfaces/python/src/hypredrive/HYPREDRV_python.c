@@ -298,11 +298,19 @@ HYPREDRV_PythonGetMatrixRowRange(HYPREDRV_t hypredrv, int64_t *row_start,
    HYPRE_Matrix mat  = NULL;
    uint32_t     code = HYPREDRV_LinearSystemGetMatrix(hypredrv, &mat);
    if (code) return code;
-   /* Only an IJ handle may be read as an IJ matrix. */
+   /* Only an IJ handle may be read as an IJ matrix. A Struct/SStruct matrix is a valid
+    * attachment with no IJ row range: report the empty range, not an error, so the
+    * attachment that already took effect does not look like a failed one. */
    code =
       hypredrv_BridgeRequireIJ(HYPREDRV_LinearSystemCopySolutionValues(hypredrv, 0, NULL),
                                HYPREDRV_ErrorCodeClear);
-   if (code) return code;
+   if (code)
+   {
+      HYPREDRV_ErrorCodeClear();
+      *row_start = 0;
+      *row_end   = -1;
+      return HYPREDRV_SUCCESS;
+   }
    HYPRE_BigInt ilower = 0, iupper = -1, jlower = 0, jupper = -1;
    if (!mat || HYPRE_IJMatrixGetLocalRange((HYPRE_IJMatrix)mat, &ilower, &iupper, &jlower,
                                            &jupper))

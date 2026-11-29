@@ -10,22 +10,13 @@
 Unreleased
 
 - Add the Rust interface (#268)
-- Add HYPREDRV_LinearSolverSetRelativeTol to update the Krylov tolerance between solves (#269)
+- Add public API to update the Krylov tolerance between solves (#269)
 - Expose every public HYPREDRV_ API in all language interfaces (#270)
 - Fix MGR issues (#267)
 - Improve CI caching and cache cleanup (#271)
-- Add Struct and SStruct support through linear_system.interface, with the
-  PFMG, SMG, SysPFMG, Split and SSAMG methods as standalone solvers and preconditioners
-  (requires hypre >= 3.0.0)
-- Run the Struct and SStruct methods on GPUs (general.exec_policy: device)
-- Use the ParCSR preconditioner methods (amg, mgr, ilu, fsai, ams, ads, schwarz) and the
-  jacobi and gauss-seidel aliases as standalone solvers under the solver keyword
-- Fix the jacobi preconditioner alias on GPUs, which used a host-only relaxation, and
-  reject host-only BoomerAMG relaxation types when running on the device
-- Fix a division by zero in the statistics summary that trapped when floating-point
-  exceptions are enabled
-- Accept preconditioner: none
-- Build Struct, SStruct and multi-part AMR systems in the laplacian example
+- Add Struct and SStruct support through (#ABC)
+
+#====================================
 
 Version 0.4.0 released 2026/11/11
 

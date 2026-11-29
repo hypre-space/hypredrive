@@ -2074,6 +2074,8 @@ extern "C"
     * criteria (minimum iterations, non-L2 norm, relative change, residual or
     * convergence-factor tolerances) keep those criteria.
     * Use the same tolerance on every rank participating in the solve.
+    * A Split solver set up with a zero tolerance keeps iterating up to max_iter
+    * until its next setup, because hypre prepares its stopping test there.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param tol      New relative tolerance, in [0, 1).

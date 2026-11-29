@@ -153,6 +153,7 @@ set(_hypredrv_build_caliper_dir "")
 set(HYPREDRV_CONFIG_NEEDS_ZLIB OFF)
 set(HYPREDRV_CONFIG_NEEDS_MPI OFF)
 set(HYPREDRV_CONFIG_ENABLE_FORTRAN ${HYPREDRV_ENABLE_FORTRAN})
+set(HYPREDRV_CONFIG_ENABLE_CXX ${HYPREDRV_ENABLE_CPP})
 
 function(_hypredrv_make_package_relative_list out_var)
     set(_result "")

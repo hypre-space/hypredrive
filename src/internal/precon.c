@@ -665,14 +665,20 @@ hypredrv_PreconGetStopping(const HYPRE_Precon precon, HYPRE_Int *max_iter,
 /* Hypre reads the tolerance when the method is created, so a change reaches both
  * the stored arguments (used when the method is recreated) and the live object. */
 void
-hypredrv_PreconSetTolerance(HYPRE_Precon precon, HYPRE_Real tolerance)
+hypredrv_PreconArgsSetTolerance(precon_t method, precon_args *args, HYPRE_Real tolerance)
 {
-   if (!precon || !precon->args) return;
-   precon_args *args   = precon->args;
-   precon_t     method = precon->method;
+   if (!args) return;
 #define PRECON_SET_TOLERANCE(_a) (_a).tolerance = tolerance
    PRECON_WITH_STOPPING(args, PRECON_SET_TOLERANCE)
 #undef PRECON_SET_TOLERANCE
+}
+
+void
+hypredrv_PreconSetTolerance(HYPRE_Precon precon, HYPRE_Real tolerance)
+{
+   if (!precon || !precon->args) return;
+   precon_t method = precon->method;
+   hypredrv_PreconArgsSetTolerance(method, precon->args, tolerance);
    if (!precon->main) return;
    switch (method)
    {
@@ -736,6 +742,13 @@ hypredrv_PreconGetNumIterations(HYPRE_Precon precon, HYPRE_Int *iterations)
          ierr = HYPRE_BoomerAMGGetNumIterations(precon->main, iterations);
          break;
       case PRECON_MGR:
+         /* When the solve applies the coarsest-level solver directly
+          * (hypredrv_MGRSolve), hypre's outer MGR iteration never runs. */
+         if (precon->args && hypredrv_MGRSolveBypassesHypre(&precon->args->mgr))
+         {
+            *iterations = precon->setup_called ? 1 : 0;
+            break;
+         }
          ierr = HYPRE_MGRGetNumIterations(precon->main, iterations);
          break;
       case PRECON_ILU:
@@ -1164,6 +1177,10 @@ static int
 PreconNestedKrylovMGRSupportsDevice(const NestedKrylov_args *args, char *reason,
                                     size_t reason_size, int depth)
 {
+   if (args && args->has_precon && args->precon_method == PRECON_BOOMERAMG)
+   {
+      return hypredrv_AMGSupportsDevice(&args->precon.amg, reason, reason_size);
+   }
    if (!args || !args->has_precon || args->precon_method != PRECON_MGR)
    {
       return 1;
@@ -1193,6 +1210,15 @@ PreconMGRSupportsDeviceAtDepth(const MGR_args *args, char *reason, size_t reason
    {
       const MGRfrlx_args *frelax = &args->level[level].f_relaxation;
       const MGRgrlx_args *grelax = &args->level[level].g_relaxation;
+
+      /* The union holds the AMG arguments only while AMG is the selected solver. */
+      if ((!frelax->use_krylov && frelax->type == 2 &&
+           !hypredrv_AMGSupportsDevice(&frelax->amg, reason, reason_size)) ||
+          (!grelax->use_krylov && grelax->type == 20 &&
+           !hypredrv_AMGSupportsDevice(&grelax->amg, reason, reason_size)))
+      {
+         return 0;
+      }
 
       if (args->level[level].matched_f_backsolve)
       {
@@ -1243,6 +1269,11 @@ PreconMGRSupportsDeviceAtDepth(const MGR_args *args, char *reason, size_t reason
       }
    }
 
+   if (!args->coarsest_level.use_krylov && args->coarsest_level.type == 0 &&
+       !hypredrv_AMGSupportsDevice(&args->coarsest_level.amg, reason, reason_size))
+   {
+      return 0;
+   }
    return PreconNestedKrylovMGRSupportsDevice(args->coarsest_level.krylov, reason,
                                               reason_size, depth);
 }
@@ -1256,36 +1287,10 @@ hypredrv_PreconSupportsDevice(precon_t precon_method, const precon_args *args,
       return 1;
    }
 
-   if (precon_method == PRECON_BOOMERAMG)
+   if (precon_method == PRECON_BOOMERAMG &&
+       !hypredrv_AMGSupportsDevice(&args->amg, reason, reason_size))
    {
-      /* Relaxation types hypre implements on the host only. type < 0 selects the
-       * down/up types, and coarse_type is the coarsest-level solver. */
-      const AMGrlx_args *rlx    = &args->amg.relaxation;
-      const HYPRE_Int    used[] = {rlx->type >= 0 ? rlx->type : rlx->down_type,
-                                rlx->type >= 0 ? rlx->type : rlx->up_type,
-                                rlx->coarse_type};
-      for (size_t i = 0; i < sizeof(used) / sizeof(used[0]); i++)
-      {
-         /* Types 1 and 2 cannot be selected from the input; 0, 5 and 10 segfault
-          * on device data. */
-         if (used[i] == 0 || used[i] == 1 || used[i] == 2 || used[i] == 5 ||
-             used[i] == 10)
-         {
-            hypredrv_FormatReason(reason, reason_size,
-                                  "BoomerAMG relaxation type %d is not ported to GPUs",
-                                  (int)used[i]);
-            return 0;
-         }
-      }
-
-      int interp_type = args->amg.interpolation.prolongation_type;
-      if (interp_type == 8 || interp_type == 9)
-      {
-         hypredrv_FormatReason(reason, reason_size,
-                               "BoomerAMG interpolation type %d is not ported to GPUs",
-                               interp_type);
-         return 0;
-      }
+      return 0;
    }
 
    if (precon_method == PRECON_MGR &&

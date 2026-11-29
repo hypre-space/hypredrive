@@ -18,6 +18,7 @@
 
 #include "HYPRE.h"
 #include "HYPREDRV.h"
+#include "internal/algebra.h"
 #include "internal/args.h"
 #include "internal/bridge_interface.h"
 #include "internal/compatibility.h"
@@ -1096,6 +1097,145 @@ test_sstruct_split(void)
       DIRECT_SPLIT, 0, 8, 1.0e-8, 500);
 }
 
+/* hypre's Split builds the residual workspace of its stopping test only for a
+ * positive tolerance, so raising a zero tolerance takes effect at the next setup. */
+static void
+test_sstruct_split_zero_tolerance_raised(void)
+{
+   TestSStructSystem sys;
+   test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &sys);
+   HYPREDRV_t obj = structured_create(
+      YAML_SSTRUCT("solver:\n  split:\n    relative_tol: 0.0\n    max_iter: 300\n"));
+   sstruct_attach(obj, &sys, 1);
+   structured_solve(obj);
+   ASSERT_EQ(structured_query(obj).iters, 300);
+
+   /* A second change before the apply must not reach the live object either. */
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-4));
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-6));
+   ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(sys.x, 0.0), 0);
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+   StructuredResult kept = structured_query(obj);
+   ASSERT_EQ(kept.iters, 300);
+   ASSERT_TRUE(kept.converged && kept.norm <= 1.0e-6);
+
+   ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(sys.x, 0.0), 0);
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+   StructuredResult stopped = structured_query(obj);
+   ASSERT_TRUE(stopped.iters > 0 && stopped.iters < 300);
+   ASSERT_TRUE(stopped.converged && stopped.norm <= 1.0e-6);
+   structured_destroy(&obj);
+   test_sstruct_system_destroy(&sys);
+}
+
+#ifdef HYPRE_USING_GPU
+/* A preset is checked like parsed input: an unstructured SSAMG interpolation is
+ * rejected on device before the live solver is retired. */
+static void
+test_sstruct_preset_device_check(void)
+{
+   ASSERT_EQ(HYPREDRV_SolverPresetRegister("ssamg-unstructured-device",
+                                           "ssamg:\n  interp_type: unstructured\n", NULL),
+             ERROR_NONE);
+   TestSStructSystem sys;
+   test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &sys);
+   HYPREDRV_t obj = structured_create(YAML_SSTRUCT("solver: ssamg\n"));
+   sstruct_attach(obj, &sys, 1);
+   STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+   STRUCTURED_FAILS(HYPREDRV_InputArgsSetSolverPreset(obj, "ssamg-unstructured-device"));
+   ASSERT_NOT_NULL(obj->solver); /* untouched by the rejected preset */
+   STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+   ASSERT_TRUE(structured_query(obj).converged);
+   structured_destroy(&obj);
+   test_sstruct_system_destroy(&sys);
+}
+#endif
+
+/* Layout checks that look inside the SStruct objects: vectors on the same boxes
+ * with different ghost widths, and a matrix coupling only different variables
+ * (no diagonal blocks), whose memory location still follows from its blocks. */
+static HYPRE_SStructGrid
+layout_grid(int ghost_width)
+{
+   HYPRE_Int lo[2] = {0, 0}, hi[2] = {3, 3};
+   HYPRE_Int ghosts[6] = {ghost_width, ghost_width, ghost_width, ghost_width, 0, 0};
+   HYPRE_SStructVariable vars[2] = {HYPRE_SSTRUCT_VARIABLE_CELL,
+                                    HYPRE_SSTRUCT_VARIABLE_CELL};
+   HYPRE_SStructGrid     grid    = NULL;
+   ASSERT_EQ(HYPRE_SStructGridCreate(MPI_COMM_WORLD, 2, 1, &grid), 0);
+   ASSERT_EQ(HYPRE_SStructGridSetExtents(grid, 0, lo, hi), 0);
+   ASSERT_EQ(HYPRE_SStructGridSetVariables(grid, 0, 2, vars), 0);
+   ASSERT_EQ(HYPRE_SStructGridSetNumGhost(grid, ghosts), 0);
+   ASSERT_EQ(HYPRE_SStructGridAssemble(grid), 0);
+   return grid;
+}
+
+static HYPRE_SStructVector
+layout_vector(HYPRE_SStructGrid grid)
+{
+   HYPRE_SStructVector vector = NULL;
+   ASSERT_EQ(HYPRE_SStructVectorCreate(MPI_COMM_WORLD, grid, &vector), 0);
+   ASSERT_EQ(HYPRE_SStructVectorSetObjectType(vector, HYPRE_SSTRUCT), 0);
+   ASSERT_EQ(HYPRE_SStructVectorInitialize(vector), 0);
+   ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(vector, 1.0), 0);
+   ASSERT_EQ(HYPRE_SStructVectorAssemble(vector), 0);
+   return vector;
+}
+
+static void
+test_sstruct_layout_checks(void)
+{
+   int size = 1;
+   MPI_Comm_size(MPI_COMM_WORLD, &size);
+   if (size != 1) return; /* one box on one rank keeps the layout explicit */
+
+   HYPRE_SStructGrid   narrow_grid = layout_grid(1), wide_grid = layout_grid(3);
+   HYPRE_SStructVector b = layout_vector(narrow_grid), x = layout_vector(narrow_grid);
+   HYPRE_SStructVector wide = layout_vector(wide_grid);
+   ASSERT_TRUE(hypredrv_AlgebraVectorsMismatch(HYPREDRV_INTERFACE_SSTRUCT,
+                                               (HYPRE_Vector)b, (HYPRE_Vector)x) == NULL);
+   const char *problem = hypredrv_AlgebraVectorsMismatch(
+      HYPREDRV_INTERFACE_SSTRUCT, (HYPRE_Vector)b, (HYPRE_Vector)wide);
+   ASSERT_NOT_NULL(problem);
+   ASSERT_NOT_NULL(strstr(problem, "ghost"));
+
+   /* Variable i couples to variable 1 - i only. */
+   HYPRE_Int            lo[2] = {0, 0}, hi[2] = {3, 3}, offset[2] = {0, 0}, entry = 0;
+   HYPRE_Complex        values[16];
+   HYPRE_SStructGraph   graph = NULL;
+   HYPRE_SStructMatrix  A     = NULL;
+   HYPRE_SStructStencil stencil[2];
+   for (int i = 0; i < 16; i++) values[i] = 1.0;
+   ASSERT_EQ(HYPRE_SStructGraphCreate(MPI_COMM_WORLD, narrow_grid, &graph), 0);
+   ASSERT_EQ(HYPRE_SStructGraphSetObjectType(graph, HYPRE_SSTRUCT), 0);
+   for (int var = 0; var < 2; var++)
+   {
+      ASSERT_EQ(HYPRE_SStructStencilCreate(2, 1, &stencil[var]), 0);
+      ASSERT_EQ(HYPRE_SStructStencilSetEntry(stencil[var], 0, offset, 1 - var), 0);
+      ASSERT_EQ(HYPRE_SStructGraphSetStencil(graph, 0, var, stencil[var]), 0);
+   }
+   ASSERT_EQ(HYPRE_SStructGraphAssemble(graph), 0);
+   ASSERT_EQ(HYPRE_SStructMatrixCreate(MPI_COMM_WORLD, graph, &A), 0);
+   ASSERT_EQ(HYPRE_SStructMatrixSetObjectType(A, HYPRE_SSTRUCT), 0);
+   ASSERT_EQ(HYPRE_SStructMatrixInitialize(A), 0);
+   for (int var = 0; var < 2; var++)
+      ASSERT_EQ(HYPRE_SStructMatrixSetBoxValues(A, 0, lo, hi, var, 1, &entry, values), 0);
+   ASSERT_EQ(HYPRE_SStructMatrixAssemble(A), 0);
+   ASSERT_TRUE(hypredrv_AlgebraMatrixVectorMismatch(
+                  HYPREDRV_INTERFACE_SSTRUCT, (HYPRE_Matrix)A, (HYPRE_Vector)b) == NULL);
+
+   HYPRE_SStructMatrixDestroy(A);
+   HYPRE_SStructGraphDestroy(graph);
+   for (int var = 0; var < 2; var++) HYPRE_SStructStencilDestroy(stencil[var]);
+   HYPRE_SStructVectorDestroy(wide);
+   HYPRE_SStructVectorDestroy(x);
+   HYPRE_SStructVectorDestroy(b);
+   HYPRE_SStructGridDestroy(wide_grid);
+   HYPRE_SStructGridDestroy(narrow_grid);
+}
+
 static void
 test_sstruct_ssamg(void)
 {
@@ -1384,6 +1524,11 @@ main(int argc, char **argv)
    RUN_TEST(test_struct_incompatible_layouts);
    RUN_TEST(test_sstruct_syspfmg);
    RUN_TEST(test_sstruct_split);
+   RUN_TEST(test_sstruct_split_zero_tolerance_raised);
+   RUN_TEST(test_sstruct_layout_checks);
+#ifdef HYPRE_USING_GPU
+   RUN_TEST(test_sstruct_preset_device_check);
+#endif
    RUN_TEST(test_sstruct_ssamg);
    RUN_TEST(test_sstruct_scalar_and_options);
    RUN_TEST(test_sstruct_early_exits);

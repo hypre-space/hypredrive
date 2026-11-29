@@ -261,6 +261,7 @@ DropActivePrecon(hypredrv_t *hypredrv, const char *discard_reason)
 
    if (hypredrv->precon) /* GCOVR_EXCL_BR_LINE */
    {
+      hypredrv_SolverBindPrecon(hypredrv->solver, NULL);
       hypredrv_PreconDestroy(&hypredrv->precon, hypredrv->stats,
                              hypredrv_StatsGetLinearSystemID(hypredrv->stats) + 1);
    }
@@ -1562,6 +1563,23 @@ hypredrv_InputArgsSetPreset(hypredrv_t *hypredrv, hypredrv_PresetKind kind,
       iargs = created = InputArgsCreate(hypredrv->lib_mode, hypredrv->iface);
    if (!hypredrv_ErrorCodeActive())
       PresetPrepareReplacement(hypredrv, iargs, kind, preset, &repl);
+   if (!hypredrv_ErrorCodeActive() && hypredrv_InterfaceIsStructured(hypredrv->iface))
+   {
+      /* The proposed configuration must pass the checks parsing applies, or the
+       * live solver would be retired for a configuration that cannot be created. */
+      input_args proposed = *iargs;
+      if (kind == HYPREDRV_PRESET_PRECON)
+      {
+         proposed.precon_method = (precon_t)repl.method;
+         proposed.precon        = repl.precon;
+      }
+      else
+      {
+         proposed.solver_method = (solver_t)repl.method;
+         proposed.solver        = repl.solver;
+      }
+      InterfaceCheckStructuredFeatures(&proposed, hypredrv->iface);
+   }
 
    int selection[] = {
       (int)kind, repl.method,

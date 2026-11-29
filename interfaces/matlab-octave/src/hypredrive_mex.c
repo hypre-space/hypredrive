@@ -941,6 +941,31 @@ HYPREDRV_MatlabArgDriver(const mxArray *arg)
    return (HYPREDRV_t)HYPREDRV_MatlabArgEntry(arg, HYPREDRV_MATLAB_KIND_DRIVER)->ptr;
 }
 
+/* Registered matrices and vectors are IJ objects, and a borrowed handle has the type
+ * of its driver's interface. Reading or attaching one where the interface differs
+ * would use a handle of another family, so the driver is probed first. */
+static HYPREDRV_t
+HYPREDRV_MatlabDriverById(uint64_t id)
+{
+   for (size_t i = 0; i < HYPREDRV_matlab_count; i++)
+   {
+      if (HYPREDRV_matlab_table[i].id == id &&
+          HYPREDRV_matlab_table[i].kind == HYPREDRV_MATLAB_KIND_DRIVER)
+      {
+         return (HYPREDRV_t)HYPREDRV_matlab_table[i].ptr;
+      }
+   }
+   return NULL;
+}
+
+static void
+HYPREDRV_MatlabRequireIJDriver(HYPREDRV_t drv)
+{
+   if (!drv) return;
+   HD_CHECK(hypredrv_BridgeRequireIJ(
+      HYPREDRV_LinearSystemCopySolutionValues(drv, 0, NULL), HYPREDRV_ErrorCodeClear));
+}
+
 /* Matrix/vector argument for driver `drv_arg` (NULL: no driver). An empty array
  * means NULL when allow_null is set. Returns NULL for the empty case and stores
  * the handle id (0 for NULL) in *id_out when given; callers record the id in a
@@ -964,6 +989,16 @@ HYPREDRV_MatlabArgObject(const mxArray *arg, int kind, const mxArray *drv_arg,
    {
       HYPREDRV_MatlabFail("hypredrive:InvalidHandle",
                           "a handle borrowed from one driver cannot be given to another");
+   }
+   if (e->owned)
+   {
+      /* An IJ object goes only to a driver on the IJ interface. */
+      if (drv_arg) HYPREDRV_MatlabRequireIJDriver(HYPREDRV_MatlabArgDriver(drv_arg));
+   }
+   else if (!drv_arg)
+   {
+      /* A borrowed object read without its driver is read as an IJ object. */
+      HYPREDRV_MatlabRequireIJDriver(HYPREDRV_MatlabDriverById(e->owner));
    }
    if (id_out)
    {

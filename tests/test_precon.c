@@ -4624,6 +4624,49 @@ test_PreconSupportsDevice(void)
       hypredrv_PreconSupportsDevice(PRECON_BOOMERAMG, &args, reason, sizeof(reason)));
    ASSERT_NOT_NULL(strstr(reason, "interpolation type 8"));
 
+   /* hypre runs the down, up and coarsest cycle types; the global type does not
+    * mask a host-only one among them. */
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+   args.amg.relaxation.type      = 7;
+   args.amg.relaxation.down_type = 0;
+   ASSERT_FALSE(
+      hypredrv_PreconSupportsDevice(PRECON_BOOMERAMG, &args, reason, sizeof(reason)));
+   ASSERT_NOT_NULL(strstr(reason, "down-cycle relaxation type 0"));
+   args.amg.relaxation.down_type = 18;
+   args.amg.relaxation.up_type   = 10;
+   ASSERT_FALSE(
+      hypredrv_PreconSupportsDevice(PRECON_BOOMERAMG, &args, reason, sizeof(reason)));
+   ASSERT_NOT_NULL(strstr(reason, "up-cycle relaxation type 10"));
+   args.amg.relaxation.up_type     = 18;
+   args.amg.relaxation.coarse_type = 5;
+   ASSERT_FALSE(
+      hypredrv_PreconSupportsDevice(PRECON_BOOMERAMG, &args, reason, sizeof(reason)));
+   ASSERT_NOT_NULL(strstr(reason, "coarsest relaxation type 5"));
+   args.amg.relaxation.coarse_type = 9;
+   args.amg.relaxation.type        = 0; /* only seeds the cycle types */
+   ASSERT_TRUE(
+      hypredrv_PreconSupportsDevice(PRECON_BOOMERAMG, &args, reason, sizeof(reason)));
+
+   /* AMG nested in MGR (F-relaxation, global relaxation, coarsest level) and in a
+    * nested Krylov preconditioner is checked with the same rules. */
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &args);
+   args.mgr.num_levels                       = 2;
+   args.mgr.level[0].f_relaxation.type       = 2;
+   args.mgr.level[0].f_relaxation.use_krylov = 0;
+   hypredrv_AMGSetDefaultArgs(&args.mgr.level[0].f_relaxation.amg);
+   args.mgr.level[0].f_relaxation.amg.relaxation.down_type = 0;
+   ASSERT_FALSE(hypredrv_PreconSupportsDevice(PRECON_MGR, &args, reason, sizeof(reason)));
+   ASSERT_NOT_NULL(strstr(reason, "down-cycle relaxation type 0"));
+
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &args);
+   args.mgr.num_levels                = 2;
+   args.mgr.coarsest_level.type       = 0;
+   args.mgr.coarsest_level.use_krylov = 0;
+   hypredrv_AMGSetDefaultArgs(&args.mgr.coarsest_level.amg);
+   args.mgr.coarsest_level.amg.relaxation.coarse_type = 10;
+   ASSERT_FALSE(hypredrv_PreconSupportsDevice(PRECON_MGR, &args, reason, sizeof(reason)));
+   ASSERT_NOT_NULL(strstr(reason, "coarsest relaxation type 10"));
+
    hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &args);
    args.mgr.interp_sweeps = 1;
    ASSERT_FALSE(hypredrv_PreconSupportsDevice(PRECON_MGR, &args, reason, sizeof(reason)));
@@ -4701,6 +4744,12 @@ test_PreconSupportsDevice(void)
    ASSERT_FALSE(hypredrv_PreconSupportsDevice(PRECON_MGR, &args, reason,
                                                sizeof(reason)));
    ASSERT_NOT_NULL(strstr(reason, "symmetric diagonal"));
+
+   nested_krylov.precon_method = PRECON_BOOMERAMG;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &nested_krylov.precon);
+   nested_krylov.precon.amg.relaxation.up_type = 5;
+   ASSERT_FALSE(hypredrv_PreconSupportsDevice(PRECON_MGR, &args, reason, sizeof(reason)));
+   ASSERT_NOT_NULL(strstr(reason, "up-cycle relaxation type 5"));
 }
 
 /* AMS create + operator injection + destroy (no setup: a 1x1 system has no

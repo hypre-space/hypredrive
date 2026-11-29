@@ -539,6 +539,10 @@ test_status_and_stopping(void)
       solve(obj);
       r = query(obj);
       ASSERT_TRUE(r.iters >= 1 && r.iters <= methods[i].max_iter);
+#if HYPRE_CHECK_MIN_VERSION(22500, 0) && !defined(HYPRE_USING_GPU)
+      /* FSAI never stops early: a counter stuck at one would pass the range above. */
+      if (strstr(methods[i].yaml, "fsai")) ASSERT_EQ(r.iters, methods[i].max_iter);
+#endif
       ASSERT_TRUE(r.converged);
       ASSERT_EQ_DOUBLE(r.norm, system_residual(&sys, sys.x), 1.0e-12);
       finish(&obj);
@@ -750,6 +754,104 @@ test_scaling(void)
    system_destroy(&sys);
 }
 
+/* A tolerance set before the solver exists is the one the solve uses. */
+static void
+test_set_relative_tol_before_create(void)
+{
+   System sys;
+   system_create(24, &sys);
+   HYPREDRV_t obj = object_create(
+      YAML_HEAD "solver:\n  amg:\n    max_iter: 100\n    tolerance: 1.0e-3\n");
+   attach(obj, &sys);
+   OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-10));
+   solve(obj);
+   Result r = query(obj);
+   ASSERT_TRUE(r.converged && r.norm <= 1.0e-10);
+   finish(&obj);
+   system_destroy(&sys);
+}
+
+/* Destroying the preconditioner object the solver borrows must not leave the
+ * solver pointing at freed memory, and a new one is bound when it is created. Run
+ * under valgrind or a sanitizer to see a stale access. */
+static void
+test_precon_destroy_unbinds_solver(void)
+{
+   System sys;
+   system_create(24, &sys);
+   HYPREDRV_t obj = object_create(
+      YAML_HEAD "solver:\n  amg:\n    max_iter: 100\n    tolerance: 1.0e-3\n");
+   attach(obj, &sys);
+   solve(obj);
+   Result loose = query(obj);
+   ASSERT_TRUE(loose.converged && loose.norm <= 1.0e-3);
+
+   OK(HYPREDRV_PreconDestroy(obj));
+   OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-10));
+   /* No method object is bound: setup and apply say so instead of doing nothing. */
+   FAILS(HYPREDRV_LinearSolverSetup(obj));
+   FAILS(HYPREDRV_LinearSolverApply(obj));
+   OK(HYPREDRV_PreconCreate(obj));
+   set_guess(&sys, 0.0);
+   OK(HYPREDRV_LinearSolverSetup(obj));
+   OK(HYPREDRV_LinearSolverApply(obj));
+   Result tight = query(obj);
+   ASSERT_TRUE(tight.converged && tight.norm <= 1.0e-10);
+   finish(&obj);
+   system_destroy(&sys);
+}
+
+/* Without reduction levels MGR applies its coarsest-level solver once per solve:
+ * the reported count is what ran, not hypre's unused outer count. */
+static void
+test_mgr_without_levels_reports_one_application(void)
+{
+   System sys;
+   system_create(24, &sys);
+   HYPREDRV_t obj =
+      object_create(YAML_HEAD "solver:\n  mgr:\n    max_iter: 15\n    tolerance: 0.0\n"
+                              "    coarsest_level:\n      ilu:\n        max_iter: 1\n");
+   attach(obj, &sys);
+   OK(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, (int)(sys.last - sys.first + 1), 1));
+   solve(obj);
+   Result r = query(obj);
+   ASSERT_EQ(r.iters, 1);
+   ASSERT_FALSE(r.converged);
+   ASSERT_EQ_DOUBLE(r.norm, system_residual(&sys, sys.x), 1.0e-12);
+   finish(&obj);
+   system_destroy(&sys);
+}
+
+/* With an AMG coarsest-level solver and no reduction levels the solve goes through
+ * hypre, and its count is the one reported. */
+static void
+test_mgr_without_levels_amg_counts_iterations(void)
+{
+   System sys;
+   system_create(24, &sys);
+   HYPREDRV_t obj =
+      object_create(YAML_HEAD "solver:\n  mgr:\n    max_iter: 5\n    tolerance: 0.0\n"
+                              "    coarsest_level:\n      amg:\n        max_iter: 1\n");
+   attach(obj, &sys);
+   OK(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, (int)(sys.last - sys.first + 1), 1));
+   solve(obj);
+   Result r = query(obj);
+   finish(&obj);
+
+   /* hypre reports one iteration: the result is that of one AMG cycle. */
+   ASSERT_EQ(r.iters, 1);
+#ifndef HYPRE_USING_GPU /* GPU setups draw random numbers */
+   set_guess(&sys, 0.0);
+   obj =
+      object_create(YAML_HEAD "solver:\n  amg:\n    max_iter: 1\n    tolerance: 0.0\n");
+   attach(obj, &sys);
+   solve(obj);
+   ASSERT_EQ_DOUBLE(query(obj).norm, r.norm, 1.0e-10);
+   finish(&obj);
+#endif
+   system_destroy(&sys);
+}
+
 static void
 test_rejected_inputs_at_setup(void)
 {
@@ -762,6 +864,21 @@ test_rejected_inputs_at_setup(void)
    HYPREDRV_t obj = object_create(YAML_HEAD "solver: amg\n");
    attach(obj, &sys);
    OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)other.A));
+   OK(HYPREDRV_LinearSolverCreate(obj));
+   FAILS(HYPREDRV_LinearSolverSetup(obj));
+   OK(HYPREDRV_LinearSolverDestroy(obj));
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   system_destroy(&other);
+
+   /* A distinct matrix on one rank is a collective failure, not an abort. */
+   int rank = 0, size = 1;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   MPI_Comm_size(MPI_COMM_WORLD, &size);
+   system_create(24, &other);
+   obj = object_create(YAML_HEAD "solver: amg\n");
+   attach(obj, &sys);
+   if (rank == size - 1)
+      OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)other.A));
    OK(HYPREDRV_LinearSolverCreate(obj));
    FAILS(HYPREDRV_LinearSolverSetup(obj));
    OK(HYPREDRV_LinearSolverDestroy(obj));
@@ -799,6 +916,10 @@ main(int argc, char **argv)
    RUN_TEST(test_repeated_setup);
    RUN_TEST(test_scaling);
    RUN_TEST(test_jacobi_sweeps);
+   RUN_TEST(test_set_relative_tol_before_create);
+   RUN_TEST(test_precon_destroy_unbinds_solver);
+   RUN_TEST(test_mgr_without_levels_reports_one_application);
+   RUN_TEST(test_mgr_without_levels_amg_counts_iterations);
    RUN_TEST(test_rejected_inputs_at_setup);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
    MPI_Finalize();

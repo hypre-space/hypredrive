@@ -660,7 +660,10 @@ class HypreDrive:
     #
     # HYPRE_Matrix / HYPRE_Vector arguments are opaque pointers passed as
     # Python ints (the address of a HYPRE_IJMatrix / HYPRE_IJVector, e.g.
-    # ``ctypes.c_void_p.value``); ``None`` means NULL. Lifetime follows the
+    # ``ctypes.c_void_p.value``); ``None`` means NULL. Under
+    # ``linear_system.interface: struct`` or ``sstruct`` the handles are the
+    # Struct or SStruct objects instead, and the array conveniences of this
+    # class (row ranges, local lengths, value copies) do not apply. Lifetime follows the
     # HYPREDRV.h docs: the driver always runs in library mode, so
     # externally supplied handles are *borrowed* and must outlive their use
     # (destroy them after closing the driver). Handles returned by the

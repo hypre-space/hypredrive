@@ -100,6 +100,7 @@ struct hypredrv_Solver_struct
    /* Standalone Struct/SStruct state: whether hypre setup has run on this
     * object, and the stopping options that qualify the verified-residual status. */
    bool      structured_setup_done;
+   bool      setup_tol_positive; /* hypre's Split prepares its stopping test at setup */
    bool      rel_change;
    HYPRE_Int max_iter;
    /* Relative tolerance of the configured stopping rule, or a negative value
@@ -1002,7 +1003,13 @@ void
 hypredrv_SolverSetRelativeTol(hypredrv_Solver *solver, HYPRE_Real tol)
 {
    if (!solver) return;
-   solver->ops->set_tol(solver->native, tol);
+   /* hypre's Split builds the residual workspace of its stopping test during setup,
+    * and only for a positive tolerance. A zero tolerance stays zero (all max_iter
+    * iterations) until the next setup; the verified residual still uses the new one. */
+   bool keep_native_tol = solver->method == SOLVER_SPLIT &&
+                          solver->structured_setup_done && !solver->setup_tol_positive &&
+                          tol > 0.0;
+   if (!keep_native_tol) solver->ops->set_tol(solver->native, tol);
    /* A recreated hierarchy is configured from the private arguments. */
    hypredrv_SolverArgsSetRelativeTol(solver->method, &solver->args, tol);
    /* Keep the "other criteria active" sentinel (negative) untouched. */
@@ -1211,6 +1218,7 @@ SolverStandaloneSetup(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b,
    solver->ops->setup(solver->native, A, b, x);
    if (stats) hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "prec");
    solver->structured_setup_done = true;
+   solver->setup_tol_positive    = solver->args.split.relative_tol > 0.0;
 }
 
 /* A ParCSR method used as a solver iterates with the preconditioner object the
@@ -1220,21 +1228,22 @@ SolverPreconSetup(hypredrv_Solver *solver, HYPRE_Precon precon, HYPRE_Matrix A,
                   HYPRE_Matrix M, HYPRE_Vector b, HYPRE_Vector x, Stats *stats,
                   int skip_precon_setup)
 {
+   /* Every rank decides together: a rank that returned alone would leave the
+    * others in the collective validation below. */
    if (!precon)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
       hypredrv_ErrorMsgAdd("A preconditioner method used as a solver needs its method "
                            "object; create the solver before its setup");
-      return;
    }
-   if (A != M)
+   else if (A != M)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
       hypredrv_ErrorMsgAdd("A preconditioner method used as a solver sets up and solves "
                            "with the system matrix; a distinct preconditioning matrix "
                            "is not supported");
-      return;
    }
+   if (hypredrv_DistributedErrorStateSync(solver->comm)) return;
    hypredrv_SolverBindPrecon(solver, precon);
    solver->converged_by_residual = false;
    solver->verified_rel_norm     = -1.0;

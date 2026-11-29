@@ -139,6 +139,9 @@ typedef struct AMG_args_struct
  *--------------------------------------------------------------------------*/
 
 void      hypredrv_AMGSetDefaultArgs(AMG_args *);
+/* Whether hypre runs these settings on device data; 0 fills `reason`. Applies to a
+ * BoomerAMG used directly and to one nested in another method. */
+int       hypredrv_AMGSupportsDevice(const AMG_args *, char *reason, size_t reason_size);
 void      hypredrv_AMGSetArgs(void *, struct YAMLnode_struct *);
 void      hypredrv_AMGCreate(AMG_args *, HYPRE_Solver *);
 HYPRE_Int hypredrv_AMGDestroy(HYPRE_Solver);

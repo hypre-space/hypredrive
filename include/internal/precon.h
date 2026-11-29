@@ -174,6 +174,7 @@ void hypredrv_PreconArgsSetDefaultsForNameForSolver(precon_t, const char *,
  * written to the arguments the wrapper was created with. */
 void hypredrv_PreconGetStopping(const HYPRE_Precon, HYPRE_Int *max_iter,
                                 HYPRE_Real *tolerance);
+void hypredrv_PreconArgsSetTolerance(precon_t, precon_args *, HYPRE_Real tolerance);
 void hypredrv_PreconSetTolerance(HYPRE_Precon, HYPRE_Real tolerance);
 /* Prepare methods whose own bookkeeping does not fit the solver role (FSAI keeps
  * an iteration count only with logging, and its tolerance test is not a relative
