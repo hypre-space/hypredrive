@@ -1041,7 +1041,7 @@ WriteMaxwellVTK(const MaxwellMesh *m, const char *base, const HYPRE_Complex *sol
                     ? snprintf(fname, sizeof(fname), "%s.vti", base)
                     : snprintf(fname, sizeof(fname), "%s_p%d.vti", base, (int)m->mypid);
    int  failed = len < 0 || (size_t)len >= sizeof(fname) ||
-                 vtk_write_piece(fname, ext, m->h, evec, emag, ncells);
+                vtk_write_piece(fname, ext, m->h, evec, emag, ncells);
    free(evec);
    free(emag);
    MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, m->cart_comm);
@@ -1052,7 +1052,7 @@ WriteMaxwellVTK(const MaxwellMesh *m, const char *base, const HYPRE_Complex *sol
          const char *slash = strrchr(base, '/');
          len               = snprintf(fname, sizeof(fname), "%s.pvti", base);
          failed            = len < 0 || (size_t)len >= sizeof(fname) ||
-                             vtk_write_master(fname, slash ? slash + 1 : base, m, m->h);
+                  vtk_write_master(fname, slash ? slash + 1 : base, m, m->h);
       }
       MPI_Bcast(&failed, 1, MPI_INT, 0, m->cart_comm);
    }

@@ -1162,7 +1162,7 @@ build_system_csr(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layout
       return 1;
    }
 
-   HYPRE_Int    nloc         = disc->num_cell_flux_dofs(mesh);
+   HYPRE_Int nloc = disc->num_cell_flux_dofs(mesh);
    /* A diagonal permeability couples a flux row to at most three parallel
     * faces and two pressures. Allow one extra diagonal in each continuity row
     * for the hypre 3.0 compatibility path below. */
@@ -1666,7 +1666,7 @@ write_vtk_output(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layout
       local_solution += count[dir];
    }
    const HYPRE_Real *pressure = local_solution; /* pressure follows the flux blocks */
-   size_t     p  = 0;
+   size_t            p        = 0;
    for (HYPRE_BigInt k = layout->z0[rz]; k < layout->z1[rz]; k++)
    {
       for (HYPRE_BigInt j = layout->y0[ry]; j < layout->y1[ry]; j++)
@@ -1674,7 +1674,7 @@ write_vtk_output(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layout
          for (HYPRE_BigInt i = layout->x0[rx]; i < layout->x1[rx]; i++)
          {
             HYPRE_BigInt cell = cell_index(mesh, i, j, k);
-            HYPRE_Real kx =
+            HYPRE_Real   kx =
                mesh->Kinv_cells ? 1.0 / cell_Kinv(mesh, cell, 0) : mesh->K[0];
             HYPRE_Real ky =
                mesh->Kinv_cells ? 1.0 / cell_Kinv(mesh, cell, 1) : mesh->K[1];

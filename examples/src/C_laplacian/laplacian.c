@@ -106,7 +106,7 @@ int DestroyDistMesh(DistMesh **);
 int ParseArguments(int, char **, ProblemParams *, int, int);
 static void BuildLaplacianSystem(DistMesh *, const ProblemParams *, HYPRE_IJMatrix *,
                                  HYPRE_IJVector *);
-int WriteVTKsolution(DistMesh *, ProblemParams *, HYPRE_Real *);
+int         WriteVTKsolution(DistMesh *, ProblemParams *, HYPRE_Real *);
 
 /*--------------------------------------------------------------------------
  * Print usage info
@@ -125,7 +125,8 @@ PrintUsage(void)
    printf("                      (requires -i; must come last)\n");
    printf("  -n <nx> <ny> <nz> : Global grid dimensions (default: 10 10 10)\n");
    printf("  -c <cx> <cy> <cz> : Diffusion coefficients (default: 1.0 1.0 1.0)\n");
-   printf("  -c2 <cxy> <cxz> <cyz> : Edge coefficients for the 19-point stencil (1 1 1)\n");
+   printf(
+      "  -c2 <cxy> <cxz> <cyz> : Edge coefficients for the 19-point stencil (1 1 1)\n");
    printf("  -P <Px> <Py> <Pz> : Processor grid dimensions (1 1 1)\n");
    printf("  -s <val>          : Stencil type: 7 19 27 125 (7)\n");
    printf("  -ns|--nsolve <n>  : Number of times to solve the system (5)\n");

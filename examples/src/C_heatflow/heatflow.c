@@ -102,22 +102,23 @@ typedef struct
 
 typedef struct
 {
-   HYPRE_Int    visualize;
-   HYPRE_Int    verbose;
-   HYPRE_Int    N[3];
-   HYPRE_Int    P[3];
-   HYPRE_Real   L[3];
-   HYPRE_Real   alpha0; /* thermal diffusivity using k0: k0/(rho*cp) */
-   HYPRE_Real   hmin;   /* minimum grid spacing */
-   HYPRE_Real   rho;    /* density */
-   HYPRE_Real   cp;     /* heat capacity */
-   HYPRE_Real   dt;     /* time step */
-   HYPRE_Real   tf;     /* final time */
-   HYPRE_Real   k0;     /* base conductivity */
-   HYPRE_Real   beta;   /* k(T) = k0 * exp(beta*T) */
-   HYPRE_Int    max_rows_per_call;
-   HYPRE_Int    adaptive_dt; /* adaptive time stepping flag */
-   HYPRE_Real   max_cfl;     /* Cap subsequent steps at CFL times the minimum grid spacing (0=off) */
+   HYPRE_Int  visualize;
+   HYPRE_Int  verbose;
+   HYPRE_Int  N[3];
+   HYPRE_Int  P[3];
+   HYPRE_Real L[3];
+   HYPRE_Real alpha0; /* thermal diffusivity using k0: k0/(rho*cp) */
+   HYPRE_Real hmin;   /* minimum grid spacing */
+   HYPRE_Real rho;    /* density */
+   HYPRE_Real cp;     /* heat capacity */
+   HYPRE_Real dt;     /* time step */
+   HYPRE_Real tf;     /* final time */
+   HYPRE_Real k0;     /* base conductivity */
+   HYPRE_Real beta;   /* k(T) = k0 * exp(beta*T) */
+   HYPRE_Int  max_rows_per_call;
+   HYPRE_Int  adaptive_dt; /* adaptive time stepping flag */
+   HYPRE_Real
+      max_cfl; /* Cap subsequent steps at CFL times the minimum grid spacing (0=off) */
    NewtonParams newton;
    char        *yaml_file;
    HYPRE_Int    hypredrv_argc; /* Number of hypredrive override args (incl. -a) */
@@ -185,7 +186,7 @@ int  WriteVTKsolutionScalar(DistMesh *, HeatParams *, HYPRE_Real *, GhostData3D 
                             double);
 void GetVTKBaseName(HeatParams *, char *, size_t);
 void GetVTKDataDir(HeatParams *, char *, size_t);
-void          WritePVDCollection(HeatParams *, int, const double *, int);
+void WritePVDCollection(HeatParams *, int, const double *, int);
 void UpdateTimeStep(HeatParams *, int);
 static HYPRE_Real MMS_ExactSolution(HYPRE_Real x, HYPRE_Real y, HYPRE_Real z,
                                     HYPRE_Real t, HeatParams *p);
@@ -250,8 +251,7 @@ int
 PrintUsage(void)
 {
    printf("\n");
-   printf(
-      "Usage: mpiexec -n <np> ./heatflow [options]\n\n");
+   printf("Usage: mpiexec -n <np> ./heatflow [options]\n\n");
    printf("Options:\n");
    printf("  -i <file>         : YAML configuration file for solver settings\n");
    printf("  -a|--args ...     : Hypredrive YAML overrides, e.g. -a "
@@ -267,8 +267,10 @@ PrintUsage(void)
    printf("  -k0 <val>         : Base conductivity (default: 1)\n");
    printf("  -beta <val>       : Conductivity exponent (default: 0 = linear)\n");
    printf("  -br <n>           : Batch rows per IJ call (default: 128)\n");
-   printf("  -adt              : Adapt subsequent time steps to the Newton iteration count\n");
-   printf("  -cfl <val>        : Cap subsequent steps at CFL times the minimum grid spacing (0=off)\n");
+   printf("  -adt              : Adapt subsequent time steps to the Newton iteration "
+          "count\n");
+   printf("  -cfl <val>        : Cap subsequent steps at CFL times the minimum grid "
+          "spacing (0=off)\n");
    printf("  -vis <m>          : Visualization mode bitset (default: 0)\n");
    printf("                         Any nonzero value enables visualization\n");
    printf("                         Bit 0x2: ASCII format (default: binary)\n");
@@ -1758,7 +1760,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
       uint64_t bytes_k     = (size_t)npts * sizeof(double);
       uint64_t bytes_exact = (size_t)npts * sizeof(double);
       uint64_t bytes_q     = (size_t)npts * 3 * sizeof(double);
-      size_t off_T       = 0;
+      size_t   off_T       = 0;
       size_t   off_k       = sizeof(uint64_t) + bytes_T;
       size_t   off_exact   = off_k + sizeof(uint64_t) + bytes_k;
       size_t   off_q = off_exact + (include_exact ? (sizeof(uint64_t) + bytes_exact) : 0);

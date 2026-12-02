@@ -165,12 +165,13 @@ typedef struct
    HYPRE_Real dt;                /* Time step */
    HYPRE_Real newton_tol;        /* Non-linear solver tolerance */
    HYPRE_Int  adaptive_dt;       /* Adaptive time stepping flag */
-   HYPRE_Real max_cfl;           /* Cap subsequent steps at CFL times the minimum grid spacing (0=off) */
-   HYPRE_Int  regularize_bc;     /* Use regularized lid BC (smooth corners) */
-   HYPRE_Int  disc; /* Discretization: 0 = Q1-Q1 stabilized, 1 = Q2-Q1 (Taylor-Hood) */
-   char      *yaml_file;     /* YAML configuration file */
-   HYPRE_Int  hypredrv_argc; /* Number of hypredrive override args (incl. -a) */
-   char     **hypredrv_argv; /* Hypredrive override args, starting at -a */
+   HYPRE_Real
+      max_cfl; /* Cap subsequent steps at CFL times the minimum grid spacing (0=off) */
+   HYPRE_Int regularize_bc; /* Use regularized lid BC (smooth corners) */
+   HYPRE_Int disc; /* Discretization: 0 = Q1-Q1 stabilized, 1 = Q2-Q1 (Taylor-Hood) */
+   char     *yaml_file;     /* YAML configuration file */
+   HYPRE_Int hypredrv_argc; /* Number of hypredrive override args (incl. -a) */
+   char    **hypredrv_argv; /* Hypredrive override args, starting at -a */
 } LidCavityParams;
 
 /*--------------------------------------------------------------------------
@@ -229,7 +230,7 @@ int     WriteVTKsolutionVector(DistMesh2D *, LidCavityParams *, HYPRE_Real *, Gh
 void    GetVTKBaseName(LidCavityParams *, char *, size_t);
 void    GetVTKDataDir(LidCavityParams *, char *, size_t);
 void    WritePVDCollection(LidCavityParams *, int, const double *, int);
-void UpdateTimeStep(LidCavityParams *, int, HYPRE_Real);
+void    UpdateTimeStep(LidCavityParams *, int, HYPRE_Real);
 
 /*--------------------------------------------------------------------------
  * Print usage info
@@ -253,8 +254,10 @@ PrintUsage(void)
    printf("  -dt <val>         : Initial time step size (1)\n");
    printf("  -tf <val>         : Final simulation time (50)\n");
    printf("  -ntol <val>       : Non-linear solver tolerance (1.0e-6)\n");
-   printf("  -adt              : Adapt subsequent time steps to the Newton iteration count\n");
-   printf("  -cfl <val>        : Cap subsequent steps at CFL times the minimum grid spacing (0=off)\n");
+   printf("  -adt              : Adapt subsequent time steps to the Newton iteration "
+          "count\n");
+   printf("  -cfl <val>        : Cap subsequent steps at CFL times the minimum grid "
+          "spacing (0=off)\n");
    printf("  -reg              : Use regularized lid BC (smooth corners)\n");
    printf("  -disc <type>      : Discretization: q1q1 (stabilized, default) or\n");
    printf("                      q2q1 (Taylor-Hood). With q2q1, -n gives the pressure\n");
@@ -844,12 +847,12 @@ q1_shape_ref_2d(const HYPRE_Real xi, const HYPRE_Real eta, HYPRE_Real N[4],
  *--------------------------------------------------------------------------*/
 typedef struct
 {
-   HYPRE_Int    nvx, nvy;          /* global velocity grid dims */
-   HYPRE_BigInt *vps[2];            /* velocity partition starts */
-   HYPRE_Int    wvx, wvy;          /* owned velocity node widths */
-   HYPRE_Int    wpx, wpy;          /* owned pressure node widths */
-   HYPRE_BigInt Wv, Wp;            /* owned node counts */
-   HYPRE_BigInt dof_ilower, dof_iupper;
+   HYPRE_Int     nvx, nvy; /* global velocity grid dims */
+   HYPRE_BigInt *vps[2];   /* velocity partition starts */
+   HYPRE_Int     wvx, wvy; /* owned velocity node widths */
+   HYPRE_Int     wpx, wpy; /* owned pressure node widths */
+   HYPRE_BigInt  Wv, Wp;   /* owned node counts */
+   HYPRE_BigInt  dof_ilower, dof_iupper;
    /* halo values (right column, top row, top-right corner) for the current
       Newton iterate (k) and the previous time step (n) */
    double *halo_col_k, *halo_row_k;
