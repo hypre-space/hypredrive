@@ -47,6 +47,9 @@ static const char *HYPREDRV_MATLAB_DEFAULT_YAML = "solver:\n"
 
 static int HYPREDRV_matlab_initialized     = 0;
 static int HYPREDRV_matlab_initialized_mpi = 0;
+#if HYPRE_RELEASE_NUMBER >= 22900
+static int HYPREDRV_matlab_owns_hypre = 0;
+#endif
 static int HYPREDRV_matlab_atexit          = 0;
 
 typedef char HYPREDRV_matlab_requires_double_hypre_real
@@ -69,6 +72,13 @@ HYPREDRV_MatlabAtExit(void)
                             "HYPREDRV_Finalize failed with code 0x%x",
                             (unsigned int)code);
       }
+#if HYPRE_RELEASE_NUMBER >= 22900
+      if (HYPREDRV_matlab_owns_hypre)
+      {
+         HYPRE_Finalize();
+         HYPREDRV_matlab_owns_hypre = 0;
+      }
+#endif
       HYPREDRV_matlab_initialized = 0;
    }
    if (HYPREDRV_matlab_initialized_mpi)
@@ -108,18 +118,21 @@ HYPREDRV_MatlabEnsureInitialized(void)
 {
    if (!HYPREDRV_matlab_initialized)
    {
-      int mpi_initialized = 0;
+      int mpi_initialized = 0, mpi_finalized = 0;
+      MPI_Finalized(&mpi_finalized);
+      if (mpi_finalized)
+      {
+         HYPREDRV_MatlabFail("hypredrive:MPIAlreadyFinalized",
+                             "MPI was already finalized before hypredrive was called");
+      }
+      if (!HYPREDRV_matlab_atexit)
+      {
+         mexAtExit(HYPREDRV_MatlabAtExit);
+         HYPREDRV_matlab_atexit = 1;
+      }
       MPI_Initialized(&mpi_initialized);
       if (!mpi_initialized)
       {
-         int mpi_finalized = 0;
-         MPI_Finalized(&mpi_finalized);
-         if (mpi_finalized)
-         {
-            HYPREDRV_MatlabFail("hypredrive:MPIAlreadyFinalized",
-                                "MPI was already finalized before hypredrive was called");
-         }
-
          int    provided = MPI_THREAD_SINGLE;
          int    argc     = 0;
          char **argv     = NULL;
@@ -129,11 +142,6 @@ HYPREDRV_MatlabEnsureInitialized(void)
             HYPREDRV_MatlabFail("hypredrive:MPIInitFailed", "MPI_Init_thread failed");
          }
          HYPREDRV_matlab_initialized_mpi = 1;
-         if (!HYPREDRV_matlab_atexit)
-         {
-            mexAtExit(HYPREDRV_MatlabAtExit);
-            HYPREDRV_matlab_atexit = 1;
-         }
          if (provided < MPI_THREAD_SERIALIZED)
          {
             HYPREDRV_MatlabAtExit();
@@ -150,6 +158,19 @@ HYPREDRV_MatlabEnsureInitialized(void)
          HYPREDRV_MatlabFailCode(code, "HYPREDRV_Initialize");
       }
       HYPREDRV_matlab_initialized = 1;
+#if HYPRE_RELEASE_NUMBER >= 22900
+      /* The MEX file also builds IJ objects directly. When libHYPREDRV links
+       * static hypre privately, those calls use a separate hypre instance. */
+      if (!HYPRE_Initialized())
+      {
+         if (HYPRE_Initialize() != 0)
+         {
+            HYPREDRV_MatlabAtExit();
+            HYPREDRV_MatlabFail("hypredrive:HypreError", "HYPRE_Initialize failed");
+         }
+         HYPREDRV_matlab_owns_hypre = 1;
+      }
+#endif
       mexLock();
    }
 }

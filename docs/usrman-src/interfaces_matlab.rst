@@ -149,12 +149,17 @@ The examples are regular MATLAB/Octave scripts that call ``hypredrive_solve``:
 
    laplacian(16, 16, 16)
    elasticity(16, 16, 16)
+   elasticity(1, 8, 1, 'bar-y.vti')
 
 ``laplacian.m`` assembles 1D, 2D, or 3D finite-difference Poisson problems.
 ``elasticity.m`` assembles 1D, 2D, or 3D linear-elasticity problems and uses
-the matching elasticity AMG preset. A test or script can call
+PCG with BoomerAMG configured for the number of active displacement components.
+A test or script can call
 ``build_laplacian.m`` or ``build_elasticity.m`` when it needs only the matrix and
 right-hand side.
+
+The optional filename writes a three-component displacement field. In the
+``bar-y.vti`` example the bar extends along y, so only the y component is nonzero.
 
 Handle-based API
 ----------------

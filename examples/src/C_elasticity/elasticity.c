@@ -6,12 +6,11 @@
  ******************************************************************************/
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include "../common/example_mpi.h"
 #include "HYPREDRV.h"
 #include "HYPREDRV_utils.h"
 
@@ -241,7 +240,7 @@ int
 PrintUsage(void)
 {
    printf("\n");
-   printf("Usage: ${MPIEXEC_COMMAND} <np> ./elasticity [options]\n");
+   printf("Usage: mpiexec -n <np> ./elasticity [options]\n");
    printf("\n");
    printf("Options:\n");
    printf("  -i <file>         : YAML configuration file for solver settings (Opt.)\n");
@@ -536,6 +535,12 @@ ParseArguments(int argc, char *argv[], ElasticParams *params, int myid, int num_
    }
 
    /* Checks */
+   if (params->nsolve < 1)
+   {
+      if (!myid) printf("Error: -ns must be positive\n");
+      return 1;
+   }
+
    if (params->hypredrv_argc && !params->yaml_file)
    {
       if (!myid) printf("Error: -a/--args requires a YAML configuration file (-i)\n");
@@ -553,16 +558,11 @@ ParseArguments(int argc, char *argv[], ElasticParams *params, int myid, int num_
       }
    }
 
-   if (params->P[0] * params->P[1] * params->P[2] != num_procs)
+   if (!GridMatchesCommSize(params->P, 3, num_procs))
    {
       if (!myid)
-      {
-         printf("Error: Number of processes (%d) must match processor grid "
-                "dimensions (%lld x %lld x %lld = %lld)\n",
-                num_procs, (long long)params->P[0], (long long)params->P[1],
-                (long long)params->P[2],
-                (long long)(params->P[0] * params->P[1] * params->P[2]));
-      }
+         printf("Error: processor grid must match the number of MPI ranks (%d)\n",
+                num_procs);
       return 1;
    }
 
@@ -1554,13 +1554,8 @@ BuildElasticitySystem_Q1Hex(DistMesh *mesh, ElasticParams *params, HYPRE_IJMatri
    HYPRE_BigInt gx_hi =
       (pstarts[0][p[0] + 1] < gdims[0]) ? pstarts[0][p[0] + 1] : (gdims[0] - 1);
 
-   /* Parallelize element loop - each thread processes all elements but only
-    * adds contributions for rows in its partition */
-   HYPRE_Int num_elements_z = (HYPRE_Int)(gz_hi - gz_lo);
-   HYPRE_Int num_elements_y = (HYPRE_Int)(gy_hi - gy_lo);
-   HYPRE_Int num_elements_x = (HYPRE_Int)(gx_hi - gx_lo);
-   HYPRE_Int total_elements = num_elements_z * num_elements_y * num_elements_x;
-
+   /* Each thread owns whole z planes of nodes. Its assembly visits only
+    * elements touching those planes, including one layer below them. */
 #ifdef _OPENMP
 #pragma omp parallel
 #endif
@@ -1572,165 +1567,162 @@ BuildElasticitySystem_Q1Hex(DistMesh *mesh, ElasticParams *params, HYPRE_IJMatri
       HYPRE_Int tid         = 0;
       HYPRE_Int num_threads = 1;
 #endif
-      /* Partition owned DOF range among OpenMP threads to avoid data races.
-       * Each thread only adds contributions for rows in its partition. */
-      HYPRE_BigInt dof_range        = dof_iupper - dof_ilower + 1;
-      HYPRE_BigInt dofs_per_thread  = (dof_range + num_threads - 1) / num_threads;
-      HYPRE_BigInt thread_dof_lower = dof_ilower + tid * dofs_per_thread;
-      HYPRE_BigInt thread_dof_upper = (tid == num_threads - 1)
-                                         ? dof_iupper
-                                         : (dof_ilower + (tid + 1) * dofs_per_thread - 1);
-
-      /* Process all elements, but only add contributions for rows in this thread's
-       * partition. Each thread processes ALL elements to ensure that when an element
-       * contributes to rows in multiple partitions, all contributions are added.
-       * This avoids the need for critical sections while maintaining correctness. */
-      for (HYPRE_Int elem_idx = 0; elem_idx < total_elements; elem_idx++)
-      {
-         /* Convert linear index back to 3D coordinates */
-         HYPRE_Int idx_z = elem_idx / (num_elements_y * num_elements_x);
-         HYPRE_Int idx_y =
-            (elem_idx % (num_elements_y * num_elements_x)) / num_elements_x;
-         HYPRE_Int    idx_x = elem_idx % num_elements_x;
-         HYPRE_BigInt gz    = gz_lo + idx_z;
-         HYPRE_BigInt gy    = gy_lo + idx_y;
-         HYPRE_BigInt gx    = gx_lo + idx_x;
-
-         /* Select the element material template (two-material: top vs bottom) */
-         const HYPRE_Real(*Ke_e)[24] = (params->problem && gy >= Jsplit) ? Ke_top : Ke_t;
-
-         /* Global node coords of the 8 vertices (lexicograph - x fastest) */
-         HYPRE_BigInt ng[8][3] = {{gx, gy, gz},
-                                  {gx + 1, gy, gz},
-                                  {gx + 1, gy + 1, gz},
-                                  {gx, gy + 1, gz},
-                                  {gx, gy, gz + 1},
-                                  {gx + 1, gy, gz + 1},
-                                  {gx + 1, gy + 1, gz + 1},
-                                  {gx, gy + 1, gz + 1}};
-
-         /* Global scalar node ids and DOF ids */
-         HYPRE_BigInt node_gid[8];
-         HYPRE_BigInt dof_gid[24];
-         for (int a = 0; a < 8; a++)
-         {
-            HYPRE_Int owner_bc[3];
-            for (int d = 0; d < 3; d++)
-               owner_bc[d] = FindBlock(mesh->pstarts[d], mesh->pdims[d], ng[a][d]);
-            node_gid[a]        = grid2idx(ng[a], owner_bc, gdims, pstarts);
-            dof_gid[3 * a + 0] = 3 * node_gid[a] + 0;
-            dof_gid[3 * a + 1] = 3 * node_gid[a] + 1;
-            dof_gid[3 * a + 2] = 3 * node_gid[a] + 2;
-         }
-
-         /* Top-face flag for this element (y = Ly plane) */
-         HYPRE_Int on_top_face = (gy + 1 == gdims[1] - 1) ? 1 : 0;
-
-         /* Local element vectors (matrix is reused template) */
-         HYPRE_Real fe[24];
-         for (int a = 0; a < 8; a++)
-         {
-            for (int i3 = 0; i3 < 3; i3++)
+      HYPRE_Int    nz         = mesh->nlocal[2];
+      HYPRE_Int    per_thread = nz / num_threads, extra = nz % num_threads;
+      HYPRE_Int    first            = tid * per_thread + (tid < extra ? tid : extra);
+      HYPRE_Int    end              = first + per_thread + (tid < extra);
+      HYPRE_BigInt plane_dofs       = (HYPRE_BigInt)3 * mesh->nlocal[0] * mesh->nlocal[1];
+      HYPRE_BigInt thread_dof_lower = dof_ilower + first * plane_dofs;
+      HYPRE_BigInt thread_dof_end   = dof_ilower + end * plane_dofs;
+      HYPRE_BigInt first_z          = pstarts[2][p[2]] + first;
+      HYPRE_BigInt end_z            = pstarts[2][p[2]] + end;
+      for (HYPRE_BigInt gz = first_z > gz_lo ? first_z - 1 : gz_lo;
+           first < end && gz < end_z && gz < gz_hi; gz++)
+         for (HYPRE_BigInt gy = gy_lo; gy < gy_hi; gy++)
+            for (HYPRE_BigInt gx = gx_lo; gx < gx_hi; gx++)
             {
-               fe[3 * a + i3] = bforce[i3] * Nvol_t[a];
-            }
-         }
-         if (on_top_face && params->traction_top)
-         {
-            for (int a = 0; a < 8; a++)
-            {
-               for (int i3 = 0; i3 < 3; i3++)
+               /* Select the element material template (two-material: top vs bottom) */
+               const HYPRE_Real(*Ke_e)[24] =
+                  (params->problem && gy >= Jsplit) ? Ke_top : Ke_t;
+
+               /* Global node coords of the 8 vertices (lexicograph - x fastest) */
+               HYPRE_BigInt ng[8][3] = {{gx, gy, gz},
+                                        {gx + 1, gy, gz},
+                                        {gx + 1, gy + 1, gz},
+                                        {gx, gy + 1, gz},
+                                        {gx, gy, gz + 1},
+                                        {gx + 1, gy, gz + 1},
+                                        {gx + 1, gy + 1, gz + 1},
+                                        {gx, gy + 1, gz + 1}};
+
+               /* Global scalar node ids and DOF ids */
+               HYPRE_BigInt node_gid[8];
+               HYPRE_BigInt dof_gid[24];
+               for (int a = 0; a < 8; a++)
                {
-                  fe[3 * a + i3] += params->traction[i3] * NfaceTop_t[a];
+                  HYPRE_Int owner_bc[3];
+                  for (int d = 0; d < 3; d++)
+                     owner_bc[d] = FindBlock(mesh->pstarts[d], mesh->pdims[d], ng[a][d]);
+                  node_gid[a]        = grid2idx(ng[a], owner_bc, gdims, pstarts);
+                  dof_gid[3 * a + 0] = 3 * node_gid[a] + 0;
+                  dof_gid[3 * a + 1] = 3 * node_gid[a] + 1;
+                  dof_gid[3 * a + 2] = 3 * node_gid[a] + 2;
+               }
+
+               /* Top-face flag for this element (y = Ly plane) */
+               HYPRE_Int on_top_face = (gy + 1 == gdims[1] - 1) ? 1 : 0;
+
+               /* Local element vectors (matrix is reused template) */
+               HYPRE_Real fe[24];
+               for (int a = 0; a < 8; a++)
+               {
+                  for (int i3 = 0; i3 < 3; i3++)
+                  {
+                     fe[3 * a + i3] = bforce[i3] * Nvol_t[a];
+                  }
+               }
+               if (on_top_face && params->traction_top)
+               {
+                  for (int a = 0; a < 8; a++)
+                  {
+                     for (int i3 = 0; i3 < 3; i3++)
+                     {
+                        fe[3 * a + i3] += params->traction[i3] * NfaceTop_t[a];
+                     }
+                  }
+               }
+
+               /* Apply clamped BC at x=0: skip any coupling to DOFs at nodes with
+                * gx==0 */
+               HYPRE_Int is_dirichlet[24];
+               for (int a = 0; a < 8; a++)
+               {
+                  HYPRE_Int on_clamped    = (ng[a][0] == 0) ? 1 : 0;
+                  is_dirichlet[3 * a + 0] = on_clamped;
+                  is_dirichlet[3 * a + 1] = on_clamped;
+                  is_dirichlet[3 * a + 2] = on_clamped;
+               }
+
+               /* Insert element contributions batched by rows (skip Dirichlet DOFs).
+                * Only add contributions for rows in this thread's partition. */
+               HYPRE_Int    nrows_elem = 0;
+               HYPRE_Int    ncols_row[24];
+               HYPRE_BigInt rows_elem[24];
+               HYPRE_BigInt cols_flat[24 * 24];
+               HYPRE_Real   vals_flat[24 * 24];
+               HYPRE_Int    off = 0;
+               for (int i = 0; i < 24; i++)
+               {
+                  if (is_dirichlet[i]) continue; /* row suppressed */
+                  /* Only process rows in this thread's partition */
+                  if (dof_gid[i] < thread_dof_lower || dof_gid[i] >= thread_dof_end)
+                     continue;
+                  rows_elem[nrows_elem] = dof_gid[i];
+                  HYPRE_Int ncols       = 0;
+                  for (int j = 0; j < 24; j++)
+                  {
+                     if (is_dirichlet[j]) continue; /* column suppressed */
+                     cols_flat[off + ncols] = dof_gid[j];
+                     vals_flat[off + ncols] = Ke_e[i][j];
+                     ncols++;
+                  }
+                  ncols_row[nrows_elem] = ncols;
+                  off += ncols;
+                  nrows_elem++;
+               }
+               if (nrows_elem > 0)
+               {
+                  HYPRE_Int max_batch = (params->max_rows_per_call > 0)
+                                           ? params->max_rows_per_call
+                                           : nrows_elem;
+                  for (HYPRE_Int start = 0; start < nrows_elem; start += max_batch)
+                  {
+                     HYPRE_Int count = (start + max_batch <= nrows_elem)
+                                          ? max_batch
+                                          : (nrows_elem - start);
+                     /* compute offset into flat cols/vals for this chunk */
+                     HYPRE_Int start_off = 0;
+                     for (HYPRE_Int rr = 0; rr < start; rr++) start_off += ncols_row[rr];
+                     /* No critical section needed - each thread only touches its own rows
+                      */
+                     HYPRE_IJMatrixAddToValues(A, count, &ncols_row[start],
+                                               &rows_elem[start], &cols_flat[start_off],
+                                               &vals_flat[start_off]);
+                  }
+               }
+
+               /* Add force vector batched (skip Dirichlet dofs).
+                * Only add contributions for rows in this thread's partition. */
+               HYPRE_Int    nvals_elem = 0;
+               HYPRE_BigInt vec_rows[24];
+               HYPRE_Real   vec_vals[24];
+               for (int i = 0; i < 24; i++)
+               {
+                  if (is_dirichlet[i]) continue;
+                  /* Only process rows in this thread's partition */
+                  if (dof_gid[i] < thread_dof_lower || dof_gid[i] >= thread_dof_end)
+                     continue;
+                  vec_rows[nvals_elem] = dof_gid[i];
+                  vec_vals[nvals_elem] = fe[i];
+                  nvals_elem++;
+               }
+               if (nvals_elem > 0)
+               {
+                  HYPRE_Int max_batch = (params->max_rows_per_call > 0)
+                                           ? params->max_rows_per_call
+                                           : nvals_elem;
+                  for (HYPRE_Int start = 0; start < nvals_elem; start += max_batch)
+                  {
+                     HYPRE_Int count = (start + max_batch <= nvals_elem)
+                                          ? max_batch
+                                          : (nvals_elem - start);
+                     /* No critical section needed - each thread only touches its own rows
+                      */
+                     HYPRE_IJVectorAddToValues(b, count, &vec_rows[start],
+                                               &vec_vals[start]);
+                  }
                }
             }
-         }
-
-         /* Apply clamped BC at x=0: skip any coupling to DOFs at nodes with
-          * gx==0 */
-         HYPRE_Int is_dirichlet[24];
-         for (int a = 0; a < 8; a++)
-         {
-            HYPRE_Int on_clamped    = (ng[a][0] == 0) ? 1 : 0;
-            is_dirichlet[3 * a + 0] = on_clamped;
-            is_dirichlet[3 * a + 1] = on_clamped;
-            is_dirichlet[3 * a + 2] = on_clamped;
-         }
-
-         /* Insert element contributions batched by rows (skip Dirichlet DOFs).
-          * Only add contributions for rows in this thread's partition. */
-         HYPRE_Int    nrows_elem = 0;
-         HYPRE_Int    ncols_row[24];
-         HYPRE_BigInt rows_elem[24];
-         HYPRE_BigInt cols_flat[24 * 24];
-         HYPRE_Real   vals_flat[24 * 24];
-         HYPRE_Int    off = 0;
-         for (int i = 0; i < 24; i++)
-         {
-            if (is_dirichlet[i]) continue; /* row suppressed */
-            if (dof_gid[i] < dof_ilower || dof_gid[i] > dof_iupper)
-               continue; /* only own rows */
-            /* Only process rows in this thread's partition */
-            if (dof_gid[i] < thread_dof_lower || dof_gid[i] > thread_dof_upper) continue;
-            rows_elem[nrows_elem] = dof_gid[i];
-            HYPRE_Int ncols       = 0;
-            for (int j = 0; j < 24; j++)
-            {
-               if (is_dirichlet[j]) continue; /* column suppressed */
-               cols_flat[off + ncols] = dof_gid[j];
-               vals_flat[off + ncols] = Ke_e[i][j];
-               ncols++;
-            }
-            ncols_row[nrows_elem] = ncols;
-            off += ncols;
-            nrows_elem++;
-         }
-         if (nrows_elem > 0)
-         {
-            HYPRE_Int max_batch =
-               (params->max_rows_per_call > 0) ? params->max_rows_per_call : nrows_elem;
-            for (HYPRE_Int start = 0; start < nrows_elem; start += max_batch)
-            {
-               HYPRE_Int count =
-                  (start + max_batch <= nrows_elem) ? max_batch : (nrows_elem - start);
-               /* compute offset into flat cols/vals for this chunk */
-               HYPRE_Int start_off = 0;
-               for (HYPRE_Int rr = 0; rr < start; rr++) start_off += ncols_row[rr];
-               /* No critical section needed - each thread only touches its own rows */
-               HYPRE_IJMatrixAddToValues(A, count, &ncols_row[start], &rows_elem[start],
-                                         &cols_flat[start_off], &vals_flat[start_off]);
-            }
-         }
-
-         /* Add force vector batched (skip Dirichlet dofs).
-          * Only add contributions for rows in this thread's partition. */
-         HYPRE_Int    nvals_elem = 0;
-         HYPRE_BigInt vec_rows[24];
-         HYPRE_Real   vec_vals[24];
-         for (int i = 0; i < 24; i++)
-         {
-            if (is_dirichlet[i]) continue;
-            if (dof_gid[i] < dof_ilower || dof_gid[i] > dof_iupper)
-               continue; /* only own rows */
-            /* Only process rows in this thread's partition */
-            if (dof_gid[i] < thread_dof_lower || dof_gid[i] > thread_dof_upper) continue;
-            vec_rows[nvals_elem] = dof_gid[i];
-            vec_vals[nvals_elem] = fe[i];
-            nvals_elem++;
-         }
-         if (nvals_elem > 0)
-         {
-            HYPRE_Int max_batch =
-               (params->max_rows_per_call > 0) ? params->max_rows_per_call : nvals_elem;
-            for (HYPRE_Int start = 0; start < nvals_elem; start += max_batch)
-            {
-               HYPRE_Int count =
-                  (start + max_batch <= nvals_elem) ? max_batch : (nvals_elem - start);
-               /* No critical section needed - each thread only touches its own rows */
-               HYPRE_IJVectorAddToValues(b, count, &vec_rows[start], &vec_vals[start]);
-            }
-         }
-      }
    }
 
    /* Set Dirichlet rows to identity with zero RHS (x=0 plane) BEFORE assembly.
@@ -1744,8 +1736,6 @@ BuildElasticitySystem_Q1Hex(DistMesh *mesh, ElasticParams *params, HYPRE_IJMatri
       HYPRE_Int     num_rows  = 3 * num_nodes;
       HYPRE_Int    *ncols_arr = (HYPRE_Int *)malloc((size_t)num_rows * sizeof(HYPRE_Int));
       HYPRE_BigInt *rows_arr =
-         (HYPRE_BigInt *)malloc((size_t)num_rows * sizeof(HYPRE_BigInt));
-      HYPRE_BigInt *cols_arr =
          (HYPRE_BigInt *)malloc((size_t)num_rows * sizeof(HYPRE_BigInt));
       HYPRE_Real *vals_arr = (HYPRE_Real *)malloc((size_t)num_rows * sizeof(HYPRE_Real));
       HYPRE_Real *rhs_arr  = (HYPRE_Real *)malloc((size_t)num_rows * sizeof(HYPRE_Real));
@@ -1764,7 +1754,6 @@ BuildElasticitySystem_Q1Hex(DistMesh *mesh, ElasticParams *params, HYPRE_IJMatri
          {
             HYPRE_BigInt r           = 3 * n_gid + c;
             rows_arr[local_idx + c]  = r;
-            cols_arr[local_idx + c]  = r;
             vals_arr[local_idx + c]  = 1.0;
             rhs_arr[local_idx + c]   = 0.0;
             ncols_arr[local_idx + c] = 1;
@@ -1779,13 +1768,12 @@ BuildElasticitySystem_Q1Hex(DistMesh *mesh, ElasticParams *params, HYPRE_IJMatri
             HYPRE_Int count =
                (start + max_batch <= num_rows) ? max_batch : (num_rows - start);
             HYPRE_IJMatrixSetValues(A, count, &ncols_arr[start], &rows_arr[start],
-                                    &cols_arr[start], &vals_arr[start]);
+                                    &rows_arr[start], &vals_arr[start]);
             HYPRE_IJVectorSetValues(b, count, &rows_arr[start], &rhs_arr[start]);
          }
       }
       free(ncols_arr);
       free(rows_arr);
-      free(cols_arr);
       free(vals_arr);
       free(rhs_arr);
    }
@@ -2467,7 +2455,7 @@ WriteVTKsolutionVector(DistMesh *mesh, ElasticParams *params, HYPRE_Real *sol_da
    snprintf(filename, sizeof(filename), "elasticity_%dx%dx%d_%dx%dx%d_%d.vtr",
             (int)params->N[0], (int)params->N[1], (int)params->N[2], (int)params->P[0],
             (int)params->P[1], (int)params->P[2], myid);
-   FILE *fp = fopen(filename, "w");
+   FILE *fp = fopen(filename, "wb");
    if (!fp)
    {
       printf("Error: Cannot open file %s\n", filename);
@@ -2483,7 +2471,8 @@ WriteVTKsolutionVector(DistMesh *mesh, ElasticParams *params, HYPRE_Real *sol_da
    double z_start = (iz_start - ofk) * z_step;
 
    fprintf(fp, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"0.1\">\n");
+   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"1.0\" "
+               "byte_order=\"LittleEndian\" header_type=\"UInt64\">\n");
    fprintf(fp, "  <RectilinearGrid WholeExtent=\"%d %d %d %d %d %d\">\n", ix_start - ofi,
            ix_start + nx - 1, iy_start - ofj, iy_start + ny - 1, iz_start - ofk,
            iz_start + nz - 1);
@@ -2533,11 +2522,10 @@ WriteVTKsolutionVector(DistMesh *mesh, ElasticParams *params, HYPRE_Real *sol_da
       fprintf(fp, "    </Piece>\n");
       fprintf(fp, "  </RectilinearGrid>\n");
       fprintf(fp, "  <AppendedData encoding=\"raw\">\n   _");
-      int    npts          = nxg * nyg * nzg;
-      size_t data_size     = (size_t)(npts * 3) * sizeof(double);
-      int    data_size_int = (int)data_size;
-      fwrite(&data_size_int, sizeof(int), 1, fp);
-      fwrite(ext, sizeof(double), (size_t)(npts * 3), fp);
+      size_t   nvals     = (size_t)nxg * nyg * nzg * 3;
+      uint64_t data_size = nvals * sizeof(*ext);
+      fwrite(&data_size, sizeof(data_size), 1, fp);
+      fwrite(ext, sizeof(*ext), nvals, fp);
       fprintf(fp, "\n  </AppendedData>\n");
    }
    fprintf(fp, "</VTKFile>\n");
@@ -2644,15 +2632,12 @@ WriteVTKMixedSolution(DistMesh *mesh, ElasticParams *params, HYPRE_Real *mixed_s
    HYPRE_Int   nloc = 3 * mesh->local_size;
    HYPRE_Real *std_sol =
       (HYPRE_Real *)malloc((size_t)(nloc > 0 ? nloc : 1) * sizeof(HYPRE_Real));
-   HYPRE_BigInt *rows =
-      (HYPRE_BigInt *)malloc((size_t)(nloc > 0 ? nloc : 1) * sizeof(HYPRE_BigInt));
-   for (HYPRE_Int k = 0; k < nloc; k++) rows[k] = d_lo + k;
-   HYPRE_IJVectorGetValues(u, nloc, rows, std_sol);
+   if (!std_sol) MPI_Abort(comm, 1);
+   HYPRE_IJVectorGetValues(u, nloc, NULL, std_sol);
 
    WriteVTKsolutionVector(mesh, params, std_sol);
 
    free(std_sol);
-   free(rows);
    HYPRE_IJVectorDestroy(u);
    MixedLayoutDestroy(&L);
    return 0;
@@ -2784,7 +2769,7 @@ main(int argc, char *argv[])
    int           *dofmap     = NULL;
    HYPRE_Int      local_rows = 0;
 
-   MPI_Init(&argc, &argv);
+   InitAssemblyMPI(&argc, &argv);
    MPI_Comm_rank(comm, &myid);
    MPI_Comm_size(comm, &num_procs);
 

@@ -22,6 +22,12 @@ if(COMMAND hypredrv_set_relative_install_rpath)
     hypredrv_set_relative_install_rpath(convdif)
 endif()
 
+# Opt-in OpenMP for the independent assembly slabs
+if(NOT COMMAND hypredrv_link_example_omp)
+    include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/HYPREDRV_Platform.cmake")
+endif()
+hypredrv_link_example_omp(convdif)
+
 # Apply sanitizer link flags if sanitizers are enabled
 get_property(_sanitizer_enabled GLOBAL PROPERTY HYPREDRV_SANITIZER_ENABLED)
 get_property(_sanitizer_flags GLOBAL PROPERTY HYPREDRV_SANITIZER_LINK_FLAGS)

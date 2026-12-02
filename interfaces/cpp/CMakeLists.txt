@@ -57,6 +57,17 @@ if(HYPREDRV_ENABLE_TESTING)
     set_tests_properties(cpp_api_coverage PROPERTIES LABELS "cpp;interface")
 
     if(TARGET laplacian-cpp)
+        if(MPIEXEC_EXECUTABLE)
+            add_test(NAME cpp_laplacian_mpi_2proc
+                     COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2
+                             ${MPIEXEC_PREFLAGS} $<TARGET_FILE:laplacian-cpp>
+                             ${MPIEXEC_POSTFLAGS} -n 2 1 1 -P 2 1 1)
+            # Both rows have diagonal 6, one neighbor, and unit load.
+            set_tests_properties(cpp_laplacian_mpi_2proc PROPERTIES
+                PASS_REGULAR_EXPRESSION "solution norm  : 0[.]28284"
+                LABELS "cpp;example" TIMEOUT 30)
+            hypredrv_append_test_environment(cpp_laplacian_mpi_2proc)
+        endif()
         add_test(NAME cpp_laplacian_args
                  COMMAND laplacian-cpp -n 8 8 8 -a --solver:pcg:relative_tol 1.0e-2)
         set_tests_properties(cpp_laplacian_args PROPERTIES

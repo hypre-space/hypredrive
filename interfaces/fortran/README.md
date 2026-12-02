@@ -193,10 +193,13 @@ Examples live in `interfaces/fortran/examples`.
 - `laplacian/laplacian.f90` assembles a distributed 3D Laplacian from Fortran
   CSR arrays and reads problem settings from namelist files in the same folder.
 
-Run the Laplacian example with MPI:
+Run these commands from the repository root. The Laplacian namelist specifies
+a 2 × 1 × 1 process grid. The YAML driver selects the dataset partition for the
+MPI size. The bundled `data/ps3d10pt7` dataset provides one- and four-rank inputs.
 
 ```bash
-mpiexec -n 2 ./build-fortran/laplacian-fortran interfaces/fortran/examples/laplacian/default.nml
+mpiexec -n 2 ./build-fortran/laplacian-fortran interfaces/fortran/examples/laplacian/x_2proc.nml
+mpiexec -n 4 ./build-fortran/hypredrive-fortran-yaml
 ```
 
 ## API coverage

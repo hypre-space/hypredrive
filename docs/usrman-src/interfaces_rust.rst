@@ -89,7 +89,9 @@ to ``LD_LIBRARY_PATH`` on Linux or ``DYLD_LIBRARY_PATH`` on macOS if needed.
 The Laplacian example assembles each rank's contiguous range of rows for a
 3D seven-point stencil. The default grid is 10 × 10 × 10. Pass one side length
 for a cube or three lengths for a rectangular grid. Use ``--help`` to see the
-usage. The example reuses the matrix and driver for a second right-hand side.
+usage. The first right-hand side is the vector of row sums, so the exact
+solution is one everywhere. The example doubles the right-hand side in place
+and solves again with the same matrix and driver. The second exact solution is two.
 
 Use ``-i`` or ``--input`` to read a solver YAML file. To override its settings,
 put ``-a`` or ``--args`` last, followed by ``--path:to:key value`` pairs.

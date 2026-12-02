@@ -216,5 +216,8 @@ python interfaces/python/benchmarks/compare_laplacian.py
 * Python arrays are copied/coerced to the HYPRE scalar and index types used by
   the linked C library.
 * GPU/device execution is not exposed as a Python-native data path yet.
-* Examples live in `interfaces/python/examples/{laplacian,darcy}`.
+* The MPI Laplacian example reports the global L2 norm of the true residual.
+  The mixed Darcy example reconstructs cell-centered flux for `--output`, which
+  writes a VTI file on one rank or a PVTI collection on multiple ranks. Both
+  drivers are under `interfaces/python/examples`.
 * Developer benchmarks live in `interfaces/python/benchmarks`.

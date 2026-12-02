@@ -88,3 +88,21 @@ def test_parallel_bc_pinned_rows_are_zeroed_without_touching_free_rows() -> None
         np.testing.assert_allclose(dense[row], expected)
     np.testing.assert_allclose(dense[~pinned_mask], A.toarray()[~pinned_mask])
     np.testing.assert_allclose(rhs_new[pinned], 0.0)
+
+
+def test_single_cell_wide_partition_keeps_the_global_dimension() -> None:
+    example = _load_darcy_mixed_example()
+    mesh = example.Mesh(nx=2, ny=3, nz=2, hx=0.5, hy=1.0 / 3, hz=0.5)
+    layout = example.ParallelLayout(mesh, Px=2, Py=1, Pz=1)
+    K_inv = example.build_K_inv(mesh, np.eye(3))
+    # The exact RT0 solution has constant x flux and cell-center pressure.
+    x = np.zeros(layout.N)
+    for k in range(mesh.nz):
+        for j in range(mesh.ny):
+            for i in range(mesh.nx + 1):
+                x[layout.gidx_xfaces(i, j, k)] = mesh.face_areas[0]
+                if i < mesh.nx:
+                    x[layout.gidx_cells(i, j, k)] = 1 - (i + 0.5) * mesh.hx
+    for rank in range(2):
+        matrix, rhs, *_ = example.assemble_parallel(mesh, K_inv, layout, rank, 0)
+        np.testing.assert_allclose(matrix @ x, rhs, atol=1e-14)

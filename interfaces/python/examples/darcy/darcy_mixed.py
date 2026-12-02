@@ -12,8 +12,8 @@ lowest-order Raviart-Thomas flux (RT0). The RT0 DOF on a face F is the
 integrated normal flux ``∫_F q · n_F dS`` using the global face normal
 ``+x̂`` / ``+ŷ`` / ``+ẑ``. The resulting block linear system is
 
-    [ M   B ] [ q ]   [ g_D ]
-    [ Bᵀ  0 ] [ u ] = [ -f  ]
+    [  M  -B ] [ q ]   [ g_D ]
+    [ -Bᵀ  0 ] [ u ] = [ -f  ]
 
 with
 
@@ -26,9 +26,9 @@ relaxation on its block diagonal), and the resulting Schur complement on
 the cell pressures is handled by BoomerAMG.
 
 Default boundary conditions (unit hypercube, ``K=I``, ``f=0``):
-    u = 0 on x=0,  u = 1 on x=L_x,   q · n = 0 on every other face.
-Analytical solution: ``u(x) = x / L_x``, ``q = (-1/L_x, 0, 0)``. The
-script prints the relative residual plus the discrete L²-error of the
+    u = 1 on x=0,  u = 0 on x=L_x,   q · n = 0 on every other face.
+Analytical solution: ``u(x) = 1 - x / L_x``, ``q = (1/L_x, 0, 0)``. The
+serial run prints the relative residual plus the discrete L²-error of the
 computed cell pressures against this reference.
 
 VTI output (cell data): scalar ``pressure``, 3-component ``flux``, the
@@ -39,9 +39,9 @@ velocities (DOF divided by |F|), with inactive components set to zero.
 
 Runs serial or distributed. On >1 MPI rank the structured mesh is split
 into a balanced ``Px x Py x Pz`` Cartesian grid of subdomains (override
-with ``--procs``); each rank assembles its owned block plus the coupling to
-its Cartesian neighbours, the global system is solved with GMRES+MGR, and
-the result is written as a ``.pvti`` master plus one ``.vti`` piece per rank.
+with ``--procs``). Each rank assembles its owned rows, including couplings to
+neighboring ranks. With ``--output``, each rank writes a ``.vti`` piece listed
+in the ``.pvti`` master.
 
 Run as::
 
@@ -84,9 +84,13 @@ class Mesh:
     hx: float
     hy: float
     hz: float
+    # A local block can be one cell thick in a globally active direction.
+    global_dim: int | None = None
 
     @property
     def dim(self) -> int:
+        if self.global_dim is not None:
+            return self.global_dim
         return sum(1 for n in (self.nx, self.ny, self.nz) if n > 1)
 
     @property
@@ -124,16 +128,16 @@ class Mesh:
     @property
     def face_areas(self) -> tuple[float, float, float]:
         # |F| for an x-face is hy*hz (and 1 when that direction is inactive).
-        ax = (self.hy if self.ny > 1 else 1.0) * (self.hz if self.nz > 1 else 1.0)
-        ay = self.hx * (self.hz if self.nz > 1 else 1.0)
+        ax = (self.hy if self.dim >= 2 else 1.0) * (self.hz if self.dim >= 3 else 1.0)
+        ay = self.hx * (self.hz if self.dim >= 3 else 1.0)
         az = self.hx * self.hy
         return ax, ay, az
 
     @property
     def cell_volume(self) -> float:
         vx = self.hx
-        vy = self.hy if self.ny > 1 else 1.0
-        vz = self.hz if self.nz > 1 else 1.0
+        vy = self.hy if self.dim >= 2 else 1.0
+        vz = self.hz if self.dim >= 3 else 1.0
         return vx * vy * vz
 
     # ----- index helpers --------------------------------------------------
@@ -186,7 +190,7 @@ def build_K_inv(mesh: Mesh, K: np.ndarray) -> np.ndarray:
         if not np.allclose(K, K.T, atol=1e-12):
             raise ValueError("K must be symmetric")
         K_inv = np.linalg.inv(K)
-        return np.broadcast_to(K_inv, (mesh.n_cells, 3, 3)).copy()
+        return np.broadcast_to(K_inv, (mesh.n_cells, 3, 3))
     if K.shape == (mesh.n_cells, 3, 3):
         if not np.allclose(K, np.transpose(K, (0, 2, 1)), atol=1e-12):
             raise ValueError("per-cell K must be symmetric")
@@ -985,8 +989,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         choices=("x", "y", "z"),
         default="x",
         help=(
-            "axis along which the unit pressure drop (u=0 to u=1) is "
-            "enforced; the other active boundaries are no-flow. Must be an "
+            "pressure-drop axis (u=1 on the low face, u=0 on the high face); "
+            "the other active boundaries are no-flow. Must be an "
             "active direction (default x)"
         ),
     )
@@ -1137,13 +1141,12 @@ def factor_procs(mesh: Mesh, nprocs: int, override=None) -> tuple[int, int, int]
         for d in range(3):
             if sizes[d] == 1 and P[d] != 1:
                 raise SystemExit(f"cannot partition inactive dimension {d}")
-        return tuple(P)
-    from mpi4py import MPI
+    else:
+        from mpi4py import MPI
 
-    dims = MPI.Compute_dims(nprocs, mesh.dim)  # balanced over active dims
-    P = [1, 1, 1]
-    for d in range(mesh.dim):
-        P[d] = int(dims[d])
+        P = list(MPI.Compute_dims(nprocs, mesh.dim)) + [1] * (3 - mesh.dim)
+    if any(p < 1 or p > n for p, n in zip(P, sizes)):
+        raise SystemExit("each processor dimension must be between 1 and the matching cell count")
     return tuple(P)
 
 
@@ -1374,20 +1377,13 @@ def assemble_parallel(mesh, K_inv_global, lay, rank, drive_axis):
     ez0 = cz0 - 1 if cz0 > 0 else cz0
     ext_nx, ext_ny, ext_nz = cx1 - ex0, cy1 - ey0, cz1 - ez0
     ext_mesh = Mesh(nx=ext_nx, ny=ext_ny, nz=ext_nz,
-                    hx=mesh.hx, hy=mesh.hy, hz=mesh.hz)
-    if ext_mesh.dim != mesh.dim:
-        raise SystemExit(
-            "partition too fine: every rank needs >= 2 cells along each "
-            "active dimension (reduce ranks or coarsen the partition)"
-        )
+                    hx=mesh.hx, hy=mesh.hy, hz=mesh.hz, global_dim=mesh.dim)
 
-    # K for the extended cells, in ext-mesh cell order.
-    li, lj, lk = (a.ravel() for a in np.meshgrid(
-        np.arange(ext_nx), np.arange(ext_ny), np.arange(ext_nz), indexing="ij"))
-    global_cell = (ex0 + li) + mesh.nx * ((ey0 + lj) + mesh.ny * (ez0 + lk))
-    ext_cell = li + ext_nx * (lj + ext_ny * lk)
-    K_ext = np.empty((ext_mesh.n_cells, 3, 3), dtype=np.float64)
-    K_ext[ext_cell] = K_inv_global[global_cell]
+    # Slice in (k, j, i) order so the extended cell ids and tensors are x-fastest.
+    global_cell = (np.arange(ex0, cx1) + mesh.nx * (
+        np.arange(ey0, cy1)[:, None] + mesh.ny * np.arange(ez0, cz1)[:, None, None]
+    )).ravel()
+    K_ext = K_inv_global[global_cell]
 
     M_ext, B_ext = assemble_system(ext_mesh, K_ext)
     nce = ext_mesh.n_cells
@@ -1411,9 +1407,7 @@ def assemble_parallel(mesh, K_inv_global, lay, rank, drive_axis):
 
     # Owned cells (every cell in the box) -> local rows + global cell ids.
     cell_local_rows = np.where(owned_sorted >= nfe)[0]
-    ext_cell_to_global = np.empty(nce, dtype=np.int64)
-    ext_cell_to_global[ext_cell] = global_cell
-    owned_cell_global = ext_cell_to_global[owned_sorted[cell_local_rows] - nfe]
+    owned_cell_global = global_cell[owned_sorted[cell_local_rows] - nfe]
     return A_local, rhs, dofmap, off, total, cell_local_rows, owned_cell_global
 
 
@@ -1647,21 +1641,18 @@ def _run_parallel(args, mesh, drive_axis, drive_length, K, K_inv, read_time, com
         setup_time = drv.last_setup_time
         solve_time = drv.last_solve_time
         sol_norm = drv.solution_norm("l2")
-        x_local = drv.get_solution()
-
-    pressure_piece = x_local[cell_rows]
-    flux_piece, _ = reconstruct_cell_flux_parallel(
-        comm, lay, mesh, rank, x_local, off, total)
-    if K.shape == (3, 3):
-        K_cells = np.broadcast_to(K, (mesh.n_cells, 3, 3))[cell_gids]
-    else:
-        K_cells = K[cell_gids]
-    perm6 = symmetric_tensor_components(K_cells)
-    n_cells_global = mesh.n_cells
+        if args.output:
+            x_local = drv.get_solution()
 
     output_time = 0.0
     base = None
     if args.output:
+        pressure_piece = x_local[cell_rows]
+        flux_piece, _ = reconstruct_cell_flux_parallel(
+            comm, lay, mesh, rank, x_local, off, total)
+        K_cells = np.broadcast_to(K, (len(cell_gids), 3, 3)) if K.ndim == 2 else K[cell_gids]
+        perm6 = symmetric_tensor_components(K_cells)
+        n_cells_global = mesh.n_cells
         base = os.path.splitext(args.output)[0]
         cx0, cx1, cy0, cy1, cz0, cz1 = lay.cell_box(rank)
         ey0, ey1 = (cy0, cy1) if mesh.ny > 1 else (0, 1)
@@ -1745,7 +1736,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         analytic_valid = False
     else:
         K = _parse_K(args.K)
-        # The analytic reference u(x)=x/Lx holds only for a homogeneous
+        # The analytic reference u(x)=1-x/Lx holds only for a homogeneous
         # diagonal tensor (off-diagonal K makes the no-flow BC inconsistent
         # with a purely-x gradient).
         analytic_valid = max(abs(K[0, 1]), abs(K[0, 2]), abs(K[1, 2])) < 1e-14
@@ -1805,7 +1796,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"read time [s]        : {read_time:.6e}")
     print(f"GMRES iterations     : {iterations}")
     print(f"||b - A x||_2 / ||b||: {rel_res:.3e}")
-    # Print the analytic L²-error only when the reference u(x)=x/Lx is
+    # Print the analytic L²-error only when the reference u(x)=1-x/Lx is
     # valid: a homogeneous diagonal tensor. Heterogeneous (file-based) or
     # full-tensor K do not admit this closed form.
     if analytic_valid:
@@ -1813,7 +1804,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         err_l2 = float(np.linalg.norm(u - u_ref) / np.sqrt(mesh.n_cells))
         print(f"L2 error vs analytic : {err_l2:.3e}")
 
-    flux_cell = cell_centred_flux(mesh, q)
     output_time = 0.0
     if args.output:
         if K.shape == (3, 3):
@@ -1822,7 +1812,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             K_cells = K
         perm_components = symmetric_tensor_components(K_cells)
         t0 = time.perf_counter()
-        write_vti(args.output, mesh, u, flux_cell, perm_components)
+        write_vti(args.output, mesh, u, cell_centred_flux(mesh, q), perm_components)
         output_time = time.perf_counter() - t0
         print(f"wrote                : {args.output}")
 

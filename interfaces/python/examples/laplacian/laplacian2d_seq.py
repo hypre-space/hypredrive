@@ -6,10 +6,9 @@ The system is solved with PCG preconditioned by BoomerAMG.
 
 Run as:
 
-    mpirun -np 1 python interfaces/python/examples/laplacian/laplacian2d_seq.py
+    python interfaces/python/examples/laplacian/laplacian2d_seq.py
 
-(``mpirun`` is required because hypredrive's C library does not call
-``MPI_Init`` itself; we trigger it by importing ``mpi4py.MPI``.)
+Importing ``mpi4py.MPI`` initializes MPI for this single-process example.
 """
 
 from __future__ import annotations

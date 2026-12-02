@@ -162,7 +162,10 @@ only the local CSR slab on each rank:
 
 Use ``-i options.yml`` to provide a hypredrive YAML solver configuration. Without
 ``-i``, the example uses quiet PCG+AMG defaults. The ``-P`` topology controls the 3D
-block partition used to assemble local matrix rows.
+block partition used to assemble local matrix rows. Select a 7-, 19-, or 27-point
+stencil with ``-s``. The prescribed value is one on the y = 0 face and zero
+on the remaining boundary nodes. Interior rows include the prescribed values
+in their right-hand sides so the matrix stays symmetric for PCG.
 
 Standalone Darcy example
 ------------------------
