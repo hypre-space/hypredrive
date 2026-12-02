@@ -1277,6 +1277,10 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
             add_hypredrive_cli_test(ex6_1proc 1 ex6.yml
                 OVERRIDES --linear_system:eigspec:output_prefix eig
             )
+            if(NOT _hypredrv_gpu_enabled)
+                # Dense LAPACK eigenanalysis of 5625 rows can exceed the default CI timeout.
+                set_tests_properties(hypredrive_test_ex6_1proc PROPERTIES TIMEOUT 120)
+            endif()
         endif()
         if (HYPREDRV_HAVE_HYPRE_23300_DEV0)
             add_hypredrive_test(ex7_1proc 1 ex7.yml)

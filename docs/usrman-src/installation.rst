@@ -142,13 +142,11 @@ CMake options reference
 - ``-DHYPREDRV_ENABLE_DATA=ON`` — Dataset download targets (implied by testing). Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_DOCS=ON`` — Documentation targets (``docs``, ``sphinx-doc``, ``sphinx-latexpdf``). Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_EXAMPLES=ON`` — Standalone example programs under ``examples/src``. Default: ``OFF``.
-- ``-DHYPREDRV_ENABLE_EXAMPLE_OMP=ON`` — OpenMP parallel assembly in example drivers. Default: ``OFF``.
+- ``-DHYPREDRV_ENABLE_EXAMPLE_OMP=ON`` — OpenMP parallel assembly in the example drivers.  Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_HWLOC=ON`` — hwloc-based topology reporting. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_CALIPER=ON`` — Caliper instrumentation. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_COMPRESSION=ON`` — Lossless compression backends and the ``hypredrive-lsseq`` utility. Default: ``OFF``.
-- ``-DHYPREDRV_ENABLE_FUZZING=ON`` — Fuzzing harnesses and replay tests; this enables
-  the required testing configuration and, outside coverage builds, the analysis
-  configuration. Default: ``OFF``.
+- ``-DHYPREDRV_ENABLE_FUZZING=ON`` — Fuzzing harnesses and replay tests. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_CUDA=ON`` — Enable CUDA in HYPRE and bundled dependencies that support it. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_HIP=ON`` — Enable HIP in HYPRE and bundled dependencies that support it. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_SYCL=ON`` — Enable SYCL in HYPRE and bundled dependencies that support it. Default: ``OFF``.
@@ -159,9 +157,7 @@ CMake options reference
 - ``-DHYPREDRV_BUILD_DSUPERLU=ON`` — Fetch and build SuperLU_DIST and
   enable it in the automatic HYPRE build. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_CPP=ON`` — Build the C++ interface. Default: ``OFF``.
-- ``-DHYPREDRV_ENABLE_RUST=ON`` — Build the Rust interface (a Cargo crate, with its
-  examples and tests). Requires ``-DBUILD_SHARED_LIBS=ON``, real double-precision HYPRE,
-  Cargo, and libclang. Default: ``OFF``.
+- ``-DHYPREDRV_ENABLE_RUST=ON`` — Build the Rust interface. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_FORTRAN=ON`` — Build the Fortran interface. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_PYTHON=ON`` — Build the Python extension as part of the top-level CMake build. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_MATLAB=ON`` — Build the MATLAB/Octave MEX interface. Default: ``OFF``.

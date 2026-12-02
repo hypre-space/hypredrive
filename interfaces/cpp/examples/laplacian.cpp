@@ -22,13 +22,13 @@ namespace
 
 struct params
 {
-   std::array<int, 3> n{16, 16, 16};
-   std::array<int, 3> p{1, 1, 1};
-   int                stencil = 7;
-   int                verbose = 1;
-   std::string        input_file{};
-   int                hypredrv_argc = 0;       /* override args (incl. -a) */
-   char             **hypredrv_argv = nullptr; /* override args, starting at -a */
+   std::array<int, 3>       n{16, 16, 16};
+   std::array<int, 3>       p{1, 1, 1};
+   int                      stencil = 7;
+   int                      verbose = 1;
+   std::string              input_file{};
+   std::vector<std::string> overrides;
+   bool                     help = false;
 };
 
 void
@@ -48,8 +48,8 @@ parse_args(int argc, char **argv)
       const std::string arg = argv[i];
       if (arg == "-h" || arg == "--help")
       {
-         usage(argv[0]);
-         std::exit(EXIT_SUCCESS);
+         out.help = true;
+         return out;
       }
       else if (arg == "-n" && i + 3 < argc)
       {
@@ -73,8 +73,7 @@ parse_args(int argc, char **argv)
       }
       else if (arg == "-a" || arg == "--args")
       {
-         out.hypredrv_argc = argc - i;
-         out.hypredrv_argv = argv + i;
+         out.overrides.assign(argv + i, argv + argc);
          break;
       }
       else
@@ -148,7 +147,10 @@ struct grid
    std::array<int, 3>               p{};
    std::array<int, 3>               coords{};
    std::array<hd::bigint_vector, 3> starts{};
-   hd::bigint_vector                rank_offsets{};
+
+   grid()                        = default;
+   grid(const grid &)            = delete;
+   grid &operator=(const grid &) = delete;
 
    ~grid()
    {
@@ -158,10 +160,12 @@ struct grid
    hd::bigint
    block_offset(const std::array<int, 3> &block) const
    {
-      int rank = 0;
-      int c[3] = {block[0], block[1], block[2]};
-      MPI_Cart_rank(cart, c, &rank);
-      return rank_offsets[static_cast<std::size_t>(rank)];
+      const auto x0 = starts[0][block[0]], y0 = starts[1][block[1]],
+                 z0 = starts[2][block[2]];
+      const auto nx = starts[0][block[0] + 1] - x0, ny = starts[1][block[1] + 1] - y0;
+      // Cartesian rank order is z-fastest. Skip complete x slabs, y strips, then z
+      // blocks.
+      return x0 * n[1] * n[2] + nx * (y0 * n[2] + ny * z0);
    }
 
    hd::bigint
@@ -189,16 +193,22 @@ struct grid
    }
 };
 
-grid
-make_grid(MPI_Comm comm, const params &par)
+void
+make_grid(MPI_Comm comm, const params &par, grid &g)
 {
    int size = 1;
    MPI_Comm_size(comm, &size);
-   if (par.p[0] * par.p[1] * par.p[2] != size)
+   int ranks = size;
+   for (int dim : par.p)
    {
-      throw std::runtime_error("-P product must match MPI size");
+      if (ranks % dim) throw std::runtime_error("-P product must match MPI size");
+      ranks /= dim;
    }
-   grid g;
+   if (ranks != 1) throw std::runtime_error("-P product must match MPI size");
+   for (int d = 0; d < 3; ++d)
+   {
+      if (par.p[d] > par.n[d]) throw std::runtime_error("processor grid exceeds mesh");
+   }
    g.n            = par.n;
    g.p            = par.p;
    int dims[3]    = {par.p[0], par.p[1], par.p[2]};
@@ -210,22 +220,6 @@ make_grid(MPI_Comm comm, const params &par)
    MPI_Cart_coords(g.cart, rank, 3, coords);
    g.coords = {coords[0], coords[1], coords[2]};
    for (int d = 0; d < 3; ++d) g.starts[d] = split_points(g.n[d], g.p[d]);
-   g.rank_offsets.assign(static_cast<std::size_t>(size), 0);
-   hd::bigint_vector rank_sizes(static_cast<std::size_t>(size), 0);
-   for (int r = 0; r < size; ++r)
-   {
-      int rc[3] = {0, 0, 0};
-      MPI_Cart_coords(g.cart, r, 3, rc);
-      rank_sizes[static_cast<std::size_t>(r)] =
-         block_size(g.starts, {rc[0], rc[1], rc[2]});
-   }
-   for (int r = 1; r < size; ++r)
-   {
-      g.rank_offsets[static_cast<std::size_t>(r)] =
-         g.rank_offsets[static_cast<std::size_t>(r - 1)] +
-         rank_sizes[static_cast<std::size_t>(r - 1)];
-   }
-   return g;
 }
 
 constexpr const char *default_options_yaml = R"yaml(
@@ -266,7 +260,6 @@ build_local_csr(const grid &g, hd::bigint_vector &indptr, hd::bigint_vector &col
       {
          for (auto x = xs; x < xe; ++x)
          {
-            hd::real diag = 0.0;
             for (int q = 0; q < 6; ++q)
             {
                const auto xn = x + dx[q];
@@ -277,11 +270,10 @@ build_local_csr(const grid &g, hd::bigint_vector &indptr, hd::bigint_vector &col
                {
                   cols.push_back(g.global_id(xn, yn, zn));
                   vals.push_back(-1.0);
-                  diag += 1.0;
                }
             }
             cols.push_back(g.global_id(x, y, z));
-            vals.push_back(diag);
+            vals.push_back(6.0); // Missing neighbors have zero Dirichlet data.
             indptr[static_cast<std::size_t>(++row)] =
                static_cast<hd::bigint>(cols.size());
          }
@@ -301,35 +293,44 @@ main(int argc, char **argv)
 
    try
    {
-      const params      par = parse_args(argc, argv);
-      grid              g   = make_grid(MPI_COMM_WORLD, par);
-      hd::bigint_vector indptr, cols;
-      hd::real_vector   vals, rhs;
-      build_local_csr(g, indptr, cols, vals, rhs);
+      const params par = parse_args(argc, argv);
+      if (par.help)
+      {
+         if (rank == 0) usage(argv[0]);
+         MPI_Finalize();
+         return EXIT_SUCCESS;
+      }
+      grid g;
+      make_grid(MPI_COMM_WORLD, par, g);
 
       hd::initialize();
       hd::driver drv(g.cart);
       drv.set_library_mode();
       const auto solver_options =
          par.input_file.empty() ? std::string(default_options_yaml) : par.input_file;
-      const std::vector<std::string> overrides(par.hypredrv_argv,
-                                               par.hypredrv_argv + par.hypredrv_argc);
-      drv.parse_yaml(solver_options, overrides);
-      drv.set_matrix_from_csr(g.row_start(), g.row_end(), indptr.data(), cols.data(),
-                              vals.data());
-      drv.set_rhs_from_array(g.row_start(), g.row_end(), rhs.data());
+      drv.parse_yaml(solver_options, par.overrides);
+      {
+         hd::bigint_vector indptr, cols;
+         hd::real_vector   vals, rhs;
+         build_local_csr(g, indptr, cols, vals, rhs);
+         drv.set_matrix_from_csr(g.row_start(), g.row_end(), indptr.data(), cols.data(),
+                                 vals.data());
+         drv.set_rhs_from_array(g.row_start(), g.row_end(), rhs.data());
+      }
       drv.set_zero_initial_guess();
       drv.solve();
       const auto global_unknowns =
          static_cast<hd::bigint>(par.n[0]) * par.n[1] * par.n[2];
+      const double norm = par.verbose > 0 ? drv.get_solution_norm("l2") : 0.0;
       if (rank == 0 && par.verbose > 0)
       {
          std::cout << "ranks          : " << par.p[0] * par.p[1] * par.p[2] << "\n"
                    << "unknowns       : " << global_unknowns << "\n"
-                   << "solution norm  : " << drv.get_solution_norm("l2") << "\n"
+                   << "solution norm  : " << norm << "\n"
                    << "iterations     : " << drv.get_linear_solver_num_iter() << "\n";
       }
       if (rank == 0) drv.print_stats();
+      drv.destroy();
       hd::finalize();
    }
    catch (const std::exception &e)

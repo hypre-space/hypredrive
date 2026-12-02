@@ -67,7 +67,7 @@ function elasticity(varargin)
     axis_names = 'xyz';
     fprintf('grid:              %s (%dD)\n', grid_str, ndim);
     fprintf('dofs per node:     %d\n', ndim);
-    fprintf('loading axis:      -%c\n', axis_names(ndim));
+    fprintf('loading axis:      -%c\n', axis_names(find(dims > 1, 1, 'last')));
     fprintf('unknowns:          %d\n', n);
     fprintf('iterations:        %d\n', info.iterations);
     fprintf('setup time:        %.6e s\n', info.setup_time);
@@ -101,14 +101,12 @@ function write_displacement_vti(path, dims, ndim, x)
     nnodes = prod(dims);
 
     disp_field = zeros(3, nnodes);
-    for d = 1:ndim
-        disp_field(d, :) = x(d:ndim:end)';
-    end
+    disp_field(dims > 1, :) = reshape(x, ndim, nnodes);
 
     ext = [0, dims(1) - 1, 0, dims(2) - 1, 0, dims(3) - 1];
     ext_str = sprintf('%d %d %d %d %d %d', ext);
 
-    fid = fopen(path, 'wb');
+    fid = fopen(path, 'wb', 'ieee-le');
     if fid < 0
         error('elasticity:vti', 'could not open %s for writing', path);
     end

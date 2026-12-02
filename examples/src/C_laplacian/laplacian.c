@@ -6,15 +6,13 @@
  ******************************************************************************/
 
 #include <math.h> // fabs
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include "../common/example_mpi.h"
 #include "HYPREDRV.h"
 #include "HYPREDRV_utils.h"
-// #define VTK_USE_ASCII 0
 
 #if defined(HYPRE_RELEASE_NUMBER) && HYPRE_RELEASE_NUMBER >= 21900
 #define HYPREDRV_IJ_MATRIX_INIT_HOST(mat) \
@@ -51,17 +49,13 @@
  *
  *   Available Stencils:
  *   ------------------
- *     7-point: (C) + 6 face neighbors
- *                    2nd order, M-matrix
+ *     7-point: (C) + 6 face neighbors with spacing-scaled diffusion weights
  *
  *    19-point: (C) + 6 face + 12 edge neighbors
- *                    2nd order, M-matrix
  *
  *    27-point: (C) + all neighbors in 3×3×3 cube
- *                    2nd order, M-matrix
  *
  *   125-point: (C) + all neighbors in 5×5×5 cube
- *                    2nd order, M-matrix
  *==========================================================================*/
 
 /*--------------------------------------------------------------------------
@@ -110,15 +104,9 @@ int CreateDistMesh(MPI_Comm, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_I
                    HYPRE_Int, DistMesh **);
 int DestroyDistMesh(DistMesh **);
 int ParseArguments(int, char **, ProblemParams *, int, int);
-int BuildLaplacianSystem_7pt(DistMesh *, ProblemParams *, HYPRE_IJMatrix *,
-                             HYPRE_IJVector *);
-int BuildLaplacianSystem_19pt(DistMesh *, ProblemParams *, HYPRE_IJMatrix *,
-                              HYPRE_IJVector *);
-int BuildLaplacianSystem_27pt(DistMesh *, ProblemParams *, HYPRE_IJMatrix *,
-                              HYPRE_IJVector *);
-int BuildLaplacianSystem_125pt(DistMesh *, ProblemParams *, HYPRE_IJMatrix *,
-                               HYPRE_IJVector *);
-int WriteVTKsolution(DistMesh *, ProblemParams *, HYPRE_Real *);
+static void BuildLaplacianSystem(DistMesh *, const ProblemParams *, HYPRE_IJMatrix *,
+                                 HYPRE_IJVector *);
+int         WriteVTKsolution(DistMesh *, ProblemParams *, HYPRE_Real *);
 
 /*--------------------------------------------------------------------------
  * Print usage info
@@ -127,7 +115,7 @@ int
 PrintUsage(void)
 {
    printf("\n");
-   printf("Usage: ${MPIEXEC_COMMAND} <np> ./laplacian [options]\n");
+   printf("Usage: mpiexec -n <np> ./laplacian [options]\n");
    printf("\n");
    printf("Options:\n");
    printf(
@@ -137,10 +125,12 @@ PrintUsage(void)
    printf("                      (requires -i; must come last)\n");
    printf("  -n <nx> <ny> <nz> : Global grid dimensions (default: 10 10 10)\n");
    printf("  -c <cx> <cy> <cz> : Diffusion coefficients (default: 1.0 1.0 1.0)\n");
+   printf(
+      "  -c2 <cxy> <cxz> <cyz> : Edge coefficients for the 19-point stencil (1 1 1)\n");
    printf("  -P <Px> <Py> <Pz> : Processor grid dimensions (1 1 1)\n");
    printf("  -s <val>          : Stencil type: 7 19 27 125 (7)\n");
    printf("  -ns|--nsolve <n>  : Number of times to solve the system (5)\n");
-   printf("  -vis <m>          : Visualization mode (0)\n");
+   printf("  -vis [m]          : Visualization mode (default: off, bare -vis: binary)\n");
    printf("                         0: none\n");
    printf("                         1: ASCII VTK\n");
    printf("                         2: binary VTK\n");
@@ -260,7 +250,17 @@ ParseArguments(int argc, char *argv[], ProblemParams *params, int myid, int num_
       }
       else if (!strcmp(argv[i], "-vis") || !strcmp(argv[i], "--visualize"))
       {
-         params->visualize = 1;
+         params->visualize = 2; /* bare -vis historically writes binary */
+         if (i + 1 < argc && argv[i + 1][0] != '-')
+         {
+            const char *mode = argv[++i];
+            if (strcmp(mode, "0") && strcmp(mode, "1") && strcmp(mode, "2"))
+            {
+               if (!myid) printf("Error: -vis expects 0, 1, or 2\n");
+               return 1;
+            }
+            params->visualize = atoi(mode);
+         }
       }
       else if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--verbose"))
       {
@@ -278,6 +278,12 @@ ParseArguments(int argc, char *argv[], ProblemParams *params, int myid, int num_
          if (!myid) printf("Error: unknown option '%s' (see -h)\n", argv[i]);
          return 1;
       }
+   }
+
+   if (params->nsolve < 1)
+   {
+      if (!myid) printf("Error: -ns must be positive\n");
+      return 1;
    }
 
    /* Overrides need a YAML configuration to apply to */
@@ -315,16 +321,11 @@ ParseArguments(int argc, char *argv[], ProblemParams *params, int myid, int num_
    }
 
    /* Verify processor grid matches total number of processes */
-   if (params->P[0] * params->P[1] * params->P[2] != num_procs)
+   if (!GridMatchesCommSize(params->P, 3, num_procs))
    {
       if (!myid)
-      {
-         printf("Error: Number of processes (%d) must match processor grid dimensions "
-                "(%lld x %lld x %lld = %lld)\n",
-                num_procs, (long long)params->P[0], (long long)params->P[1],
-                (long long)params->P[2],
-                (long long)(params->P[0] * params->P[1] * params->P[2]));
-      }
+         printf("Error: processor grid must match the number of MPI ranks (%d)\n",
+                num_procs);
       return 1;
    }
 
@@ -364,7 +365,7 @@ main(int argc, char *argv[])
    HYPRE_Real    *sol_data;
 
    /* Initialize MPI */
-   MPI_Init(&argc, &argv);
+   InitAssemblyMPI(&argc, &argv);
    MPI_Comm_rank(comm, &myid);
    MPI_Comm_size(comm, &num_procs);
 
@@ -453,22 +454,7 @@ main(int argc, char *argv[])
    /* Create the linear system */
    if (!myid && (params.verbose > 0)) printf("Assembling linear system...");
    HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateBegin(hypredrv, "system", -1));
-   if (params.stencil == 7)
-   {
-      BuildLaplacianSystem_7pt(mesh, &params, &A, &b);
-   }
-   else if (params.stencil == 19)
-   {
-      BuildLaplacianSystem_19pt(mesh, &params, &A, &b);
-   }
-   else if (params.stencil == 27)
-   {
-      BuildLaplacianSystem_27pt(mesh, &params, &A, &b);
-   }
-   else if (params.stencil == 125)
-   {
-      BuildLaplacianSystem_125pt(mesh, &params, &A, &b);
-   }
+   BuildLaplacianSystem(mesh, &params, &A, &b);
    HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateEnd(hypredrv, "system", -1));
    if (!myid && (params.verbose > 0))
    {
@@ -583,8 +569,9 @@ grid2idx(const HYPRE_BigInt gcoords[3], const HYPRE_Int bcoords[3],
 static inline HYPRE_Int
 OwnerBlock(const DistMesh *mesh, int d, HYPRE_BigInt g)
 {
-   HYPRE_Int b = 0;
-   while (b + 1 < mesh->pdims[d] && g >= mesh->pstarts[d][b + 1]) b++;
+   HYPRE_Int b = mesh->coords[d];
+   while (g < mesh->pstarts[d][b]) b--;
+   while (g >= mesh->pstarts[d][b + 1]) b++;
    return b;
 }
 
@@ -781,774 +768,144 @@ DestroyDistMesh(DistMesh **mesh_ptr)
    return 0;
 }
 
-/*--------------------------------------------------------------------------
- * Create 7-point Laplacian stencil using finite differences with Dirichlet BCs
- * All boundaries = 0, except for back y-direction, where the boundary is 1
- *--------------------------------------------------------------------------*/
-int
-BuildLaplacianSystem_7pt(DistMesh *mesh, ProblemParams *params, HYPRE_IJMatrix *A_ptr,
-                         HYPRE_IJVector *b_ptr)
+/* Translation-invariant interior stencil, including its diagonal. */
+typedef struct
+{
+   int        dx, dy, dz;
+   HYPRE_Real value;
+} StencilEntry;
+
+static int
+BuildStencil(const ProblemParams *params, StencilEntry entries[125])
+{
+   int count  = 1;
+   int radius = params->stencil == 125 ? 2 : 1;
+   entries[0] = (StencilEntry){0, 0, 0, 0.0};
+   for (int dz = -radius; dz <= radius; dz++)
+      for (int dy = -radius; dy <= radius; dy++)
+         for (int dx = -radius; dx <= radius; dx++)
+         {
+            int dist = abs(dx) + abs(dy) + abs(dz);
+            if (!dist || (params->stencil == 7 && dist > 1) ||
+                (params->stencil == 19 && dist > 2))
+               continue;
+
+            HYPRE_Real weight;
+            if (params->stencil == 7)
+            {
+               int        d     = dx ? 0 : (dy ? 1 : 2);
+               HYPRE_Real inv_h = params->N[d] - 1;
+               weight           = params->c[d] * inv_h * inv_h;
+            }
+            else if (params->stencil == 125) weight = dist == 1 ? 1.0 : 0.01;
+            else if (params->stencil == 19 && dist == 2)
+               weight = 0.5 * params->c[dx == 0 ? 5 : (dy == 0 ? 4 : 3)];
+            else
+               weight = (abs(dx) * params->c[0] + abs(dy) * params->c[1] +
+                         abs(dz) * params->c[2]) /
+                        dist;
+            entries[0].value += weight;
+            entries[count++] = (StencilEntry){dx, dy, dz, -weight};
+         }
+   return count;
+}
+
+static int
+BoundaryNode(HYPRE_BigInt x, HYPRE_BigInt y, HYPRE_BigInt z, const HYPRE_Int n[3])
+{
+   return x == 0 || x == n[0] - 1 || y == 0 || y == n[1] - 1 || z == 0 || z == n[2] - 1;
+}
+
+static void
+BuildLaplacianSystem(DistMesh *mesh, const ProblemParams *params, HYPRE_IJMatrix *A_ptr,
+                     HYPRE_IJVector *b_ptr)
 {
    HYPRE_IJMatrix A;
    HYPRE_IJVector b;
-   HYPRE_Int      local_size = mesh->local_size;
-   HYPRE_Int     *n          = &mesh->nlocal[0];
-   HYPRE_Int     *p          = &mesh->coords[0];
-   HYPRE_Int     *gdims      = &mesh->gdims[0];
-   HYPRE_BigInt **pstarts    = &mesh->pstarts[0];
-   HYPRE_BigInt   ilower     = mesh->ilower;
-   HYPRE_BigInt   iupper     = mesh->iupper;
+   StencilEntry   stencil[125];
+   const int      size = BuildStencil(params, stencil);
+   HYPRE_BigInt   lo[3], hi[3];
+   for (int d = 0; d < 3; d++)
+   {
+      lo[d] = mesh->pstarts[d][mesh->coords[d]];
+      hi[d] = mesh->pstarts[d][mesh->coords[d] + 1];
+   }
 
-   /* Create the matrix and vector */
-   HYPRE_IJMatrixCreate(mesh->cart_comm, ilower, iupper, ilower, iupper, &A);
-   HYPRE_IJVectorCreate(mesh->cart_comm, ilower, iupper, &b);
+   HYPRE_IJMatrixCreate(mesh->cart_comm, mesh->ilower, mesh->iupper, mesh->ilower,
+                        mesh->iupper, &A);
+   HYPRE_IJVectorCreate(mesh->cart_comm, mesh->ilower, mesh->iupper, &b);
    HYPRE_IJMatrixSetObjectType(A, HYPRE_PARCSR);
    HYPRE_IJVectorSetObjectType(b, HYPRE_PARCSR);
-
-   /* Set sizes for diagonal and off-diagonal entries per row */
-   HYPRE_Int *nnzrow = (HYPRE_Int *)calloc((size_t)local_size, sizeof(HYPRE_Int));
-   for (int row = 0; row < local_size; row++)
-   {
-      nnzrow[row] = 7; /* Maximum stencil size */
-   }
-   HYPRE_IJMatrixSetRowSizes(A, nnzrow);
+   HYPRE_Int *sizes = malloc((size_t)mesh->local_size * sizeof(*sizes));
+   if (!sizes) MPI_Abort(mesh->cart_comm, 1);
+   for (HYPRE_Int i = 0; i < mesh->local_size; i++) sizes[i] = size;
+   HYPRE_IJMatrixSetRowSizes(A, sizes);
+   free(sizes);
    HYPREDRV_IJ_MATRIX_INIT_HOST(A);
-   free(nnzrow);
-
-   /* Initialize the RHS vector */
    HYPREDRV_IJ_VECTOR_INIT_HOST(b);
 
-   /* Set matrix coefficients and RHS values */
 #ifdef _OPENMP
-#pragma omp parallel
+#pragma omp parallel for collapse(2)
 #endif
-   {
-#ifdef _OPENMP
-      HYPRE_Int tid         = omp_get_thread_num();
-      HYPRE_Int num_threads = omp_get_num_threads();
-#else
-      HYPRE_Int tid         = 0;
-      HYPRE_Int num_threads = 1;
-#endif
-      /* Partition owned row range among OpenMP threads to avoid data races.
-       * Each thread only adds contributions for rows in its partition. */
-      HYPRE_BigInt row_range        = iupper - ilower + 1;
-      HYPRE_BigInt rows_per_thread  = (row_range + num_threads - 1) / num_threads;
-      HYPRE_BigInt thread_row_lower = ilower + tid * rows_per_thread;
-      HYPRE_BigInt thread_row_upper =
-         (tid == num_threads - 1) ? iupper : (ilower + (tid + 1) * rows_per_thread - 1);
-
-      /* Thread-local variables */
-      HYPRE_Int    nentries;
-      HYPRE_BigInt row, cols[7];
-      HYPRE_Real   values[7], rhs_value;
-
-      /* Process all grid points, but only add contributions for rows in this thread's
-       * partition. Each thread processes ALL points to ensure that when a point
-       * contributes to rows in multiple partitions, all contributions are added. */
-      for (HYPRE_BigInt gz = pstarts[2][p[2]]; gz < pstarts[2][p[2] + 1]; gz++)
-      {
-         for (HYPRE_BigInt gy = pstarts[1][p[1]]; gy < pstarts[1][p[1] + 1]; gy++)
+   for (HYPRE_BigInt z = lo[2]; z < hi[2]; z++)
+      for (HYPRE_BigInt y = lo[1]; y < hi[1]; y++)
+         for (HYPRE_BigInt x = lo[0]; x < hi[0]; x++)
          {
-            for (HYPRE_BigInt gx = pstarts[0][p[0]]; gx < pstarts[0][p[0] + 1]; gx++)
+            HYPRE_BigInt cols[125];
+            HYPRE_Real   vals[125];
+            HYPRE_Int    ncols = 1;
+            HYPRE_BigInt row =
+               mesh->ilower +
+               ((z - lo[2]) * mesh->nlocal[1] + (y - lo[1])) * mesh->nlocal[0] +
+               (x - lo[0]);
+            int boundary   = BoundaryNode(x, y, z, mesh->gdims);
+            cols[0]        = row;
+            vals[0]        = boundary ? 1.0 : stencil[0].value;
+            HYPRE_Real rhs = y == 0 ? 1.0 : 0.0;
+            for (int k = 1; !boundary && k < size; k++)
             {
-               /* Global index in block-partitioned ordering */
-               row = grid2idx((HYPRE_BigInt[]){gx, gy, gz}, p, gdims, pstarts);
-
-               /* Only process rows in this thread's partition */
-               if (row < thread_row_lower || row > thread_row_upper) continue;
-
-               nentries = 0;
-
-               /* Center point */
-               cols[nentries]     = row;
-               values[nentries++] = 2.0 * (params->c[0] + params->c[1] + params->c[2]);
-
-               /* Z-direction negative connections */
-               if (gz > pstarts[2][p[2]])
+               HYPRE_BigInt nx = x + stencil[k].dx, ny = y + stencil[k].dy,
+                            nz = z + stencil[k].dz;
+               /* A radius-two link can overshoot the mesh. Omit that link from
+                * both sides of the graph Laplacian. Lift prescribed nodes to
+                * the RHS so the free-node operator stays symmetric. */
+               if (nx < 0 || nx >= mesh->gdims[0] || ny < 0 || ny >= mesh->gdims[1] ||
+                   nz < 0 || nz >= mesh->gdims[2])
                {
-                  cols[nentries]     = row - n[0] * n[1];
-                  values[nentries++] = -params->c[2];
+                  vals[0] += stencil[k].value;
+                  continue;
                }
-               else if (gz == pstarts[2][p[2]] && p[2] > 0)
+               if (BoundaryNode(nx, ny, nz, mesh->gdims))
                {
-                  /* Neighboring process coordinates */
-                  HYPRE_BigInt ncoords[3] = {gx, gy, gz - 1};
-                  HYPRE_Int    np[3]      = {p[0], p[1], p[2] - 1};
-
-                  cols[nentries]     = grid2idx(ncoords, np, gdims, pstarts);
-                  values[nentries++] = -params->c[2];
+                  if (ny == 0) rhs -= stencil[k].value;
+                  continue;
                }
-
-               /* Y-direction negative connections */
-               if (gy > pstarts[1][p[1]])
+               HYPRE_BigInt col;
+               if (nx >= lo[0] && nx < hi[0] && ny >= lo[1] && ny < hi[1] &&
+                   nz >= lo[2] && nz < hi[2])
                {
-                  cols[nentries]     = row - n[0];
-                  values[nentries++] = -params->c[1];
-               }
-               else if (gy == pstarts[1][p[1]] && p[1] > 0)
-               {
-                  /* Neighboring process coordinates */
-                  HYPRE_BigInt ncoords[3] = {gx, gy - 1, gz};
-                  HYPRE_Int    np[3]      = {p[0], p[1] - 1, p[2]};
-
-                  cols[nentries]     = grid2idx(ncoords, np, gdims, pstarts);
-                  values[nentries++] = -params->c[1];
-               }
-
-               /* X-direction negative connections */
-               if (gx > pstarts[0][p[0]])
-               {
-                  cols[nentries]     = row - 1;
-                  values[nentries++] = -params->c[0];
-               }
-               else if (gx == pstarts[0][p[0]] && p[0] > 0)
-               {
-                  /* Neighboring process coordinates */
-                  HYPRE_BigInt ncoords[3] = {gx - 1, gy, gz};
-                  HYPRE_Int    np[3]      = {p[0] - 1, p[1], p[2]};
-
-                  cols[nentries]     = grid2idx(ncoords, np, gdims, pstarts);
-                  values[nentries++] = -params->c[0];
-               }
-
-               /* X-direction positive connections */
-               if (gx < pstarts[0][p[0] + 1] - 1)
-               {
-                  cols[nentries]     = row + 1;
-                  values[nentries++] = -params->c[0];
-               }
-               else if (gx == pstarts[0][p[0] + 1] - 1 && p[0] < mesh->pdims[0] - 1)
-               {
-                  /* Neighboring process coordinates */
-                  HYPRE_BigInt ncoords[3] = {gx + 1, gy, gz};
-                  HYPRE_Int    np[3]      = {p[0] + 1, p[1], p[2]};
-
-                  cols[nentries]     = grid2idx(ncoords, np, gdims, pstarts);
-                  values[nentries++] = -params->c[0];
-               }
-
-               /* Y-direction positive connections */
-               if (gy < pstarts[1][p[1] + 1] - 1)
-               {
-                  cols[nentries]     = row + n[0];
-                  values[nentries++] = -params->c[1];
-               }
-               else if (gy == pstarts[1][p[1] + 1] - 1 && p[1] < mesh->pdims[1] - 1)
-               {
-                  /* Neighboring process coordinates */
-                  HYPRE_BigInt ncoords[3] = {gx, gy + 1, gz};
-                  HYPRE_Int    np[3]      = {p[0], p[1] + 1, p[2]};
-
-                  cols[nentries]     = grid2idx(ncoords, np, gdims, pstarts);
-                  values[nentries++] = -params->c[1];
-               }
-
-               /* Z-direction positive connections */
-               if (gz < pstarts[2][p[2] + 1] - 1)
-               {
-                  cols[nentries]     = row + n[0] * n[1];
-                  values[nentries++] = -params->c[2];
-               }
-               else if (gz == pstarts[2][p[2] + 1] - 1 && p[2] < mesh->pdims[2] - 1)
-               {
-                  /* Neighboring process coordinates */
-                  HYPRE_BigInt ncoords[3] = {gx, gy, gz + 1};
-                  HYPRE_Int    np[3]      = {p[0], p[1], p[2] + 1};
-
-                  cols[nentries]     = grid2idx(ncoords, np, gdims, pstarts);
-                  values[nentries++] = -params->c[2];
-               }
-
-               /* Set matrix values */
-               HYPRE_IJMatrixSetValues(A, 1, &nentries, &row, cols, values);
-
-               /* Set RHS value - zero everywhere except back boundary (y = 0) */
-               if (gy == pstarts[1][p[1]] && p[1] == 0)
-               {
-                  rhs_value = 1.0;
+                  col = row +
+                        (stencil[k].dz * (HYPRE_BigInt)mesh->nlocal[1] + stencil[k].dy) *
+                           mesh->nlocal[0] +
+                        stencil[k].dx;
                }
                else
                {
-                  rhs_value = 0.0;
+                  HYPRE_Int owner[3] = {OwnerBlock(mesh, 0, nx), OwnerBlock(mesh, 1, ny),
+                                        OwnerBlock(mesh, 2, nz)};
+                  col = grid2idx((HYPRE_BigInt[]){nx, ny, nz}, owner, mesh->gdims,
+                                 mesh->pstarts);
                }
-               HYPRE_IJVectorSetValues(b, 1, &row, &rhs_value);
+               cols[ncols]   = col;
+               vals[ncols++] = stencil[k].value;
             }
+            HYPRE_IJMatrixSetValues(A, 1, &ncols, &row, cols, vals);
+            HYPRE_IJVectorSetValues(b, 1, &row, &rhs);
          }
-      }
-   }
-
-   /* Assemble the matrix and vector */
    HYPRE_IJMatrixAssemble(A);
    HYPRE_IJVectorAssemble(b);
-
-   /* Return matrix and vector through pointers */
    *A_ptr = A;
    *b_ptr = b;
-
-   return 0;
-}
-
-/*--------------------------------------------------------------------------
- * Build 19-point Laplacian stencil using finite differences with Dirichlet BCs
- * This stencil includes:
- * - 6 face neighbors (±1 in each direction)
- * - 12 edge neighbors (±1 in two directions)
- * - 1 center point
- * All boundaries = 0, except for back y-direction, where the boundary is 1
- *--------------------------------------------------------------------------*/
-int
-BuildLaplacianSystem_19pt(DistMesh *mesh, ProblemParams *params, HYPRE_IJMatrix *A_ptr,
-                          HYPRE_IJVector *b_ptr)
-{
-   HYPRE_IJMatrix A;
-   HYPRE_IJVector b;
-   HYPRE_Int      local_size = mesh->local_size;
-   HYPRE_Int     *n          = &mesh->nlocal[0];
-   (void)n; /* Reserved for future use */
-   HYPRE_Int     *p       = &mesh->coords[0];
-   HYPRE_Int     *gdims   = &mesh->gdims[0];
-   HYPRE_BigInt **pstarts = &mesh->pstarts[0];
-   HYPRE_BigInt   ilower  = mesh->ilower;
-   HYPRE_BigInt   iupper  = mesh->iupper;
-
-   /* Create matrix and vector */
-   HYPRE_IJMatrixCreate(mesh->cart_comm, ilower, iupper, ilower, iupper, &A);
-   HYPRE_IJVectorCreate(mesh->cart_comm, ilower, iupper, &b);
-   HYPRE_IJMatrixSetObjectType(A, HYPRE_PARCSR);
-   HYPRE_IJVectorSetObjectType(b, HYPRE_PARCSR);
-
-   /* Set sizes for diagonal and off-diagonal entries per row */
-   HYPRE_Int *nnzrow = (HYPRE_Int *)calloc((size_t)local_size, sizeof(HYPRE_Int));
-   for (int row = 0; row < local_size; row++)
-   {
-      nnzrow[row] = 19; /* Maximum stencil size */
-   }
-   HYPRE_IJMatrixSetRowSizes(A, nnzrow);
-   HYPREDRV_IJ_MATRIX_INIT_HOST(A);
-   free(nnzrow);
-
-   /* Initialize the RHS vector */
-   HYPREDRV_IJ_VECTOR_INIT_HOST(b);
-
-   /* Set matrix coefficients and RHS values */
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
-   {
-#ifdef _OPENMP
-      HYPRE_Int tid         = omp_get_thread_num();
-      HYPRE_Int num_threads = omp_get_num_threads();
-#else
-      HYPRE_Int tid         = 0;
-      HYPRE_Int num_threads = 1;
-#endif
-      /* Partition owned row range among OpenMP threads to avoid data races. */
-      HYPRE_BigInt row_range        = iupper - ilower + 1;
-      HYPRE_BigInt rows_per_thread  = (row_range + num_threads - 1) / num_threads;
-      HYPRE_BigInt thread_row_lower = ilower + tid * rows_per_thread;
-      HYPRE_BigInt thread_row_upper =
-         (tid == num_threads - 1) ? iupper : (ilower + (tid + 1) * rows_per_thread - 1);
-
-      for (HYPRE_BigInt gz = pstarts[2][p[2]]; gz < pstarts[2][p[2] + 1]; gz++)
-      {
-         for (HYPRE_BigInt gy = pstarts[1][p[1]]; gy < pstarts[1][p[1] + 1]; gy++)
-         {
-            for (HYPRE_BigInt gx = pstarts[0][p[0]]; gx < pstarts[0][p[0] + 1]; gx++)
-            {
-               HYPRE_BigInt row =
-                  grid2idx((HYPRE_BigInt[]){gx, gy, gz}, p, gdims, pstarts);
-
-               /* Only process rows in this thread's partition */
-               if (row < thread_row_lower || row > thread_row_upper) continue;
-
-               HYPRE_Int    nentries = 0;
-               HYPRE_BigInt cols[19];
-               HYPRE_Real   values[19];
-               HYPRE_Real   center_val = 0.0;
-               HYPRE_Real   rhs_val    = 0.0;
-
-               /* Coefficients for the stencil */
-               HYPRE_Real face_coeff = -1.0; /* For direct neighbors */
-               HYPRE_Real edge_coeff = -0.5; /* For edge neighbors */
-
-               /* Loop over potential neighbors */
-               for (int dz = -1; dz <= 1; dz++)
-               {
-                  for (int dy = -1; dy <= 1; dy++)
-                  {
-                     for (int dx = -1; dx <= 1; dx++)
-                     {
-                        /* Skip center point and corner points */
-                        if ((dx == 0 && dy == 0 && dz == 0) ||
-                            (abs(dx) + abs(dy) + abs(dz) == 3))
-                           continue;
-
-                        HYPRE_BigInt nx = gx + dx;
-                        HYPRE_BigInt ny = gy + dy;
-                        HYPRE_BigInt nz = gz + dz;
-
-                        /* Determine coefficient based on neighbor type */
-                        HYPRE_Real coeff;
-                        if (abs(dx) + abs(dy) + abs(dz) == 1)
-                        {
-                           /* Face neighbor */
-                           coeff = face_coeff * ((dx != 0)   ? params->c[0]
-                                                 : (dy != 0) ? params->c[1]
-                                                             : params->c[2]);
-                        }
-                        else
-                        {
-                           /* Edge neighbor */
-                           coeff = edge_coeff * ((dx == 0) ? params->c[5] : /* yz */
-                                                    (dy == 0) ? params->c[4]
-                                                              :    /* xz */
-                                                    params->c[3]); /* xy */
-                        }
-
-                        /* Check if neighbor is within global domain */
-                        if (nx >= 0 && nx < gdims[0] && ny >= 0 && ny < gdims[1] &&
-                            nz >= 0 && nz < gdims[2])
-                        {
-                           /* Determine processor coordinates */
-                           HYPRE_Int neighbor_proc[3] = {OwnerBlock(mesh, 0, nx),
-                                                         OwnerBlock(mesh, 1, ny),
-                                                         OwnerBlock(mesh, 2, nz)};
-
-                           HYPRE_BigInt nrow = grid2idx((HYPRE_BigInt[]){nx, ny, nz},
-                                                        neighbor_proc, gdims, pstarts);
-                           cols[nentries]    = nrow;
-                           values[nentries]  = coeff;
-                           nentries++;
-                           center_val -= coeff;
-                        }
-                        else
-                        {
-                           /* Out-of-domain => Dirichlet boundary = 0, except y=0 => 1
-                            * This affects both the diagonal and possibly the RHS */
-                           if (ny == -1 ||
-                               (ny == 0 && gy == 0)) // Check if this is the y=0 boundary
-                           {
-                              rhs_val += coeff; // Add to RHS for y=0 boundary condition
-                           }
-                           center_val -=
-                              coeff; // Always add to diagonal for all boundaries
-                           continue;
-                        }
-                     }
-                  }
-               }
-
-               /* Add center point */
-               cols[nentries]   = row;
-               values[nentries] = center_val;
-               nentries++;
-
-               /* Set RHS value - zero everywhere except back boundary (y = 0) */
-               if (gy == pstarts[1][p[1]] && p[1] == 0)
-               {
-                  rhs_val = 1.0;
-               }
-
-               /* Set matrix and vector values */
-               HYPRE_IJMatrixSetValues(A, 1, &nentries, &row, cols, values);
-               HYPRE_IJVectorSetValues(b, 1, &row, &rhs_val);
-            }
-         }
-      }
-   }
-
-   /* Assemble matrix and vector */
-   HYPRE_IJMatrixAssemble(A);
-   HYPRE_IJVectorAssemble(b);
-
-   *A_ptr = A;
-   *b_ptr = b;
-
-   return 0;
-}
-
-/*--------------------------------------------------------------------------
- * Create 27-point Laplacian stencil using finite differences with Dirichlet BCs
- * in a more "classic" second-order style. This variant assigns smaller weights
- * to edge and corner neighbors. We assume uniform spacing = 1 in x, y, z, and
- * the PDE is:
- *   cx * d²u/dx² + cy * d²u/dy² + cz * d²u/dz² = 0
- * All boundaries = 0, except for the "back boundary" at y=0, where the boundary is 1.
- *--------------------------------------------------------------------------*/
-int
-BuildLaplacianSystem_27pt(DistMesh *mesh, ProblemParams *params, HYPRE_IJMatrix *A_ptr,
-                          HYPRE_IJVector *b_ptr)
-{
-   HYPRE_IJMatrix A;
-   HYPRE_IJVector b;
-   HYPRE_Int      local_size = mesh->local_size;
-   HYPRE_Int     *p          = &mesh->coords[0];
-   HYPRE_Int     *gdims      = &mesh->gdims[0];
-   HYPRE_BigInt **pstarts    = &mesh->pstarts[0];
-   HYPRE_BigInt   ilower     = mesh->ilower;
-   HYPRE_BigInt   iupper     = mesh->iupper;
-
-   /* Create the matrix and vector objects */
-   HYPRE_IJMatrixCreate(mesh->cart_comm, ilower, iupper, ilower, iupper, &A);
-   HYPRE_IJVectorCreate(mesh->cart_comm, ilower, iupper, &b);
-   HYPRE_IJMatrixSetObjectType(A, HYPRE_PARCSR);
-   HYPRE_IJVectorSetObjectType(b, HYPRE_PARCSR);
-
-   /* Row nnz sizes: up to 27 entries per row for a 27-point stencil */
-   HYPRE_Int *nnzrow = (HYPRE_Int *)calloc((size_t)local_size, sizeof(HYPRE_Int));
-   for (int i = 0; i < local_size; i++)
-   {
-      nnzrow[i] = 27;
-   }
-   HYPRE_IJMatrixSetRowSizes(A, nnzrow);
-   HYPREDRV_IJ_MATRIX_INIT_HOST(A);
-   free(nnzrow);
-
-   /* Initialize the RHS */
-   HYPREDRV_IJ_VECTOR_INIT_HOST(b);
-
-   /*
-    * Fill matrix and RHS with a "classic" style 27-pt discretization.
-    *
-    * We treat:
-    *   face neighbors (1D offset) with full coefficient c[i],
-    *   edge neighbors (2D offset) with half of c[i],
-    *   corner neighbors (3D offset) with a third of c[i].
-    *
-    * This is a common simple approach to shrink cross terms (edges/corners).
-    * Then each neighbor's off-diagonal gets (-adj), and the center diagonal
-    * picks up the sum of all adjacency as a positive value.
-    */
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
-   {
-#ifdef _OPENMP
-      HYPRE_Int tid         = omp_get_thread_num();
-      HYPRE_Int num_threads = omp_get_num_threads();
-#else
-      HYPRE_Int tid         = 0;
-      HYPRE_Int num_threads = 1;
-#endif
-      /* Partition owned row range among OpenMP threads to avoid data races. */
-      HYPRE_BigInt row_range        = iupper - ilower + 1;
-      HYPRE_BigInt rows_per_thread  = (row_range + num_threads - 1) / num_threads;
-      HYPRE_BigInt thread_row_lower = ilower + tid * rows_per_thread;
-      HYPRE_BigInt thread_row_upper =
-         (tid == num_threads - 1) ? iupper : (ilower + (tid + 1) * rows_per_thread - 1);
-
-      for (HYPRE_BigInt gz = pstarts[2][p[2]]; gz < pstarts[2][p[2] + 1]; gz++)
-      {
-         for (HYPRE_BigInt gy = pstarts[1][p[1]]; gy < pstarts[1][p[1] + 1]; gy++)
-         {
-            for (HYPRE_BigInt gx = pstarts[0][p[0]]; gx < pstarts[0][p[0] + 1]; gx++)
-            {
-               /* Row index in global numbering */
-               HYPRE_BigInt row =
-                  grid2idx((HYPRE_BigInt[]){gx, gy, gz}, p, gdims, pstarts);
-
-               /* Only process rows in this thread's partition */
-               if (row < thread_row_lower || row > thread_row_upper) continue;
-
-               /* We'll store neighbor columns and values here */
-               HYPRE_BigInt cols[27];
-               HYPRE_Real   vals[27];
-               HYPRE_Int    nentries = 0;
-
-               /* We'll build the center diagonal by summing neighbor adjacency. */
-               HYPRE_Real center_val = 0.0;
-               HYPRE_Real rhs_val    = 0.0; /* accumulate any boundary offsets here */
-
-               /* Loop over neighbor offsets (dx,dy,dz) ∈ [-1..1], excluding (0,0,0) */
-               for (int dz = -1; dz <= 1; dz++)
-               {
-                  for (int dy = -1; dy <= 1; dy++)
-                  {
-                     for (int dx = -1; dx <= 1; dx++)
-                     {
-                        if (dx == 0 && dy == 0 && dz == 0)
-                           continue; /* skip the center itself in this neighbor pass */
-
-                        /* Count how many dimensions differ to scale the adjacency
-                         * properly
-                         */
-                        int ndiff = (dx != 0) + (dy != 0) + (dz != 0);
-
-                        /* Proposed neighbor in global coords */
-                        HYPRE_BigInt nx = gx + dx;
-                        HYPRE_BigInt ny = gy + dy;
-                        HYPRE_BigInt nz = gz + dz;
-
-                        /* For each dimension in which we differ, we add c[0], c[1], or
-                           c[2], scaled by 1/ndiff to reduce cross-terms. */
-                        HYPRE_Real adj = 0.0;
-                        if (dx != 0) adj += params->c[0] / ndiff;
-                        if (dy != 0) adj += params->c[1] / ndiff;
-                        if (dz != 0) adj += params->c[2] / ndiff;
-
-                        /* Check if neighbor is within the global domain */
-                        if (nx >= 0 && nx < gdims[0] && ny >= 0 && ny < gdims[1] &&
-                            nz >= 0 && nz < gdims[2])
-                        {
-                           /* Figure out which rank this neighbor belongs to */
-                           HYPRE_Int neighbor_proc[3] = {OwnerBlock(mesh, 0, nx),
-                                                         OwnerBlock(mesh, 1, ny),
-                                                         OwnerBlock(mesh, 2, nz)};
-
-                           HYPRE_BigInt nrow = grid2idx((HYPRE_BigInt[]){nx, ny, nz},
-                                                        neighbor_proc, gdims, pstarts);
-                           /* Off-diagonal entry gets -adj */
-                           cols[nentries]   = nrow;
-                           vals[nentries++] = -adj;
-
-                           /* The center picks up +adj */
-                           center_val += adj;
-                        }
-                        else
-                        {
-                           /* Global out-of-domain => Dirichlet boundary = 0 for
-                              everything except if ny=0 => boundary=1 => add to center +
-                              RHS. */
-                           if (ny == 0 && ny >= 0 && ny < params->N[1])
-                           {
-                              center_val += adj;
-                              rhs_val += adj;
-                           }
-                           else
-                           {
-                              center_val += adj;
-                           }
-                        }
-                     }
-                  }
-               }
-
-               /* Put the center entry at the end */
-               cols[nentries]   = row;
-               vals[nentries++] = center_val;
-
-               /* Insert row into the matrix */
-               HYPRE_IJMatrixSetValues(A, 1, &nentries, &row, cols, vals);
-
-               /* Set the RHS:
-                * Baseline approach matches the 7pt code: if global y=0 => RHS=1.0
-                * BUT we've already added "adj" contributions above if out-of-domain.
-                * So here we do the same boundary condition as the 7pt code. */
-               if (gy == pstarts[1][p[1]] && p[1] == 0)
-               {
-                  rhs_val = 1.0;
-               }
-
-               HYPRE_IJVectorSetValues(b, 1, &row, &rhs_val);
-            }
-         }
-      }
-   }
-
-   /* Assemble and output debug info if desired */
-   HYPRE_IJMatrixAssemble(A);
-   HYPRE_IJVectorAssemble(b);
-
-   *A_ptr = A;
-   *b_ptr = b;
-
-   return 0;
-}
-
-/******************************************************************************
- * BuildLaplacianSystem_125pt:
- *
- * Creates a large-stencil (up to 125-pt) negative-offdiagonal Laplacian-like
- * operator in 3D, yielding an M-matrix for −∇²u = 0. We enforce Dirichlet=0
- * except y=0 => 1. This is a low-order approach but uses a wide neighborhood.
- *
- * All interior off-diagonal entries are ≤ 0; row sum is 0 so that diagonal > 0,
- * hence an M-matrix. We have two uniform negative weights:
- *   W1 = -1.0  for "face-adjacent" neighbors (|dx|+|dy|+|dz|=1),
- *   W2 = -0.01 for other neighbors with 1 < |dx|+|dy|+|dz| ≤ 3 (up to ±2 away).
- ******************************************************************************/
-int
-BuildLaplacianSystem_125pt(DistMesh *mesh, ProblemParams *params, HYPRE_IJMatrix *A_ptr,
-                           HYPRE_IJVector *b_ptr)
-{
-   (void)params; /* Reserved for future use */
-   MPI_Comm       comm       = mesh->cart_comm;
-   HYPRE_Int      local_size = mesh->local_size;
-   HYPRE_Int     *p          = &mesh->coords[0];
-   HYPRE_Int     *gdims      = &mesh->gdims[0];
-   HYPRE_BigInt **pstarts    = &mesh->pstarts[0];
-   HYPRE_BigInt   ilower     = mesh->ilower;
-   HYPRE_BigInt   iupper     = mesh->iupper;
-
-   /* Create and initialize the matrix/vector */
-   HYPRE_IJMatrix A;
-   HYPRE_IJVector b;
-   HYPRE_IJMatrixCreate(comm, ilower, iupper, ilower, iupper, &A);
-   HYPRE_IJVectorCreate(comm, ilower, iupper, &b);
-   HYPRE_IJMatrixSetObjectType(A, HYPRE_PARCSR);
-   HYPRE_IJVectorSetObjectType(b, HYPRE_PARCSR);
-
-   /* We allow up to 125 neighbors (3^3=27 for radius=1, 5^3=125 for radius=2) */
-   HYPRE_Int *nnzrow = (HYPRE_Int *)calloc((size_t)local_size, sizeof(HYPRE_Int));
-   for (int i = 0; i < local_size; i++)
-   {
-      nnzrow[i] = 125; /* maximum possible neighbors including center */
-   }
-   HYPRE_IJMatrixSetRowSizes(A, nnzrow);
-   free(nnzrow);
-
-   HYPREDRV_IJ_MATRIX_INIT_HOST(A);
-   HYPREDRV_IJ_VECTOR_INIT_HOST(b);
-
-   /* Some uniform negative weights for the off-diagonals. */
-   const HYPRE_Real W_FACE  = -1.0;  /* neighbors with |dx|+|dy|+|dz| = 1 */
-   const HYPRE_Real W_OTHER = -0.01; /* further neighbors with sum of offsets ≥ 2 */
-
-   /* Loop over local grid points */
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
-   {
-#ifdef _OPENMP
-      HYPRE_Int tid         = omp_get_thread_num();
-      HYPRE_Int num_threads = omp_get_num_threads();
-#else
-      HYPRE_Int tid         = 0;
-      HYPRE_Int num_threads = 1;
-#endif
-      /* Partition owned row range among OpenMP threads to avoid data races. */
-      HYPRE_BigInt row_range        = iupper - ilower + 1;
-      HYPRE_BigInt rows_per_thread  = (row_range + num_threads - 1) / num_threads;
-      HYPRE_BigInt thread_row_lower = ilower + tid * rows_per_thread;
-      HYPRE_BigInt thread_row_upper =
-         (tid == num_threads - 1) ? iupper : (ilower + (tid + 1) * rows_per_thread - 1);
-
-      for (HYPRE_BigInt gz = pstarts[2][p[2]]; gz < pstarts[2][p[2] + 1]; gz++)
-      {
-         for (HYPRE_BigInt gy = pstarts[1][p[1]]; gy < pstarts[1][p[1] + 1]; gy++)
-         {
-            for (HYPRE_BigInt gx = pstarts[0][p[0]]; gx < pstarts[0][p[0] + 1]; gx++)
-            {
-               /* Global row index for (gx, gy, gz) */
-               HYPRE_BigInt row =
-                  grid2idx((HYPRE_BigInt[]){gx, gy, gz}, p, gdims, pstarts);
-
-               /* Only process rows in this thread's partition */
-               if (row < thread_row_lower || row > thread_row_upper) continue;
-
-               /* We'll collect column indices & values here */
-               HYPRE_BigInt cols[125];
-               HYPRE_Real   vals[125];
-               HYPRE_Int    nentries = 0;
-
-               /* Baseline RHS = 0, may get overridden if boundary y=0 */
-               HYPRE_Real rhs_val = 0.0;
-
-               /* We'll sum the negative off-diagonals. Our diagonal entry will be
-                  diag = - ( sum_of_off_diag ), so the row sums to zero. */
-               HYPRE_Real sum_offdiag = 0.0;
-
-               /* For each offset (dx,dy,dz) in [-2..2]^3 except (0,0,0) */
-               for (int dz = -2; dz <= 2; dz++)
-               {
-                  for (int dy = -2; dy <= 2; dy++)
-                  {
-                     for (int dx = -2; dx <= 2; dx++)
-                     {
-                        if (dx == 0 && dy == 0 && dz == 0) continue; /* skip center */
-
-                        HYPRE_BigInt nx = gx + dx;
-                        HYPRE_BigInt ny = gy + dy;
-                        HYPRE_BigInt nz = gz + dz;
-
-                        /* Decide the weight. This is always negative or zero. */
-                        int        dist1 = abs(dx) + abs(dy) + abs(dz);
-                        HYPRE_Real w     = 0.0;
-
-                        if (dist1 == 1)
-                        {
-                           w = W_FACE; /* face neighbors => e.g. -1.0 */
-                        }
-                        else
-                        {
-                           /* radius-2 edge/corner => -0.01 in this example */
-                           w = W_OTHER;
-                        }
-
-                        if (w == 0.0)
-                        {
-                           continue; /* skip if zero weight */
-                        }
-
-                        /* Check if neighbor is out-of-domain => Dirichlet boundary = 0
-                         * except y=0 => 1. This means we do not insert a column for
-                         * out-of-domain, but we add w to the diagonal, and if that
-                         * boundary is y=0 => add w to the RHS as well. */
-                        if (nx < 0 || nx >= gdims[0] || ny < 0 || ny >= gdims[1] ||
-                            nz < 0 || nz >= gdims[2])
-                        {
-                           /* If the boundary is y=0 for this row, add w to RHS: */
-                           if ((gy == 0) && (dy == 0))
-                           {
-                              rhs_val += w; /* boundary=1 => +w on RHS */
-                           }
-                           sum_offdiag += w; /* we add w to the diagonal. */
-                           continue;
-                        }
-
-                        /* If neighbor is inside the global domain, figure out which
-                         * process subdomain it's on (like the other stencils do). */
-                        HYPRE_Int neighbor_proc[3] = {OwnerBlock(mesh, 0, nx),
-                                                      OwnerBlock(mesh, 1, ny),
-                                                      OwnerBlock(mesh, 2, nz)};
-
-                        /* Off-diagonal entry for the in-domain neighbor */
-                        HYPRE_BigInt nrow = grid2idx((HYPRE_BigInt[]){nx, ny, nz},
-                                                     neighbor_proc, gdims, pstarts);
-
-                        cols[nentries] = nrow;
-                        vals[nentries] = w; /* negative or zero => M-matrix requirement */
-                        nentries++;
-
-                        /* Accumulate for the diagonal. Row sum is 0 => diagonal = -
-                         * sum(offdiag). */
-                        sum_offdiag += w;
-                     } /* dx */
-                  } /* dy */
-               } /* dz */
-
-               /* Diagonal entry to ensure row sum is zero => diag = - sum_offdiag */
-               HYPRE_Real diag = -sum_offdiag;
-
-               /* Insert diagonal last */
-               cols[nentries] = row;
-               vals[nentries] = diag;
-               nentries++;
-
-               /* If y=0 => user wants boundary=1 on entire plane. Overwrite RHS=1. */
-               if (gy == pstarts[1][p[1]] && p[1] == 0)
-               {
-                  rhs_val = 1.0;
-               }
-
-               /* Fill matrix row and b vector. */
-               HYPRE_IJMatrixSetValues(A, 1, &nentries, &row, cols, vals);
-               HYPRE_IJVectorSetValues(b, 1, &row, &rhs_val);
-            }
-         }
-      }
-   }
-
-   /* Assemble matrix and vector */
-   HYPRE_IJMatrixAssemble(A);
-   HYPRE_IJVectorAssemble(b);
-
-   /* Return pointers to the matrix and vector */
-   *A_ptr = A;
-   *b_ptr = b;
-
-   return 0;
 }
 
 /*--------------------------------------------------------------------------
@@ -1616,21 +973,21 @@ WriteVTKsolution(DistMesh *mesh, ProblemParams *params, HYPRE_Real *sol_data)
    double y_start  = (iy_start - ofj) * gsizes[1];
    double z_start  = (iz_start - ofk) * gsizes[2];
 
-   /* Allocate buffers for ghost data */
-   double *ghost_data[14];
-   for (int i = 0; i < 2; i++)
-      ghost_data[i] = calloc((size_t)(ny * nz), sizeof(double)); // x-faces
-   for (int i = 2; i < 4; i++)
-      ghost_data[i] = calloc((size_t)(nx * nz), sizeof(double)); // y-faces
-   for (int i = 4; i < 6; i++)
-      ghost_data[i] = calloc((size_t)(nx * ny), sizeof(double)); // z-faces
-   for (int i = 6; i < 8; i++)
-      ghost_data[i] = calloc((size_t)nz, sizeof(double)); // xy-edges
-   for (int i = 8; i < 10; i++)
-      ghost_data[i] = calloc((size_t)ny, sizeof(double)); // xz-edges
-   for (int i = 10; i < 12; i++)
-      ghost_data[i] = calloc((size_t)nx, sizeof(double));                   // yz-edges
-   for (int i = 12; i < 14; i++) ghost_data[i] = calloc(1, sizeof(double)); // xyz-corner
+   /* Only communicating neighbors need a buffer. */
+   size_t  sizes[7]       = {(size_t)ny * nz,
+                             (size_t)nx * nz,
+                             (size_t)nx * ny,
+                             (size_t)nz,
+                             (size_t)ny,
+                             (size_t)nx,
+                             1};
+   double *ghost_data[14] = {NULL};
+   for (int i = 0; i < 14; i++)
+   {
+      if (mesh->nbrs[i] == MPI_PROC_NULL) continue;
+      ghost_data[i] = malloc(sizes[i / 2] * sizeof(double));
+      if (!ghost_data[i]) MPI_Abort(mesh->cart_comm, 1);
+   }
 
    /* Exchange ghost layers using non-blocking communication */
    MPI_Request requests[28];
@@ -1723,7 +1080,9 @@ WriteVTKsolution(DistMesh *mesh, ProblemParams *params, HYPRE_Real *sol_data)
                 &requests[req_count++]);
 
    /* Create extended solution array including ghost points */
-   double *extended_data = calloc((size_t)(nxg * nyg * nzg), sizeof(double));
+   size_t  point_count   = (size_t)nxg * nyg * nzg;
+   double *extended_data = malloc(point_count * sizeof(*extended_data));
+   if (!extended_data) MPI_Abort(mesh->cart_comm, 1);
 
    /* Copy interior solution data */
    for (int k = 0; k < nz; k++)
@@ -1802,7 +1161,7 @@ WriteVTKsolution(DistMesh *mesh, ProblemParams *params, HYPRE_Real *sol_data)
             (long long)params->N[0], (long long)params->N[1], (long long)params->N[2],
             (long long)params->P[0], (long long)params->P[1], (long long)params->P[2],
             myid);
-   FILE *fp = fopen(filename, "w");
+   FILE *fp = fopen(filename, "wb");
    if (!fp)
    {
       printf("Error: Cannot open file %s\n", filename);
@@ -1810,7 +1169,8 @@ WriteVTKsolution(DistMesh *mesh, ProblemParams *params, HYPRE_Real *sol_data)
    }
 
    fprintf(fp, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"0.1\">\n");
+   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"1.0\" "
+               "byte_order=\"LittleEndian\" header_type=\"UInt64\">\n");
    fprintf(fp, "  <RectilinearGrid WholeExtent=\"%d %d %d %d %d %d\">\n", ix_start - ofi,
            ix_start + nx - 1, iy_start - ofj, iy_start + ny - 1, iz_start - ofk,
            iz_start + nz - 1);
@@ -1827,37 +1187,39 @@ WriteVTKsolution(DistMesh *mesh, ProblemParams *params, HYPRE_Real *sol_data)
 
    /* Write solution data */
    fprintf(fp, "      <PointData Scalars=\"solution\">\n");
-#ifdef VTK_USE_ASCII
-   fprintf(fp,
-           "        <DataArray type=\"Float64\" Name=\"solution\" format=\"ascii\">\n");
-   fprintf(fp, "          ");
-   for (int k = 0; k < nzg; k++)
-      for (int j = 0; j < nyg; j++)
-         for (int i = 0; i < nxg; i++)
-         {
-            fprintf(fp, "%.15g ", extended_data[(k * nyg + j) * nxg + i]);
-            if (((k * nyg + j) * nxg + i + 1) % 6 == 0) fprintf(fp, "\n          ");
-         }
-   fprintf(fp, "\n        </DataArray>\n");
-   fprintf(fp, "      </PointData>\n");
-   fprintf(fp, "    </Piece>\n");
-   fprintf(fp, "  </RectilinearGrid>\n");
-#else
-   fprintf(fp, "        <DataArray type=\"Float64\" Name=\"solution\" "
-               "format=\"appended\" offset=\"0\">\n");
-   fprintf(fp, "        </DataArray>\n");
-   fprintf(fp, "      </PointData>\n");
-   fprintf(fp, "    </Piece>\n");
-   fprintf(fp, "  </RectilinearGrid>\n");
+   if (params->visualize == 1)
+   {
+      fprintf(
+         fp, "        <DataArray type=\"Float64\" Name=\"solution\" format=\"ascii\">\n");
+      fprintf(fp, "          ");
+      for (int k = 0; k < nzg; k++)
+         for (int j = 0; j < nyg; j++)
+            for (int i = 0; i < nxg; i++)
+            {
+               fprintf(fp, "%.15g ", extended_data[(k * nyg + j) * nxg + i]);
+               if (((k * nyg + j) * nxg + i + 1) % 6 == 0) fprintf(fp, "\n          ");
+            }
+      fprintf(fp, "\n        </DataArray>\n");
+      fprintf(fp, "      </PointData>\n");
+      fprintf(fp, "    </Piece>\n");
+      fprintf(fp, "  </RectilinearGrid>\n");
+   }
+   else
+   {
+      fprintf(fp, "        <DataArray type=\"Float64\" Name=\"solution\" "
+                  "format=\"appended\" offset=\"0\">\n");
+      fprintf(fp, "        </DataArray>\n");
+      fprintf(fp, "      </PointData>\n");
+      fprintf(fp, "    </Piece>\n");
+      fprintf(fp, "  </RectilinearGrid>\n");
 
-   /* Write appended binary data */
-   fprintf(fp, "  <AppendedData encoding=\"raw\">\n   _");
-   size_t data_size     = (size_t)(nxg * nyg * nzg) * sizeof(double);
-   int    data_size_int = (int)data_size;
-   fwrite(&data_size_int, sizeof(int), 1, fp);
-   fwrite(extended_data, sizeof(double), (size_t)(nxg * nyg * nzg), fp);
-   fprintf(fp, "\n  </AppendedData>\n");
-#endif
+      /* Write appended binary data */
+      fprintf(fp, "  <AppendedData encoding=\"raw\">\n   _");
+      uint64_t data_size = point_count * sizeof(double);
+      fwrite(&data_size, sizeof(data_size), 1, fp);
+      fwrite(extended_data, sizeof(double), point_count, fp);
+      fprintf(fp, "\n  </AppendedData>\n");
+   }
    fprintf(fp, "</VTKFile>\n");
    fclose(fp);
 

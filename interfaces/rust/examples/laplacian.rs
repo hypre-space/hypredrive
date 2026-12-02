@@ -93,7 +93,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let last = first + rows - 1;
 
     // Flatten the grid with x varying fastest. Assemble only this rank's rows.
-    let mut indptr = vec![0];
+    let mut indptr = Vec::with_capacity(rows + 1);
+    indptr.push(0);
     let mut columns = Vec::new();
     let mut values = Vec::new();
     let mut rhs = Vec::with_capacity(rows);
@@ -126,6 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &columns,
         &values,
     )?;
+    drop((indptr, columns, values));
     driver.set_rhs(&rhs)?;
     driver.set_initial_guess()?;
     let result = driver.solve()?;
@@ -144,8 +146,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Reuse the native matrix and driver with a second right-hand side.
-    let second_rhs: Vec<_> = rhs.iter().map(|value| 2.0 * value).collect();
-    driver.set_rhs(&second_rhs)?;
+    drop(result);
+    for value in &mut rhs {
+        *value *= 2.0;
+    }
+    driver.set_rhs(&rhs)?;
     driver.reset_initial_guess()?;
     let second = driver.solve()?;
     let local_error = second.x.iter().map(|x| (x - 2.0).abs()).fold(0.0, f64::max);

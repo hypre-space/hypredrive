@@ -213,20 +213,25 @@ function build_local_laplacian(params::Params, rank::Int)
         end
 
         diag = 0.0
+        load = 0.0
         for offset in offsets
             ng = (x + offset.di, y + offset.dj, z + offset.dk)
-            nb = block_index(ng, starts)
             direction_coeff = abs(offset.di) * coeff_scale[1] +
                               abs(offset.dj) * coeff_scale[2] +
                               abs(offset.dk) * coeff_scale[3]
             coeff = offset.weight * direction_coeff
-            push!(cols, grid_to_index(ng, nb, starts, bases))
-            push!(vals, -coeff)
+            # Eliminate prescribed boundary columns to keep the PCG operator symmetric.
+            if any(d -> ng[d] == 0 || ng[d] == params.n[d] - 1, 1:3)
+                ng[2] == 0 && (load += coeff)
+            else
+                push!(cols, grid_to_index(ng, block_index(ng, starts), starts, bases))
+                push!(vals, -coeff)
+            end
             diag += coeff
         end
         push!(cols, grid_to_index((x, y, z), coords, starts, bases))
         push!(vals, diag)
-        push!(rhs, 0.0)
+        push!(rhs, load)
         push!(indptr, length(cols))
     end
 

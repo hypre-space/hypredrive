@@ -85,6 +85,17 @@ if(HYPREDRV_ENABLE_TESTING)
         ARGS -n 6 6 6 -P 2 2 1 -s 125 -ns 1 -v 1
     )
 
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND AND MPIEXEC_EXECUTABLE)
+        add_test(NAME laplacian_boundary_values
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_laplacian_boundaries.py
+                    ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+                    $<TARGET_FILE:laplacian> ${MPIEXEC_POSTFLAGS})
+        hypredrv_append_test_environment(laplacian_boundary_values)
+        hypredrv_maybe_disable_gpu_test(laplacian_boundary_values)
+        hypredrv_set_gpu_test_resources(laplacian_boundary_values 2)
+    endif()
+
     # Hypredrive CLI override pass-through test (-a requires -i)
     set(_laplacian_args_yaml "${CMAKE_CURRENT_BINARY_DIR}/laplacian_args.yml")
     file(WRITE "${_laplacian_args_yaml}" "solver: pcg\npreconditioner: amg\n")

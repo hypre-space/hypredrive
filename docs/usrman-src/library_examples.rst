@@ -160,6 +160,7 @@ Use this general C or C++ library workflow:
 13. Destroy the solver.
 14. Destroy the object handle.
 15. Finalize `hypredrive`.
+16. Finalize MPI if the application initialized it.
 
 In library mode, object destruction writes the configured statistics. Call
 ``HYPREDRV_StatsPrint`` only for an earlier snapshot. Set
@@ -175,9 +176,14 @@ All drivers in ``examples/src`` accept `hypredrive` command-line overrides after
 or ``--args``. They use the ``--path:to:key value`` syntax from ``hypredrive-cli``. For
 example, use ``-a --solver:pcg:max_iter 100``. Put overrides last on the command line.
 
+With a top-level CMake build, the example executables are in the build root.
+The example-specific YAML files, reproduction scripts, and postprocessors are in
+the source tree under ``examples/src/C_<name>``. Commands that use a bare YAML
+or script name assume that example's source directory as the working directory.
+
 Some drivers use built-in presets when ``-i`` is absent. The ``laplacian``,
-``elasticity``, ``graddiv``, ``heatflow``, and ``maxwell`` drivers require ``-i`` with
-``-a``. The ``darcy`` and ``lidcavity`` drivers apply overrides to their built-in
+``convdif``, ``elasticity``, ``graddiv``, ``heatflow``, and ``maxwell`` drivers require
+``-i`` with ``-a``. The ``darcy`` and ``lidcavity`` drivers apply overrides to their built-in
 configuration.
 
 Use the annotation APIs when an application owns multiple concurrent ``HYPREDRV_t``
@@ -322,9 +328,9 @@ We solve
    u \;=\; 0 \ \text{on } \partial\Omega\setminus\{y=0\},\\
    u \;=\; 1 \ \text{on } \{y=0\}
 
-Directional coefficients support anisotropy (see below). A pure Dirichlet
-setup yields a symmetric positive definite (SPD) linear system. We discretize on a
-uniform structured grid with global node counts :math:`N=(N_x,N_y,N_z)` and spacings
+The 7-point stencil supports positive directional diffusion coefficients. With these
+coefficients the Dirichlet problem has a symmetric positive definite (SPD) matrix.
+We discretize on a uniform structured grid with global node counts :math:`N=(N_x,N_y,N_z)` and spacings
 :math:`h_x = 1/(N_x-1)`, :math:`h_y = 1/(N_y-1)`, :math:`h_z = 1/(N_z-1)`. Nodes are
 indexed lexicographically with :math:`x` fastest. Parallel partitioning uses an MPI
 Cartesian grid :math:`P=(P_x,P_y,P_z)` with block starts ``pstarts[d]``.
@@ -332,9 +338,10 @@ Cartesian grid :math:`P=(P_x,P_y,P_z)` with block starts ``pstarts[d]``.
 Finite-difference stencils
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-We support several stencils for :math:`-\nabla\!\cdot(\mathbf{c}\nabla u)` on a structured grid.
-All produce an M-matrix (positive diagonal, non-positive off-diagonals) and are second-order
-accurate when you choose weights consistently.
+Use ``-s 7`` for the spacing-scaled finite-difference discretization. The wider
+stencils illustrate different matrix sparsity patterns and use dimensionless
+coupling weights. For each neighbor with weight :math:`w`, the stencil contributes
+:math:`-w` off the diagonal and :math:`+w` on the diagonal.
 
 7-point (faces only, classical 2nd order)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -353,48 +360,32 @@ the discrete negative-Laplacian operator at interior node :math:`(i,j,k)` is
 19-point (faces + edges)
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
-This stencil adds edge neighbors, such as :math:`(i\pm1,j\pm1,k)`. Scaled couplings reduce
-directional bias. Edge weights can partially compensate for cross-term truncation errors
-in a Taylor expansion. The weights also preserve diagonal dominance and the M-matrix
-structure.
+Face weights are the three coefficients from ``-c``. The twelve edge neighbors
+have weight :math:`c_{xy}/2`, :math:`c_{xz}/2`, or :math:`c_{yz}/2` according
+to their coordinate plane. Set these three coefficients with ``-c2`` in that order.
+Both coefficient triples default to ones.
 
 27-point (faces + edges + corners)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-This stencil includes the full :math:`3\times3\times3` neighborhood of faces, edges, and
-corners. Corner weights are smaller than face weights. Half or one-third of a face weight
-can further reduce dispersion and directional bias.
+Each of the 26 neighbors has the average of the ``-c`` coefficients along the
+axes of its offset. For example, an :math:`xy` edge has weight
+:math:`(c_x+c_y)/2` and a corner has weight :math:`(c_x+c_y+c_z)/3`.
+With the defaults all 26 weights are one.
 
 125-point (radius-2 demo)
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-This stencil extends the neighborhood to radius 2, for at most 125 points. In the example,
-face-adjacent neighbors receive weights such as :math:`-1`. More distant neighbors receive
-smaller weights, such as :math:`-0.01`. These weights preserve an M-matrix with a dominant
-diagonal.
-
-Coefficients and anisotropy
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-The driver exposes coefficient arrays through ``params->c``. The 7-point stencil uses only
-face-connected neighbors with directional weights. In dimension-wise form,
-
-.. math::
-   (A u)_{i,j,k} \;\approx\; \sum_{\alpha\in\{x,y,z\}}
-   \frac{c_\alpha}{h_\alpha^2}\,\big(-u_{i-\hat\alpha} + 2u_{i} - u_{i+\hat\alpha}\big).
-
-The 19-point and 27-point stencils scale edge and corner couplings to reduce cross terms.
-Typical factors are one-half and one-third. This scaling preserves a strictly diagonally
-dominant M-matrix. The 125-point variant uses uniform small weights for distant neighbors.
+The six nearest face neighbors have weight one. All other neighbors in the
+:math:`5\times5\times5` cube have weight 0.01. These weights are fixed.
 
 Boundary Conditions and SPD Structure
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Assembly enforces Dirichlet values. When a neighbor lies outside
-:math:`\Omega`, or when the face corresponds to :math:`y=0` with :math:`u=1`,
-assembly moves the known contribution to the right-hand side (RHS). Interior rows use
-only valid neighbor columns. The diagonal is the negative sum of the off-diagonal entries.
-This maintains row-sum consistency and the SPD structure.
+Boundary nodes have identity rows, with value one on the :math:`y=0` face and zero on
+the other faces. Interior rows move couplings to prescribed nodes to the RHS, leaving a
+symmetric free-node operator. The radius-two stencil omits links extending beyond the grid
+from both the diagonal and the off-diagonals.
 
 Linear System Creation (IJ interface)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -407,7 +398,7 @@ Linear System Creation (IJ interface)
 - For each local node, compute the global row (block-aware), enumerate stencil neighbors,
   and build the column and value arrays.
 - Keep off-partition neighbors as valid columns. IJ assembly distributes these entries.
-- Add out-of-domain neighbor contributions to the RHS with the stated Dirichlet rules.
+- Add prescribed boundary contributions to the RHS.
 - Insert with ``HYPRE_IJMatrixSetValues`` (or ``AddToValues``) and ``HYPRE_IJVectorSetValues``,
   then assemble.
 
@@ -441,7 +432,8 @@ interpolation.
 Visualizing the Solution
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-With ``-vis``, the example writes a VTK ``RectilinearGrid`` solution. Each rank writes a
+Select ASCII VTK with ``-vis 1`` or appended binary VTK with ``-vis 2`` or bare
+``-vis``. Output is off by default. Each rank writes a ``RectilinearGrid``
 ``.vtr`` file, and the run writes a ``.pvd`` collection. The driver names the scalar
 point field ``solution``. Ghost exchanges add overlap on negative faces and prevent cracks at
 partition boundaries.
@@ -461,9 +453,9 @@ examples:
    :width: 70%
    :align: center
 
-   Solution :math:`u` on a :math:`64^3` grid, shown as nested isosurfaces with a
-   logarithmic color scale. The Dirichlet datum :math:`u=1` on the :math:`y=0` face
-   diffuses into the domain and decays by orders of magnitude toward the far boundaries.
+   Solution :math:`u` on a mesh of :math:`64^3` cells (:math:`65^3` nodes), shown
+   as nested isosurfaces with a logarithmic color scale. The solution is one on
+   the :math:`y=0` face and decays toward the other boundaries.
    The same ``.pvd``/``.vtr`` files can also be opened directly in ParaView.
 
 
@@ -471,38 +463,45 @@ Reproducible Run
 ~~~~~~~~~~~~~~~~
 
 Command-line parameters (see ``laplacian -h``) control problem size, coefficients,
-partitioning, number of solves, printing, verbosity, and visualization.
+partitioning, number of solves, verbosity, and visualization. Include bit 4 in
+``-v`` to print the linear system.
 
 .. code-block:: bash
 
-  mpirun -np 1 /path/to/build/examples/src/C_laplacian/laplacian -h
+  mpirun -np 1 /path/to/build/laplacian -h
 
 .. code-block:: text
 
-  Usage: ${MPIEXEC_COMMAND} ${MPIEXEC_NUMPROC_FLAG} <np> ./laplacian [options]
+   Usage: mpiexec -n <np> ./laplacian [options]
 
-  Options:
-    -i <file>         : YAML configuration file for solver settings
-    -n <nx> <ny> <nz> : Global grid dimensions (default: 10 10 10)
-    -c <cx> <cy> <cz> : Diffusion coefficients (default: 1.0 1.0 1.0)
-    -P <Px> <Py> <Pz> : Processor grid dimensions (default: 1 1 1)
-    -s <val>          : Stencil type: 7 19 27 125 (default: 7)
-    -ns|--nsolve <n>  : Number of times to solve the system (default: 5)
-    -vis|--visualize  : Output solution in VTK format (default: false)
-    -p|--print        : Print matrices/vectors to file (default: false)
-    -v|--verbose <n>  : Verbosity level (bitset):
-                        0x1: Print solver statistics
-                        0x2: Print library info
-                        0x4: Print system info
-    -h|--help         : Print this message
+   Options:
+     -i <file>         : YAML configuration file for solver settings (Optional)
+     -a|--args ...     : Hypredrive YAML overrides, e.g. -a --solver:pcg:max_iter 100
+                         (requires -i; must come last)
+     -n <nx> <ny> <nz> : Global grid dimensions (default: 10 10 10)
+     -c <cx> <cy> <cz> : Diffusion coefficients (default: 1.0 1.0 1.0)
+     -c2 <cxy> <cxz> <cyz> : Edge coefficients for the 19-point stencil (1 1 1)
+     -P <Px> <Py> <Pz> : Processor grid dimensions (1 1 1)
+     -s <val>          : Stencil type: 7 19 27 125 (7)
+     -ns|--nsolve <n>  : Number of times to solve the system (5)
+     -vis [m]          : Visualization mode (default: off, bare -vis: binary)
+                            0: none
+                            1: ASCII VTK
+                            2: binary VTK
+     -v|--verbose <n>  : Verbosity bitset (3)
+                            0x1: Library info and linear solver statistics
+                            0x2: System information
+                            0x4: Linear system printing
+     -h|--help         : Print this message
 
 Run the example with one process:
 
 .. code-block:: bash
 
-  mpirun -np 1 /path/to/build/examples/src/C_laplacian/laplacian
+  mpirun -np 1 /path/to/build/laplacian
 
-Compare the output with this reference:
+This excerpt shows the setup and solver statistics. Timings and iteration counts
+depend on the build.
 
 .. literalinclude:: ../../examples/refOutput/laplacian.txt
    :language: text
@@ -616,6 +615,9 @@ The rank on the high-coordinate side owns each face. The last rank in that
 direction owns the global high boundary face. Each Cartesian subdomain owns its
 cells. Each rank builds a local CSR slab over its contiguous row range and
 passes it to hypredrive. Off-rank columns keep their global column indices.
+When VTK output is requested, ranks exchange neighboring face values to compute
+cell-centered flux. Each component is the mean of the two opposing integrated
+face fluxes divided by the face area.
 
 The driver supplies the dofmap explicitly:
 
@@ -769,9 +771,9 @@ F-points and pressure rows are the coarse block:
            max_iter: 1
 
 This corresponds to eliminating/relaxing the flux block and applying BoomerAMG
-to the pressure Schur complement approximation. The C driver passes the dofmap
-with ``HYPREDRV_LinearSystemSetDofmap`` before attaching the IJ matrix and RHS,
-so MGR can identify the two fields.
+to the pressure Schur complement approximation. The driver copies each local CSR matrix and RHS into HYPREDRV with
+``HYPREDRV_LinearSystemSetMatrixFromCSR`` and ``HYPREDRV_LinearSystemSetRHSFromArray``.
+It then calls ``HYPREDRV_LinearSystemSetDofmap`` so MGR can identify the two fields.
 
 With older HYPRE releases, the example uses a GMRES+BoomerAMG compatibility
 configuration because the MGR options exercised here require newer HYPRE APIs.
@@ -882,6 +884,65 @@ It does not reach the tolerance in 200 iterations. Therefore, MGR is the default
 
 Reproducible Run
 ~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   /path/to/build/darcy -h
+
+.. code-block:: text
+
+   Usage:
+     mpirun -np <ranks> ./darcy [options]
+
+   Solves an RT0/P0 mixed Darcy problem on a prefix-active Cartesian mesh.
+   Active dimensions must be x, x-y, or x-y-z.
+
+   Active mesh examples:
+     -n 30 1 1       1D x-line
+     -n 30 110 1     2D x-y plane
+     -n 30 110 85    3D volume
+
+   Options:
+     -i, --input <file>               YAML solver/preconditioner file
+     -a, --args <key value>...        Override hypredrive YAML options; must be
+                                      the last Darcy option
+     -n <nx> <ny> <nz>                Cell counts; default: 8 8 1
+     -P, --procs <px> <py> <pz>       MPI rank grid; product must equal -np;
+                                      inactive dimensions must be 1
+     -L <Lx> <Ly> <Lz>                Domain lengths; default: 1 1 1
+     -K <Kx> <Ky> <Kz>                Constant diagonal permeability; default: 1 1 1
+     --K-file <path>                  Permeability text file; one value per source
+                                      cell, or three blocks Kx Ky Kz
+     --K-file-grid <nx> <ny> <nz>     Source grid for --K-file; omit when it
+                                      matches -n
+     --K-file-k-order <order>         Layer order: bottom-up or top-down;
+                                      default: bottom-up
+     -g, --gradient-direction <axis>  Pressure-drop direction: x, y, or z;
+                                      default: x
+     -o, --output <file>              Write VTK results. On 1 rank a .vti is
+                                      written; on >1 rank a .pvti master plus
+                                      one .vti piece per rank is written
+     -v, --verbose <bits>             Verbosity bitset; default: 1
+                                        0x1  library info and solver statistics
+                                        0x2  system and platform info
+                                        0x4  print assembled linear system
+     -h, --help                       Print this help and exit
+
+   Notes:
+     -K and --K-file are mutually exclusive.
+     Hypredrive overrides after -a use path syntax, e.g.
+     --solver:gmres:max_iter 100.
+     Heterogeneous runs skip the analytic pressure-error check.
+
+   Examples:
+     mpirun -np 1 ./darcy -n 4 3 1 -g x -v 1
+     mpirun -np 2 ./darcy -n 30 110 85 \
+       -P 1 1 2 \
+       --K-file data/spe10_case2a/spe_perm.dat \
+       --K-file-grid 60 220 85 --K-file-k-order top-down -g x -v 1
+
+     mpirun -np 2 ./darcy -n 30 110 85 -v 1 \
+       -a --solver:gmres:max_iter 100 --preconditioner:mgr:print_level 1
 
 Build with examples enabled, then run:
 
@@ -1278,7 +1339,7 @@ To compare all three configurations over a DOF sweep (8 variants from about
 
 .. code-block:: bash
 
-   ./reproduce.sh
+   EXEC=/path/to/build/elasticity ./reproduce.sh
 
 The script runs each preset across all size variants and stores three output
 files. These files are ``elasticity_builtin.out``, ``elasticity_sdc.out``, and
@@ -1370,65 +1431,65 @@ Reproducible Run
 ~~~~~~~~~~~~~~~~
 
 Command-line parameters (see ``elasticity -h``) control problem size, partitioning,
-material/loads, verbosity, and visualization. Defaults (in parentheses) match the
-figure above and the reference output included below.
+material properties, loads, verbosity, and visualization.
 
 .. code-block:: bash
 
-  mpirun -np 1 /path/to/build/examples/src/C_elasticity/elasticity -h
+  mpirun -np 1 /path/to/build/elasticity -h
 
 .. code-block:: text
 
-  Usage: ${MPIEXEC_COMMAND} <np> ./elasticity [options]
+   Usage: mpiexec -n <np> ./elasticity [options]
 
-  Options:
-    -i <file>         : YAML configuration file for solver settings (Opt.)
-    -a|--args ...     : Hypredrive YAML overrides, e.g. -a --solver:pcg:max_iter 100
-                        (requires -i; must come last)
-    -n <nx> <ny> <nz> : Global grid dimensions in nodes (30 10 10)
-    -P <Px> <Py> <Pz> : Processor grid dimensions (1 1 1)
-    -L <Lx> <Ly> <Lz> : Physical dimensions (3 1 1)
-    -g <gx> <gy> <gz> : Gravity vector g (0 -9.81 0)
-    -T <tx> <ty> <tz> : Uniform traction on top surface y=Ly (0 -100 0)
-    -br <n>           : Batch rows for matrix assembly (128)
-    -E <val>          : Young's modulus E (1.0e5)
-    -nu <val>         : Poisson ratio nu (0.3)
-    -rho <val>        : Density rho (1.0)
-    --solver-preset <name>
-                      : Solver preset selector (elasticity_3D | elasticity_sdc_3D | elasticity_nodal_3D)
-                        (ignored when --problem two-material)
-    --problem <name>  : Problem configuration: single | two-material (single)
-                        two-material splits the bar at y=Ly/2 into a bottom
-                        half and a near-incompressible top half;
-                        requires (ny-1) even so a node layer sits at y=Ly/2
-    --discretization <name>
-                      : discretization: mixed | standard | bbar (mixed)
-                        mixed    = u-p (Q1-Q1) top + CG bottom (saddle point)
-                        standard = standard CG Q1 displacement everywhere
-                                   (locks near nu=0.5; pass -i amg-pcg.yml)
-                        bbar     = Q1-P0 mean-dilatation (B-bar) everywhere:
-                                   displacement-only, locking-free, SPD
-                                   (PCG + AMG, e.g. -i amg-pcg.yml)
-    --E-top <val>     : Top-material Young's modulus (defaults to -E)
-    --nu-top <val>    : Top-material Poisson ratio (0.4999)
-    -ns|--nsolve <n>  : Number of solves (5)
-    -vis <m>          : Visualization mode (0)
-                           0: none
-                           1: ASCII VTK
-                           2: binary VTK
-    -v|--verbose <n>  : Verbosity bitset (3)
-                           0x1: Library info and linear solver statistics
-                           0x2: System info
-                           0x4: Print linear system matrices
-    -h|--help         : Print this message
+   Options:
+     -i <file>         : YAML configuration file for solver settings (Opt.)
+     -a|--args ...     : Hypredrive YAML overrides, e.g. -a --solver:pcg:max_iter 100
+                         (requires -i; must come last)
+     -n <nx> <ny> <nz> : Global grid dimensions in nodes (30 10 10)
+     -P <Px> <Py> <Pz> : Processor grid dimensions (1 1 1)
+     -L <Lx> <Ly> <Lz> : Physical dimensions (3 1 1)
+     -g <gx> <gy> <gz> : Gravity vector g (0 -9.81 0)
+     -T <tx> <ty> <tz> : Uniform traction on top surface y=Ly (0 -100 0)
+     -br <n>           : Batch rows for matrix assembly (128)
+     -E <val>          : Young's modulus E (1.0e5)
+     -nu <val>         : Poisson ratio nu (0.3)
+     -rho <val>        : Density rho (1.0)
+     --solver-preset <name>
+                       : Solver preset selector (elasticity_3D | elasticity_sdc_3D | elasticity_nodal_3D)
+                         (ignored with -i or --problem two-material)
+     --problem <name>  : Problem configuration: single | two-material (single)
+                         two-material splits the bar at y=Ly/2 into a bottom
+                         half and a near-incompressible top half;
+                         requires (ny-1) even so a node layer sits at y=Ly/2
+     --discretization <name>
+                       : discretization: mixed | standard | bbar (mixed)
+                         mixed    = u-p (Q1-Q1) top + CG bottom (saddle point)
+                         standard = standard CG Q1 displacement everywhere
+                                    (locks near nu=0.5; pass -i amg-pcg.yml)
+                         bbar     = Q1-P0 mean-dilatation (B-bar) everywhere:
+                                    displacement-only, locking-free, SPD
+                                    (PCG + AMG, e.g. -i amg-pcg.yml)
+     --E-top <val>     : Top-material Young's modulus (defaults to -E)
+     --nu-top <val>    : Top-material Poisson ratio (0.4999)
+     -ns|--nsolve <n>  : Number of solves (5)
+     -vis <m>          : Visualization mode (0)
+                            0: none
+                            1: ASCII VTK
+                            2: binary VTK
+     -v|--verbose <n>  : Verbosity bitset (3)
+                            0x1: Library info and linear solver statistics
+                            0x2: System info
+                            0x4: Print linear system matrices
+     -h|--help         : Print this message
 
 Run the example with one process:
 
 .. code-block:: bash
 
-   mpirun -np 1 /path/to/build/examples/src/C_elasticity/elasticity
+   mpirun -np 1 /path/to/build/elasticity
 
-Compare the output with this reference:
+This excerpt shows the setup and solver statistics. Timings and iteration counts
+depend on the build.
 
 .. literalinclude:: ../../examples/refOutput/elasticity.txt
    :language: text
@@ -1826,58 +1887,63 @@ Output and Diagnostics
 Reproducible Run
 ~~~~~~~~~~~~~~~~
 
+The default step is ``-dt 0.01``. Without ``-adt`` or a CFL cap, the driver
+keeps this step and shortens the last one to reach ``-tf``. With ``-adt``,
+the Newton iteration count controls the next step. A positive ``-cfl`` caps
+subsequent steps at :math:`\mathrm{CFL}_{\max} h_{\min}` in either mode.
+
 .. code-block:: text
 
-  Usage: mpirun -np <np> ./heatflow [options]
+   Usage: mpiexec -n <np> ./heatflow [options]
 
-  Options:
-    -i <file>         : YAML configuration file for solver settings
-    -n <nx> <ny> <nz> : Global grid nodes (default: 17 17 17)
-    -P <Px> <Py> <Pz> : Processor grid (default: 1 1 1)
-    -L <Lx> <Ly> <Lz> : Domain lengths (default: 1 1 1)
-    -rho <val>        : Density (default: 1)
-    -cp <val>         : Heat capacity (default: 1)
-    -dt <val>         : Initial time step (default: 1e-2)
-                        (doubled after a step whose Newton loop needs
-                        one iteration; -adt adds further adaptation)
-    -tf <val>         : Final time (default: 1.0)
-    -k0 <val>         : Base conductivity (default: 1)
-    -beta <val>       : Conductivity exponent (default: 0 = linear)
-    -br <n>           : Batch rows per IJ call (default: 128)
-    -adt              : Enable adaptive time stepping
-    -cfl <val>        : Maximum CFL for adaptive time stepping (0=no limit)
-    -vis <m>          : Visualization mode bitset (default: 0)
-                         Any nonzero value enables visualization
-                         Bit 1 (0x2): ASCII (1) or binary (0)
-                         Bit 2 (0x4): All timesteps (1) or last only (0)
-                         Bit 3 (0x8): Include heat flux in output
-                         Bit 4 (0x10): Include exact MMS solution
-    -nw_max <n>       : Newton max iterations (default: 20)
-    -nw_tol <t>       : Newton update tolerance ||delta||_inf (default: 1e-5)
-    -nw_rtol <t>      : Newton residual tolerance ||R||_2 (default: 1e-5)
-    -v|--verbose <n>  : Verbosity bitset (default: 7)
-                         0x1: Newton iteration info
-                         0x2: Library and system info
-                         0x4: Print linear system
-    -h|--help         : Print this message
+   Options:
+     -i <file>         : YAML configuration file for solver settings
+     -a|--args ...     : Hypredrive YAML overrides, e.g. -a --solver:gmres:max_iter 100
+                         (requires -i; must come last)
+     -n <nx> <ny> <nz> : Global grid nodes (default: 17 17 17)
+     -P <Px> <Py> <Pz> : Processor grid (default: 1 1 1)
+     -L <Lx> <Ly> <Lz> : Domain lengths (default: 1 1 1)
+     -rho <val>        : Density (default: 1)
+     -cp <val>         : Heat capacity (default: 1)
+     -dt <val>         : Initial time step (default: 1e-2)
+     -tf <val>         : Final time (default: 1.0)
+     -k0 <val>         : Base conductivity (default: 1)
+     -beta <val>       : Conductivity exponent (default: 0 = linear)
+     -br <n>           : Batch rows per IJ call (default: 128)
+     -adt              : Adapt subsequent time steps to the Newton iteration count
+     -cfl <val>        : Cap subsequent steps at CFL times the minimum grid spacing (0=off)
+     -vis <m>          : Visualization mode bitset (default: 0)
+                            Any nonzero value enables visualization
+                            Bit 0x2: ASCII format (default: binary)
+                            Bit 0x4: All timesteps (default: last only)
+                            Bit 0x8: Include heat flux vectors
+                            Bit 0x10: Include exact MMS solution
+     -nw_max <n>       : Newton max iterations (default: 20)
+     -nw_tol <t>       : Newton update tolerance ||delta||_inf (default: 1e-5)
+     -nw_rtol <t>      : Newton residual tolerance ||R||_2 (default: 1e-5)
+     -v|--verbose <n>  : Verbosity bitset (default: 7)
+                            0x1: Library info and Newton iteration info
+                            0x2: System info
+                            0x4: Print linear system matrices
+     -h|--help         : This help
 
 .. code-block:: bash
 
-   # 2×2×2 parallel, transient MMS with insulated BCs, moderate nonlinearity
-   mpirun -np 8 ./heatflow -n 33 33 33 -P 2 2 2 -beta 0.5 -dt 0.01 -tf 0.1 -v 1
+   /path/to/build/heatflow -h
+   # Transient manufactured solution on a 2×2×2 process grid
+   mpirun -np 8 /path/to/build/heatflow -n 33 33 33 -P 2 2 2 -beta 0.5 -dt 0.01 -tf 0.1 -v 1
 
 Transient Visualization
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``-vis 4`` option writes a ``.pvd`` time-series collection for all time steps. The
 bundled ``postprocess.py`` uses `PyVista <https://pyvista.org>`_ to render an animated
-GIF of the temperature isosurfaces. The ``-cfl 1.0`` option limits the time-step size.
-This gives frames with uniform time intervals. Without the limit, the driver increases
-``dt`` and produces fewer frames.
+GIF of the temperature isosurfaces. The driver saves the solution every 0.005 time units. The postprocessor
+samples up to 25 frames by default.
 
 .. code-block:: bash
 
-   mpirun -np 4 /path/to/build/heatflow -n 49 49 49 -P 2 2 1 -dt 0.005 -tf 0.6 -cfl 1.0 -vis 4
+   mpirun -np 4 /path/to/build/heatflow -n 49 49 49 -P 2 2 1 -dt 0.005 -tf 0.6 -vis 4
    python3 postprocess.py heatflow_49x49x49_2x2x1.pvd -o heatflow_transient.gif   # needs: pip install pyvista imageio
 
 .. only:: html
@@ -2227,7 +2293,7 @@ ghost exchange is needed and the pieces join seamlessly.
 
 .. code-block:: bash
 
-   mpirun -np 1 ./convdif -n 128 32 32 -w 2 -nt 8 -vis
+   mpirun -np 1 /path/to/build/convdif -n 128 32 32 -w 2 -nt 8 -vis
    python3 postprocess.py convdif_128x32x32_1x1x1.pvd --style slices
 
 When the input is a time series and the output name ends in ``.gif``, the same script
@@ -2236,7 +2302,7 @@ banner of this example is produced):
 
 .. code-block:: bash
 
-   mpirun -np 1 ./convdif -n 256 32 32 -L 8 -w 2 -nt 24 -dt 0.4 -dtg 1 -vis 2
+   mpirun -np 1 /path/to/build/convdif -n 256 32 32 -L 8 -w 2 -nt 24 -dt 0.4 -dtg 1 -vis 2
    python3 postprocess.py convdif_256x32x32_1x1x1.pvd -o convdif_transient.gif   # needs: pip install pyvista imageio
 
 .. only:: html
@@ -2264,6 +2330,37 @@ banner of this example is produced):
 
 Reproducible Run
 ~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   /path/to/build/convdif -h
+
+.. code-block:: text
+
+   Usage: mpiexec -n <np> ./convdif [options]
+
+   Options:
+     -i <file>          : YAML configuration file for solver settings (Optional)
+     -a|--args ...      : Hypredrive YAML overrides, e.g. -a --solver:gmres:max_iter 100
+                          (requires -i; must come last)
+     -n <nx> <ny> <nz>  : Global grid dimensions in cells (64 16 16)
+     -P <Px> <Py> <Pz>  : Processor grid dimensions (1 1 1)
+     -L <val>           : Duct length along x (4.0)
+     -H <val>           : Duct height/width along y and z (1.0)
+     -k|--kappa <val>   : Diffusion coefficient (1.0e-3)
+     -u|--umax <val>    : Peak axial velocity (1.0)
+     -w|--swirl <val>   : Peak transverse (swirl) velocity (0.0)
+     -nt <n>            : Number of time steps (10)
+     -dt <val>          : Initial time step size (0.1)
+     -dtg|--dt-growth <val> : Time step growth factor (1.5)
+     -vis [<m>]         : VTK output (default: off, bare -vis: final state)
+                             1: final state only
+                             2: every time step (time series .pvd)
+     -v|--verbose <n>   : Verbosity bitset (3)
+                             0x1: Library info and linear solver statistics
+                             0x2: System information
+                             0x4: Linear system printing
+     -h|--help          : Print this message
 
 .. code-block:: bash
 
@@ -2346,7 +2443,7 @@ pressure grid. The biquadratic velocity grid has
 
 The two fields use staggered grids and have different numbers of unknowns. Therefore, the
 driver stores the DOFs in a block layout. Interleaved ``(u, v)`` pairs come first. The
-pressure block follows them. ``HYPREDRV_LinearSystemSetDofmap`` sends explicit labels to
+local pressure block follows them on each rank. ``HYPREDRV_LinearSystemSetDofmap`` sends explicit labels to
 `hypredrive`: ``u = 0``, ``v = 1``, and ``p = 2``.
 
 This mode does not pin pressure. The enclosed flow determines pressure only up to a
@@ -2450,7 +2547,8 @@ owns a rectangular subdomain. Balanced partitioning determines the local node
 counts. The driver exchanges ghost velocity data for element assembly at
 partition boundaries.
 
-The global DOF numbering uses block-aware lexicographic ordering: for a node with
+For the default Q1–Q1 discretization, global DOF numbering uses block-aware
+lexicographic ordering. For a node with
 global coordinates :math:`(i, j)`, the three DOF indices are:
 
 .. math::
@@ -2590,7 +2688,7 @@ strategies:
 
 .. code-block:: bash
 
-   ./reproduce.sh --solvers
+   EXEC=/path/to/build/lidcavity ./reproduce.sh --solvers
 
 This script runs the simulation with five solver configurations and generates
 performance comparison plots. The ``examples/src/C_lidcavity/`` directory contains
@@ -2625,7 +2723,7 @@ t=0 to t=50 with adaptive time stepping.
 Time Stepping and Newton Convergence
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The simulation advances in time using backward Euler with adaptive time stepping:
+The simulation advances using backward Euler. The default time step is fixed.
 
 1. Initialize velocity and pressure to zero.
 2. For each time step until final time:
@@ -2636,19 +2734,22 @@ The simulation advances in time using backward Euler with adaptive time stepping
    d. Update the solution with the Newton correction.
    e. For adaptive stepping, adjust :math:`\Delta t` from the Newton convergence.
 
-3. Write VTK output at specified intervals or at steady state.
+3. If visualization is enabled, write every completed step or only the final step.
 
-The driver supports simple adaptive time steps. It increases :math:`\Delta t` when Newton
-converges in three iterations or fewer. It decreases :math:`\Delta t` after six iterations
-or more. The ``-cfl`` option sets a maximum CFL constraint. This constraint limits the
-time step to :math:`\Delta t \leq \text{CFL}_{\max} \cdot h_{\min}`.
+Use ``-adt`` to adapt the next step to the Newton iteration count. One iteration
+multiplies the step by 2.4, two or three by 1.2, and six or more by 0.8.
+A positive ``-cfl`` caps subsequent steps at
+:math:`\mathrm{CFL}_{\max} h_{\min}` in either mode. The last step is shortened
+as needed to reach ``-tf``.
 
 Visualizing the Solution
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-The driver writes VTK ``RectilinearGrid`` files with velocity vectors, pressure,
-and divergence fields. At the end, it writes a PVD collection that groups all
-time steps for ParaView.
+The Q1–Q1 discretization supports VTK output. Selecting ``-disc q2q1`` disables
+visualization. Each Q1–Q1 ``RectilinearGrid`` piece contains velocity vectors, pressure,
+and divergence fields. The PVD collection records the physical time of each
+step selected for output. Neighbor values are used to compute divergence across
+MPI partitions.
 
 - ``-vis 1``: Binary VTK, last time step only
 - ``-vis 2``: ASCII VTK, last time step only
@@ -2676,7 +2777,7 @@ show the maximum error and root mean square error (RMSE).
 .. code-block:: bash
 
    # Run test cases and plot centerlines comparison
-   ./reproduce.sh --centerlines
+   EXEC=/path/to/build/lidcavity ./reproduce.sh --centerlines
 
    # (Optional) Generate individual comparison plots (Re = 100)
    python3 postprocess.py results.pvd --Re 100 --save lidcavity.png --compact
@@ -2745,45 +2846,56 @@ time stepping, partitioning, and visualization.
 
 .. code-block:: bash
 
-   mpirun -np 1 /path/to/build/examples/src/C_lidcavity/lidcavity -h
+   mpirun -np 1 /path/to/build/lidcavity -h
 
 .. code-block:: text
 
-   Usage: ${MPIEXEC_COMMAND} <np> ./lidcavity [options]
+   Usage: mpiexec -n <np> ./lidcavity [options]
 
    Options:
      -i <file>         : YAML configuration file for solver settings (Opt.)
+     -a|--args ...     : Hypredrive YAML overrides, e.g. -a --solver:gmres:max_iter 100
+                         (applies to -i file or built-in config; must come last)
      -n <nx> <ny>      : Global grid dimensions in nodes (32 32)
      -P <Px> <Py>      : Processor grid dimensions (1 1)
      -L <Lx> <Ly>      : Physical dimensions (1 1)
      -Re <val>         : Reynolds number (100.0)
      -dt <val>         : Initial time step size (1)
-                         (doubled after a step whose Newton loop needs
-                         one iteration; -adt adds further adaptation)
      -tf <val>         : Final simulation time (50)
      -ntol <val>       : Non-linear solver tolerance (1.0e-6)
-     -adt              : Enable simple adaptive time stepping
-     -cfl <val>        : Maximum CFL for adaptive time stepping (0=no limit)
+     -adt              : Adapt subsequent time steps to the Newton iteration count
+     -cfl <val>        : Cap subsequent steps at CFL times the minimum grid spacing (0=off)
      -reg              : Use regularized lid BC (smooth corners)
+     -disc <type>      : Discretization: q1q1 (stabilized, default) or
+                         q2q1 (Taylor-Hood). With q2q1, -n gives the pressure
+                         grid; the velocity grid is (2*nx - 1) x (2*ny - 1),
+                         the pressure is not pinned, and its constant null
+                         space mode is projected out by hypredrive
      -br <n>           : Batch rows for matrix assembly (128)
-     -vis <m>          : Visualization mode bitset (0)
+     -vis <m>          : Q1-Q1 visualization mode bitset (0)
                             Any nonzero value enables visualization
-                            Bit 2 (0x2): ASCII (1) or binary (0)
-                            Bit 3 (0x4): All timesteps (1) or last only (0)
+                            Bit 0x2: ASCII format (default: binary)
+                            Bit 0x4: All timesteps (default: last only)
+                            Examples: 1=binary last, 4=binary all
      -v|--verbose <n>  : Verbosity bitset (3)
-                            0x1: Linear solver statistics
-                            0x2: Library information
-                            0x4: Linear system printing
+                            0x1: Library info and linear solver statistics
+                            0x2: System info
+                            0x4: Print linear system matrices
      -h|--help         : Print this message
 
 Example run for Re=100 with visualization:
 
 .. code-block:: bash
 
-   mpirun -np 1 /path/to/build/examples/src/C_lidcavity/lidcavity -vis 1
+   mpirun -np 1 /path/to/build/lidcavity -vis 1
+
+The default fixed-step run reaches time 50 in 50 steps. The last step and
+aggregate statistics from one run are shown below.
 
 .. literalinclude:: ../../examples/src/C_lidcavity/refOutput/default_Re100.out
    :language: text
+   :start-at: Time step:  50
+   :end-before: STATISTICS SUMMARY
 
 The ``postprocess.py`` script can render the transient streamlines as an animated GIF. It
 uses `PyVista <https://pyvista.org>`_ to trace the velocity field at each time step.
@@ -2961,13 +3073,42 @@ preconditioner. Run a typical case with this command:
 
    mpirun -np 4 /path/to/build/maxwell -i pcg-ams.yml -n 33 33 33 -P 2 2 1
 
+Command-line Options
+~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   /path/to/build/maxwell -h
+
+.. code-block:: text
+
+   Usage: mpiexec -n <np> ./maxwell [options]
+
+   Options:
+     -i <file>         : YAML configuration file (Opt.)
+     -a|--args ...     : Hypredrive YAML overrides, e.g. -a --solver:pcg:max_iter 100
+                         (requires -i; must come last)
+     --name <str>      : Object name (labels the statistics table) (Opt.)
+     -vtk <base>       : Write the solution as VTK ImageData (cell-centered E +
+                         magnitude); parallel runs write <base>.pvti + pieces (Opt.)
+     -n <nx> <ny> <nz> : Global grid dimensions in nodes (17 17 17)
+     -P <Px> <Py> <Pz> : Processor grid dimensions (1 1 1)
+     -L <Lx> <Ly> <Lz> : Physical dimensions (1 1 1)
+     -freq <f>         : Manufactured frequency, kappa = f*pi (1.0)
+     -muinv <val>      : Inverse permeability (curl-curl coefficient) (1.0)
+     -sigma <val>      : Conductivity / mass coefficient, >= 0 (1.0)
+     -ns|--nsolve <n>  : Number of solves (1)
+     -v|--verbose <n>  : Verbosity bitset (1)
+     -h|--help         : Print this message
+
 Solution Visualization
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``-vtk <base>`` option writes the computed field as VTK ImageData. A serial run
 writes ``<base>.vti``. A parallel run writes a ``<base>.pvti`` master and one piece for
-each rank. The driver reconstructs the cell-centered electric field from the edge DOFs.
-It stores the vector and its magnitude.
+each rank. Each rank reconstructs a field component by averaging the four parallel edge
+integrals of the cell and dividing by their edge length. Neighbor exchanges supply
+edges at partition boundaries. The file stores the vector and its magnitude.
 
 The bundled ``postprocess.py`` uses `PyVista <https://pyvista.org>`_ to render the
 magnitude. By default, it draws nested translucent isosurfaces that show the 3D field.
@@ -3008,7 +3149,7 @@ Coefficient Robustness
 
 The ``./reproduce.sh sweep`` mode tests coefficient robustness on the
 :math:`64^3` mesh with approximately 0.8 million edge unknowns. The discrete
-operator is :math:`\mu^{-1}K+\sigma M`. Thus, the curl-to-mass ratio
+operator is :math:`\mu^{-1}K+\sigma M`. The mass-to-curl coefficient ratio
 :math:`\sigma/\mu^{-1}` controls the behavior. The sweep fixes
 :math:`\mu^{-1}=1` and changes :math:`\sigma` across six orders of magnitude.
 Values below 1 are curl-dominated, and values above 1 are mass-dominated.
@@ -3021,8 +3162,8 @@ All runs use ``relative_tol = 1e-8`` and a limit of 500 iterations.
 
 .. code-block:: bash
 
-   cd /path/to/build/examples/src/C_maxwell
-   MPI_RANKS=4 PGRID="2 2 1" ./reproduce.sh sweep
+   cd examples/src/C_maxwell
+   EXEC=/path/to/build/maxwell MPI_RANKS=4 PGRID="2 2 1" ./reproduce.sh sweep
 
 .. figure:: figures/maxwell_sigma_sweep.png
    :alt: AMS vs AMG vs RAS-ILU0 iterations and AMS setup/solve time versus sigma
@@ -3178,12 +3319,41 @@ The solver/preconditioner come from ``examples/src/C_graddiv/pcg-ads.yml`` (PCG 
 
    mpirun -np 4 /path/to/build/graddiv -i pcg-ads.yml -n 33 33 33 -P 2 2 1
 
+Command-line Options
+~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   /path/to/build/graddiv -h
+
+.. code-block:: text
+
+   Usage: mpiexec -n <np> ./graddiv [options]
+
+   Options:
+     -i <file>         : YAML configuration file (Opt.)
+     -a|--args ...     : Hypredrive YAML overrides, e.g. -a --solver:pcg:max_iter 100
+                         (requires -i; must come last)
+     --name <str>      : Object name (labels the statistics table) (Opt.)
+     -n <nx> <ny> <nz> : Global grid dimensions in nodes (17 17 17)
+     -P <Px> <Py> <Pz> : Processor grid dimensions (1 1 1)
+     -L <Lx> <Ly> <Lz> : Physical dimensions (1 1 1)
+     -freq <f>         : Manufactured frequency, kappa = f*pi (1.0)
+     -alpha <val>      : grad-div coefficient (1.0)
+     -beta <val>       : mass coefficient, >= 0 (1.0)
+     -ns|--nsolve <n>  : Number of solves (1)
+     -v|--verbose <n>  : Verbosity bitset (1)
+     -vtk <base>       : Write the solution as VTK ImageData (cell-centered u +
+                         magnitude); serial -> <base>.vti, parallel -> <base>.pvti
+     -h|--help         : Print this message
+
 Solution Visualization
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 As in the Maxwell example, ``-vtk <base>`` writes VTK ImageData. A serial run writes
 ``<base>.vti``. A parallel run writes ``<base>.pvti`` and one piece for each rank. The
-driver reconstructs cell-centered flux from the face DOFs with the RT0 basis. The bundled
+driver averages the two opposing face fluxes per component and divides by their
+face area, exchanging values with neighboring ranks when needed. The bundled
 ``postprocess.py`` uses `PyVista <https://pyvista.org>`_ to render the magnitude. It uses
 the same defaults and ``--style`` options as the Maxwell example:
 
@@ -3220,7 +3390,7 @@ Mesh Refinement (Discretization Accuracy)
 Coefficient Robustness
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-The **div-to-mass ratio** :math:`\beta/\alpha` controls this problem.
+The **mass-to-divergence coefficient ratio** :math:`\beta/\alpha` controls this problem.
 ``./reproduce.sh sweep`` fixes :math:`\alpha=1` and changes :math:`\beta` across six
 orders of magnitude. The range is :math:`\{10^{-3},\dots,10^{3}\}` on the
 :math:`64^3` mesh. It crosses from div-dominated to mass-dominated problems. The test
@@ -3228,8 +3398,8 @@ compares ADS with BoomerAMG and RAS(1)-ILU0.
 
 .. code-block:: bash
 
-   cd /path/to/build/examples/src/C_graddiv
-   MPI_RANKS=4 PGRID="2 2 1" ./reproduce.sh sweep
+   cd examples/src/C_graddiv
+   EXEC=/path/to/build/graddiv MPI_RANKS=4 PGRID="2 2 1" ./reproduce.sh sweep
 
 .. figure:: figures/graddiv_beta_sweep.png
    :alt: ADS vs AMG vs RAS-ILU0 iterations and ADS setup/solve time versus beta
