@@ -23,36 +23,30 @@
  * same logical check. Reachable stats behavior is covered from tests/test_stats.c.
  */
 
-/* Reallocation expansion factor */
 enum
 {
-   REALLOC_EXPAND_FACTOR = 16,
+   STATS_INITIAL_CAPACITY = 16,
 };
 
-/*--------------------------------------------------------------------------
- * Helper: Reallocate array with expansion
- *--------------------------------------------------------------------------*/
-
-static int
-ReallocateArray(void **ptr, size_t elem_size, int old_capacity, int new_capacity)
+/* Grow all columns together. Publish the new index only after allocation so
+ * a failed annotation leaves the previous solve visible to queries. */
+static uint32_t
+StatsSelectEntry(Stats *stats, int index)
 {
-   void *new_ptr = realloc(*ptr, (size_t)new_capacity * elem_size);
-   /* GCOVR_EXCL_BR_START */
-   if (!new_ptr) /* GCOVR_EXCL_BR_STOP */
+   if (index >= stats->capacity)
    {
-      return 0;
+      int capacity = stats->capacity > INT_MAX / 2 ? INT_MAX : stats->capacity * 2;
+      if (index >= capacity || (size_t)capacity > SIZE_MAX / sizeof(StatsEntry))
+         return hypredrv_AllocationFailure("Too many solve statistics entries");
+      StatsEntry *entries = realloc(stats->entries, (size_t)capacity * sizeof(*entries));
+      if (!entries) return hypredrv_AllocationFailure("Could not grow solve statistics");
+      memset(entries + stats->capacity, 0,
+             (size_t)(capacity - stats->capacity) * sizeof(*entries));
+      stats->entries  = entries;
+      stats->capacity = capacity;
    }
-
-   /* Zero out the newly allocated tail. Compute the size from the actual growth
-    * delta rather than a hard-coded factor, so this stays correct if the growth
-    * policy ever changes. */
-   if (new_capacity > old_capacity)
-   {
-      memset((char *)new_ptr + ((size_t)old_capacity * elem_size), 0,
-             (size_t)(new_capacity - old_capacity) * elem_size);
-   }
-   *ptr = new_ptr;
-   return 1;
+   stats->counter = index;
+   return ERROR_NONE;
 }
 
 /* Sample variance (Bessel-corrected) from one-pass accumulators, clamped at zero
@@ -65,127 +59,20 @@ StatsVarianceClamp(double sum_sq, double n, double mean)
 }
 
 /*--------------------------------------------------------------------------
- * Helper: Ensure capacity for current counter
- *--------------------------------------------------------------------------*/
-
-static int
-EnsureCapacity(Stats *stats)
-{
-   /* Need capacity > counter to have space for counter index */
-   if (stats->counter + 1 >= stats->capacity)
-   {
-      int old_capacity = stats->capacity;
-      int new_capacity = old_capacity + REALLOC_EXPAND_FACTOR;
-      int failed       = 0;
-
-      /* Reallocate all arrays with the same new capacity */
-      failed |= !ReallocateArray((void **)&stats->matrix, sizeof(double), old_capacity,
-                                 new_capacity);
-      failed |= !ReallocateArray((void **)&stats->rhs, sizeof(double), old_capacity,
-                                 new_capacity);
-      failed |= !ReallocateArray((void **)&stats->dofmap, sizeof(double), old_capacity,
-                                 new_capacity);
-      failed |= !ReallocateArray((void **)&stats->prec, sizeof(double), old_capacity,
-                                 new_capacity);
-      failed |= !ReallocateArray((void **)&stats->solve, sizeof(double), old_capacity,
-                                 new_capacity);
-      failed |= !ReallocateArray((void **)&stats->rrnorms, sizeof(double), old_capacity,
-                                 new_capacity);
-      failed |= !ReallocateArray((void **)&stats->r0norms, sizeof(double), old_capacity,
-                                 new_capacity);
-      failed |= !ReallocateArray((void **)&stats->iters, sizeof(int), old_capacity,
-                                 new_capacity);
-      failed |= !ReallocateArray((void **)&stats->entry_ls_id, sizeof(int), old_capacity,
-                                 new_capacity);
-      failed |= !ReallocateArray((void **)&stats->entry_paths, STATS_PATH_LABEL_LENGTH,
-                                 old_capacity, new_capacity);
-
-      /* GCOVR_EXCL_BR_START */
-      if (failed) /* GCOVR_EXCL_BR_STOP */
-      {
-         hypredrv_AllocationFailure("Stats capacity growth failed (%d -> %d)",
-                                    old_capacity, new_capacity);
-         return 0;
-      }
-
-      /* Update capacity after all reallocations */
-      stats->capacity = new_capacity;
-   }
-
-   return 1;
-}
-
-/*--------------------------------------------------------------------------
- * Helper: Start timer for vector entry
- *--------------------------------------------------------------------------*/
-
-static void
-StartVectorTimer(const Stats *stats, double *timer_array, int index)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (timer_array && index >= 0 && index < stats->capacity) /* GCOVR_EXCL_BR_STOP */
-   {
-      timer_array[index] -= MPI_Wtime();
-   }
-}
-
-/*--------------------------------------------------------------------------
- * Helper: Stop timer for vector entry
- *--------------------------------------------------------------------------*/
-
-static void
-StopVectorTimer(const Stats *stats, double *timer_array, int index)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (timer_array && index >= 0 && index < stats->capacity) /* GCOVR_EXCL_BR_STOP */
-   {
-      timer_array[index] += MPI_Wtime();
-   }
-}
-
-/*--------------------------------------------------------------------------
- * Helper: Start timer for scalar entry
- *--------------------------------------------------------------------------*/
-
-static void
-StartScalarTimer(double *timer)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (timer) /* GCOVR_EXCL_BR_STOP */
-   {
-      *timer -= MPI_Wtime();
-   }
-}
-
-/*--------------------------------------------------------------------------
- * Helper: Stop timer for scalar entry
- *--------------------------------------------------------------------------*/
-
-static void
-StopScalarTimer(double *timer)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (timer) /* GCOVR_EXCL_BR_STOP */
-   {
-      *timer += MPI_Wtime();
-   }
-}
-
-/*--------------------------------------------------------------------------
- * Helper: Resolve packed row-path slot by entry index
+ * Helper: Resolve row-path slot by entry index
  *--------------------------------------------------------------------------*/
 
 static const char *
 EntryPathSlot(const Stats *stats, int entry_index)
 {
    /* GCOVR_EXCL_BR_START */
-   if (!stats || !stats->entry_paths || entry_index < 0 || entry_index >= stats->capacity)
+   if (!stats || !stats->entries || entry_index < 0 || entry_index >= stats->capacity)
    /* GCOVR_EXCL_BR_STOP */
    {
       return NULL;
    }
 
-   return stats->entry_paths + ((size_t)entry_index * STATS_PATH_LABEL_LENGTH);
+   return stats->entries[entry_index].path;
 }
 
 /*--------------------------------------------------------------------------
@@ -196,14 +83,14 @@ static void
 SetCurrentEntryPath(Stats *stats, const char *path)
 {
    /* GCOVR_EXCL_BR_START */
-   if (!stats || !stats->entry_paths || stats->counter < 0 ||
+   if (!stats || !stats->entries || stats->counter < 0 ||
        stats->counter >= stats->capacity)
    /* GCOVR_EXCL_BR_STOP */
    {
       return;
    }
 
-   char *slot = stats->entry_paths + ((size_t)stats->counter * STATS_PATH_LABEL_LENGTH);
+   char *slot = stats->entries[stats->counter].path;
 
    /* GCOVR_EXCL_BR_START */
    if (!path || path[0] == '\0') /* GCOVR_EXCL_BR_STOP */
@@ -309,246 +196,100 @@ AssignCurrentSolveEntryPath(Stats *stats)
    ResetPendingTimestepContext(stats);
 }
 
-/*--------------------------------------------------------------------------
- * Helper: Handle annotation begin
- *--------------------------------------------------------------------------*/
-
-/* Vector-timer annotations (rhs, dofmap, prec) all attach to the current entry.
- * The array is taken by address because EnsureCapacity() reallocates it: reading
- * the member before that call would leave a dangling pointer. */
+/* Start a matrix or reset_x0 annotation. A build starts a new entry, as
+ * does each repetition after the first reset for that build. */
 static uint32_t
-AnnotationStartVectorPhase(Stats *stats, double **timer_array)
+StatsBeginEntry(Stats *stats, bool matrix)
 {
-   if (stats->counter < 0)
+   int index = stats->counter;
+   if (matrix || index < 0 || stats->reps > 0) index++;
+   uint32_t status = StatsSelectEntry(stats, index);
+   if (status) return status;
+   if (matrix)
    {
-      stats->counter = 0;
-   }
-   /* GCOVR_EXCL_BR_START */
-   if (!EnsureCapacity(stats)) /* GCOVR_EXCL_BR_STOP */
-   {
-      return ERROR_ALLOCATION;
-   }
-   StartVectorTimer(stats, *timer_array, stats->counter);
-
-   return ERROR_NONE;
-}
-
-/* Start of a new linear system build:
- * - reset repetition counter
- * - reserve the next stats entry so build timers attach to the upcoming solve entry */
-static uint32_t
-AnnotationBeginSystemBuild(Stats *stats)
-{
-   stats->reps = 0;
-   stats->counter++;
-   stats->matrix_counter = stats->counter;
-   /* GCOVR_EXCL_BR_START */
-   if (!EnsureCapacity(stats)) /* GCOVR_EXCL_BR_STOP */
-   {
-      return ERROR_ALLOCATION;
-   }
-   SetCurrentEntryPath(stats, NULL);
-   ResetPendingTimestepContext(stats);
-   StartVectorTimer(stats, stats->matrix, stats->counter);
-
-   return ERROR_NONE;
-}
-
-/* Beginning of a solve entry (one repetition / one variant):
- * - advance entry index for all but the first repetition after a build
- * - keep indices contiguous: 0,1,2,... across repetitions and variants */
-static uint32_t
-AnnotationBeginSolveEntry(Stats *stats)
-{
-   if (stats->counter < 0)
-   {
-      stats->counter = 0;
-   }
-   else if (stats->reps > 0)
-   {
-      stats->counter++;
-   }
-   stats->reps++;
-   /* GCOVR_EXCL_BR_START */
-   if (!EnsureCapacity(stats)) /* GCOVR_EXCL_BR_STOP */
-   {
-      return ERROR_ALLOCATION;
-   }
-   SetCurrentEntryPath(stats, NULL);
-   ResetPendingTimestepContext(stats);
-   StartScalarTimer(&stats->reset_x0);
-
-   return ERROR_NONE;
-}
-
-/* Increment the linear system counter only on the first solve for a new system
- * (reset_x0 has already set reps=1 for the first repetition), which is detected
- * by the entry index still matching the last "matrix" annotation. */
-static uint32_t
-AnnotationBeginSolve(Stats *stats)
-{
-   if (stats->reps == 0)
-   {
-      stats->reps = 1; /* library caller that never calls reset_x0 */
-   }
-   if (stats->reps == 1 && stats->counter == stats->matrix_counter)
-   {
-      stats->ls_counter++;
-      stats->matrix_counter = -1; /* count each system once */
-   }
-   /* GCOVR_EXCL_BR_START */
-   if (stats->counter < 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      stats->counter = 0;
-   }
-   /* GCOVR_EXCL_BR_START */
-   if (!EnsureCapacity(stats)) /* GCOVR_EXCL_BR_STOP */
-   {
-      return ERROR_ALLOCATION;
-   }
-   StartVectorTimer(stats, stats->solve, stats->counter);
-
-   /* Tag this entry with its linear system id */
-   /* GCOVR_EXCL_BR_START */
-   if (stats->entry_ls_id && stats->counter < stats->capacity) /* GCOVR_EXCL_BR_STOP */
-   {
-      stats->entry_ls_id[stats->counter] = stats->ls_counter - 1;
-   }
-   AssignCurrentSolveEntryPath(stats);
-
-   return ERROR_NONE;
-}
-
-/* Scalar-timer annotations (initialize, finalize) are entry-independent. */
-static uint32_t
-AnnotationStartScalarPhase(Stats *stats, double *timer)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!EnsureCapacity(stats)) /* GCOVR_EXCL_BR_STOP */
-   {
-      return ERROR_ALLOCATION;
-   }
-   StartScalarTimer(timer);
-
-   return ERROR_NONE;
-}
-
-static uint32_t
-HandleAnnotationBegin(Stats *stats, const char *name)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!name) /* GCOVR_EXCL_BR_STOP */
-   {
-      return ERROR_NONE;
-   }
-
-   /* Ignore the top-level iteration annotation (any "Run"-prefixed name). */
-   if (strncmp(name, "Run", 3) == 0)
-   {
-      return ERROR_NONE;
-   }
-
-   if (!strcmp(name, "matrix") || !strcmp(name, "system"))
-   {
-      return AnnotationBeginSystemBuild(stats);
-   }
-   else if (!strcmp(name, "reset_x0"))
-   {
-      return AnnotationBeginSolveEntry(stats);
-   }
-   else if (!strcmp(name, "rhs"))
-   {
-      return AnnotationStartVectorPhase(stats, &stats->rhs);
-   }
-   else if (!strcmp(name, "dofmap"))
-   {
-      return AnnotationStartVectorPhase(stats, &stats->dofmap);
-   }
-   else if (!strcmp(name, "prec"))
-   {
-      return AnnotationStartVectorPhase(stats, &stats->prec);
-   }
-   else if (!strcmp(name, "solve"))
-   {
-      return AnnotationBeginSolve(stats);
-   }
-   else if (!strcmp(name, "initialize"))
-   {
-      return AnnotationStartScalarPhase(stats, &stats->initialize);
-   }
-   else if (!strcmp(name, "finalize"))
-   {
-      return AnnotationStartScalarPhase(stats, &stats->finalize);
+      stats->matrix_counter = index;
+      stats->reps           = 0;
    }
    else
    {
-      /* Unknown annotation - set error but don't fail */
+      stats->reps++;
+   }
+   SetCurrentEntryPath(stats, NULL);
+   ResetPendingTimestepContext(stats);
+   return ERROR_NONE;
+}
+
+static uint32_t
+StatsUpdatePhase(Stats *stats, StatsPhase phase, bool begin)
+{
+   if (begin)
+   {
+      if (phase == STATS_MATRIX)
+      {
+         uint32_t status = StatsBeginEntry(stats, true);
+         if (status) return status;
+      }
+      if (phase == STATS_SOLVE)
+      {
+         if (stats->reps == 0) stats->reps = 1;
+         if (stats->reps == 1 && stats->counter == stats->matrix_counter)
+         {
+            stats->ls_counter++;
+            stats->matrix_counter = -1;
+         }
+      }
+      if (stats->counter < 0) stats->counter = 0;
+      if (phase == STATS_SOLVE)
+      {
+         stats->entries[stats->counter].solved = true;
+         stats->solve_end                      = stats->counter + 1;
+         AssignCurrentSolveEntryPath(stats);
+      }
+   }
+   if (stats->counter >= 0)
+   {
+      double *timer = &stats->entries[stats->counter].time[phase];
+      *timer += begin ? -MPI_Wtime() : MPI_Wtime();
+   }
+   return ERROR_NONE;
+}
+
+static uint32_t
+StatsUpdateTimer(Stats *stats, const char *name, bool begin)
+{
+   if (strncmp(name, "Run", 3) == 0) return ERROR_NONE;
+   if (!strcmp(name, "matrix") || !strcmp(name, "system"))
+      return StatsUpdatePhase(stats, STATS_MATRIX, begin);
+   if (!strcmp(name, "rhs")) return StatsUpdatePhase(stats, STATS_RHS, begin);
+   if (!strcmp(name, "dofmap")) return StatsUpdatePhase(stats, STATS_DOFMAP, begin);
+   if (!strcmp(name, "prec")) return StatsUpdatePhase(stats, STATS_PREC, begin);
+   if (!strcmp(name, "solve")) return StatsUpdatePhase(stats, STATS_SOLVE, begin);
+
+   double *timer;
+   if (!strcmp(name, "reset_x0"))
+   {
+      if (begin)
+      {
+         uint32_t status = StatsBeginEntry(stats, false);
+         if (status) return status;
+      }
+      timer = &stats->reset_x0;
+   }
+   else if (!strcmp(name, "initialize"))
+   {
+      timer = &stats->initialize;
+   }
+   else if (!strcmp(name, "finalize"))
+   {
+      timer = &stats->finalize;
+   }
+   else
+   {
       hypredrv_ErrorCodeSet(ERROR_UNKNOWN_TIMING);
       hypredrv_ErrorMsgAdd("Unknown timer key: '%s'", name);
       return ERROR_UNKNOWN_TIMING;
    }
-}
-
-/*--------------------------------------------------------------------------
- * Helper: Handle annotation end
- *--------------------------------------------------------------------------*/
-
-static uint32_t
-HandleAnnotationEnd(Stats *stats, const char *name)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!name) /* GCOVR_EXCL_BR_STOP */
-   {
-      return ERROR_NONE;
-   }
-
-   /* Ignore the top-level iteration annotation (any "Run"-prefixed name). */
-   if (strncmp(name, "Run", 3) == 0)
-   {
-      return ERROR_NONE;
-   }
-
-   /* Stop timers based on annotation name */
-   if (!strcmp(name, "matrix") || !strcmp(name, "system"))
-   {
-      StopVectorTimer(stats, stats->matrix, stats->counter);
-   }
-   else if (!strcmp(name, "rhs"))
-   {
-      StopVectorTimer(stats, stats->rhs, stats->counter);
-   }
-   else if (!strcmp(name, "dofmap"))
-   {
-      StopVectorTimer(stats, stats->dofmap, stats->counter);
-   }
-   else if (!strcmp(name, "prec"))
-   {
-      StopVectorTimer(stats, stats->prec, stats->counter);
-   }
-   else if (!strcmp(name, "solve"))
-   {
-      StopVectorTimer(stats, stats->solve, stats->counter);
-   }
-   else if (!strcmp(name, "reset_x0"))
-   {
-      StopScalarTimer(&stats->reset_x0);
-   }
-   else if (!strcmp(name, "initialize"))
-   {
-      StopScalarTimer(&stats->initialize);
-   }
-   else if (!strcmp(name, "finalize"))
-   {
-      StopScalarTimer(&stats->finalize);
-   }
-   else
-   {
-      /* Unknown annotation - set error but don't fail */
-      hypredrv_ErrorCodeSet(ERROR_UNKNOWN_TIMING);
-      hypredrv_ErrorMsgAdd("Unknown timer key: '%s'", name);
-      return ERROR_UNKNOWN_TIMING;
-   }
-
+   *timer += begin ? -MPI_Wtime() : MPI_Wtime();
    return ERROR_NONE;
 }
 
@@ -662,33 +403,21 @@ static void
 PrintEntryWithIndex(const Stats *stats, int entry_index, int display_index,
                     bool use_path_column)
 {
-   double build_time =
+   const StatsEntry *entry = &stats->entries[entry_index];
+   double            build_time =
       stats->time_factor *
-      (stats->dofmap[entry_index] + stats->matrix[entry_index] + stats->rhs[entry_index]);
-   bool show_build = (build_time > 0.0);
+      (entry->time[STATS_DOFMAP] + entry->time[STATS_MATRIX] + entry->time[STATS_RHS]);
    char entry_label[STATS_PATH_LABEL_LENGTH];
-
    BuildEntryLabel(stats, entry_index, display_index, use_path_column, entry_label,
                    sizeof(entry_label));
-
-   if (show_build)
-   {
-      printf("| %*s | %*.*f | %*.*f | %*.*f | %*.*e | %*.*e | %*d |\n", STATS_ENTRY_WIDTH,
-             entry_label, STATS_TIME_WIDTH, 3, build_time, STATS_TIME_WIDTH, 3,
-             stats->time_factor * stats->prec[entry_index], STATS_TIME_WIDTH, 3,
-             stats->time_factor * stats->solve[entry_index], STATS_RES_WIDTH, 2,
-             stats->r0norms[entry_index], STATS_RES_WIDTH, 2, stats->rrnorms[entry_index],
-             STATS_ITERS_WIDTH, stats->iters[entry_index]);
-   }
-   else
-   {
-      printf("| %*s | %*s | %*.*f | %*.*f | %*.*e | %*.*e | %*d |\n", STATS_ENTRY_WIDTH,
-             entry_label, STATS_TIME_WIDTH, "", STATS_TIME_WIDTH, 3,
-             stats->time_factor * stats->prec[entry_index], STATS_TIME_WIDTH, 3,
-             stats->time_factor * stats->solve[entry_index], STATS_RES_WIDTH, 2,
-             stats->r0norms[entry_index], STATS_RES_WIDTH, 2, stats->rrnorms[entry_index],
-             STATS_ITERS_WIDTH, stats->iters[entry_index]);
-   }
+   printf("| %*s | ", STATS_ENTRY_WIDTH, entry_label);
+   if (build_time > 0.0) printf("%*.3f", STATS_TIME_WIDTH, build_time);
+   else printf("%*s", STATS_TIME_WIDTH, "");
+   printf(" | %*.3f | %*.3f | %*.2e | %*.2e | %*d |\n", STATS_TIME_WIDTH,
+          stats->time_factor * entry->time[STATS_PREC], STATS_TIME_WIDTH,
+          stats->time_factor * entry->time[STATS_SOLVE], STATS_RES_WIDTH,
+          entry->initial_residual, STATS_RES_WIDTH, entry->relative_residual,
+          STATS_ITERS_WIDTH, entry->iterations);
 }
 
 static bool
@@ -700,7 +429,8 @@ EntryHasSolve(const Stats *stats, int entry_index)
       return false;
    }
 
-   return (stats->iters[entry_index] > 0 || stats->solve[entry_index] > 0.0) != 0;
+   return (stats->entries[entry_index].iterations > 0 ||
+           stats->entries[entry_index].time[STATS_SOLVE] > 0.0) != 0;
 }
 
 static bool
@@ -737,7 +467,7 @@ HasContextualPathRows(const Stats *stats, int max_entry)
 Stats *
 hypredrv_StatsCreate(void)
 {
-   int capacity = REALLOC_EXPAND_FACTOR;
+   int capacity = STATS_INITIAL_CAPACITY;
 
    Stats *stats = (Stats *)hypredrv_Malloc(sizeof(Stats), "stats");
    if (!stats)
@@ -761,17 +491,7 @@ hypredrv_StatsCreate(void)
    stats->object_name[0]      = '\0';
    stats->pending_timestep_id = -1;
 
-   /* Allocate timing arrays */
-   stats->dofmap      = (double *)calloc((size_t)capacity, sizeof(double));
-   stats->matrix      = (double *)calloc((size_t)capacity, sizeof(double));
-   stats->rhs         = (double *)calloc((size_t)capacity, sizeof(double));
-   stats->iters       = (int *)calloc((size_t)capacity, sizeof(int));
-   stats->prec        = (double *)calloc((size_t)capacity, sizeof(double));
-   stats->solve       = (double *)calloc((size_t)capacity, sizeof(double));
-   stats->rrnorms     = (double *)calloc((size_t)capacity, sizeof(double));
-   stats->r0norms     = (double *)calloc((size_t)capacity, sizeof(double));
-   stats->entry_ls_id = (int *)calloc((size_t)capacity, sizeof(int));
-   stats->entry_paths = (char *)calloc((size_t)capacity, STATS_PATH_LABEL_LENGTH);
+   stats->entries = calloc((size_t)capacity, sizeof(*stats->entries));
 
    /* Initialize level stack */
    for (int i = 0; i < STATS_MAX_LEVELS; i++)
@@ -796,9 +516,7 @@ hypredrv_StatsCreate(void)
 
    /* Bail out cleanly if any allocation above failed, rather than dereferencing a
     * NULL array later. StatsDestroy is NULL-safe for the partially built object. */
-   int alloc_ok = stats->dofmap && stats->matrix && stats->rhs && stats->iters &&
-                  stats->prec && stats->solve && stats->rrnorms && stats->r0norms &&
-                  stats->entry_ls_id && stats->entry_paths;
+   int alloc_ok = stats->entries != NULL;
    for (int i = 0; i < STATS_MAX_LEVELS; i++)
    {
       alloc_ok = alloc_ok && stats->level_entries[i];
@@ -827,17 +545,8 @@ hypredrv_StatsDestroy(Stats **stats_ptr)
 
    Stats *stats = *stats_ptr;
 
-   /* Free timing arrays */
-   free(stats->dofmap);
-   free(stats->matrix);
-   free(stats->rhs);
-   free(stats->iters);
-   free(stats->prec);
-   free(stats->solve);
-   free(stats->rrnorms);
-   free(stats->r0norms);
-   free(stats->entry_ls_id);
-   free(stats->entry_paths);
+   /* Free solve entries */
+   free(stats->entries);
 
    /* Free level entry arrays */
    for (int i = 0; i < STATS_MAX_LEVELS; i++)
@@ -864,12 +573,12 @@ AnnotateFormatted(Stats *stats, HYPREDRV_AnnotateAction action,
    if (action == HYPREDRV_ANNOTATE_BEGIN)
    {
       HYPREDRV_ANNOTATE_REGION_BEGIN("HYPREDRV_%.1014s", formatted_name)
-      return HandleAnnotationBegin(stats, formatted_name);
+      return StatsUpdateTimer(stats, formatted_name, true);
    }
    /* GCOVR_EXCL_BR_START */
    else if (action == HYPREDRV_ANNOTATE_END) /* GCOVR_EXCL_BR_STOP */
    {
-      uint32_t status = HandleAnnotationEnd(stats, formatted_name);
+      uint32_t status = StatsUpdateTimer(stats, formatted_name, false);
       HYPREDRV_ANNOTATE_REGION_END("HYPREDRV_%.1014s", formatted_name)
       return status;
    }
@@ -950,7 +659,8 @@ StatsLevelBegin(Stats *stats, int level, char *formatted_name, int id)
    if (level >= stats->level_depth) stats->level_depth = level + 1;
    stats->level_active |= 1 << level;
    stats->level_current_id[level]++;
-   stats->level_solve_start[level] = stats->ls_counter;
+   stats->level_system_start[level] = stats->ls_counter;
+   stats->level_solve_start[level]  = stats->solve_end;
    /* Child IDs are local to their parent annotation. */
    for (int child = level + 1; child < STATS_MAX_LEVELS; child++)
       stats->level_current_id[child] = 0;
@@ -1015,9 +725,10 @@ StatsLevelRecordEntry(Stats *stats, int level)
    uint32_t status = StatsLevelEntriesReserve(stats, level, count);
    if (status) return status;
    stats->level_entries[level][count] =
-      (LevelEntry){.id          = stats->level_current_id[level],
-                   .solve_start = stats->level_solve_start[level],
-                   .solve_end   = stats->ls_counter};
+      (LevelEntry){.id           = stats->level_current_id[level],
+                   .solve_start  = stats->level_solve_start[level],
+                   .system_start = stats->level_system_start[level],
+                   .solve_end    = stats->solve_end};
    stats->level_count[level]++;
    stats->level_active &= ~(1 << level);
    return ERROR_NONE;
@@ -1144,7 +855,7 @@ hypredrv_StatsIterSet(Stats *stats, int num_iters)
    {
       return;
    }
-   stats->iters[stats->counter] = num_iters;
+   stats->entries[stats->counter].iterations = num_iters;
 }
 
 /*--------------------------------------------------------------------------
@@ -1158,7 +869,7 @@ hypredrv_StatsInitialResNormSet(Stats *stats, double r0norm)
    {
       return;
    }
-   stats->r0norms[stats->counter] = r0norm;
+   stats->entries[stats->counter].initial_residual = r0norm;
 }
 
 /*--------------------------------------------------------------------------
@@ -1172,7 +883,7 @@ hypredrv_StatsRelativeResNormSet(Stats *stats, double rrnorm)
    {
       return;
    }
-   stats->rrnorms[stats->counter] = rrnorm;
+   stats->entries[stats->counter].relative_residual = rrnorm;
 }
 
 /*--------------------------------------------------------------------------
@@ -1189,7 +900,8 @@ StatsPrintPerSystemBreakdown(const Stats *stats, int max_entry, int display_idx)
    double min_solve = HUGE_VAL, max_solve = 0.0, sum_solve = 0.0, ssq_solve = 0.0;
    double min_r0 = HUGE_VAL, max_r0 = 0.0, sum_r0 = 0.0, ssq_r0 = 0.0;
    double min_rr = HUGE_VAL, max_rr = 0.0, sum_rr = 0.0, ssq_rr = 0.0;
-   int    min_iters = INT_MAX, max_iters = 0, sum_iters = 0;
+   int       min_iters = INT_MAX, max_iters = 0;
+   long long sum_iters = 0;
    double ssq_iters = 0.0;
 
    for (int i = 0; i <= max_entry; i++)
@@ -1199,13 +911,15 @@ StatsPrintPerSystemBreakdown(const Stats *stats, int max_entry, int display_idx)
          continue;
       }
 
-      double b =
-         stats->time_factor * (stats->dofmap[i] + stats->matrix[i] + stats->rhs[i]);
-      double s  = stats->time_factor * stats->prec[i];
-      double v  = stats->time_factor * stats->solve[i];
-      double r0 = stats->r0norms[i];
-      double rr = stats->rrnorms[i];
-      int    it = stats->iters[i];
+      const StatsEntry *entry = &stats->entries[i];
+      double            b =
+         stats->time_factor *
+         (entry->time[STATS_DOFMAP] + entry->time[STATS_MATRIX] + entry->time[STATS_RHS]);
+      double s  = stats->time_factor * entry->time[STATS_PREC];
+      double v  = stats->time_factor * entry->time[STATS_SOLVE];
+      double r0 = entry->initial_residual;
+      double rr = entry->relative_residual;
+      int    it = entry->iterations;
 
       if (b < min_build) min_build = b;
       if (b > max_build) max_build = b;
@@ -1273,7 +987,7 @@ StatsPrintPerSystemBreakdown(const Stats *stats, int max_entry, int display_idx)
           "Std.", STATS_TIME_WIDTH, 3, std_build, STATS_TIME_WIDTH, 3, std_setup,
           STATS_TIME_WIDTH, 3, std_solve, STATS_RES_WIDTH, 2, std_r0, STATS_RES_WIDTH, 2,
           std_rr, STATS_ITERS_WIDTH, std_iters);
-   printf("| %*s | %*.*f | %*.*f | %*.*f | %*s | %*s | %*d |\n", STATS_ENTRY_WIDTH,
+   printf("| %*s | %*.*f | %*.*f | %*.*f | %*s | %*s | %*lld |\n", STATS_ENTRY_WIDTH,
           "Total", STATS_TIME_WIDTH, 3, sum_build, STATS_TIME_WIDTH, 3, sum_setup,
           STATS_TIME_WIDTH, 3, sum_solve, STATS_RES_WIDTH, "", STATS_RES_WIDTH, "",
           STATS_ITERS_WIDTH, sum_iters);
@@ -1478,7 +1192,7 @@ hypredrv_StatsGetLastIter(const Stats *stats)
    {
       return -1;
    }
-   return stats->iters[stats->counter];
+   return stats->entries[stats->counter].iterations;
 }
 
 /*--------------------------------------------------------------------------
@@ -1492,7 +1206,7 @@ hypredrv_StatsGetLastSetupTime(const Stats *stats)
    {
       return 0.0;
    }
-   return stats->prec[stats->counter] * stats->time_factor;
+   return stats->entries[stats->counter].time[STATS_PREC] * stats->time_factor;
 }
 
 /*--------------------------------------------------------------------------
@@ -1506,7 +1220,7 @@ hypredrv_StatsGetLastSolveTime(const Stats *stats)
    {
       return 0.0;
    }
-   return stats->solve[stats->counter] * stats->time_factor;
+   return stats->entries[stats->counter].time[STATS_SOLVE] * stats->time_factor;
 }
 
 /*--------------------------------------------------------------------------
@@ -1589,10 +1303,10 @@ hypredrv_StatsLevelGetCountChecked(const Stats *stats, int level, int *count,
 
 static void
 ComputeLevelStats(const Stats *stats, const LevelEntry *entry, int *num_solves,
-                  int *linear_iters, double *setup_time, double *solve_time)
+                  long long *linear_iters, double *setup_time, double *solve_time)
 {
    int    n_solves = 0;
-   int    l_iters  = 0;
+   long long l_iters  = 0;
    double s_time   = 0.0;
    double p_time   = 0.0;
 
@@ -1604,11 +1318,12 @@ ComputeLevelStats(const Stats *stats, const LevelEntry *entry, int *num_solves,
    if (hi > stats->capacity) hi = stats->capacity;
    for (int i = lo; i < hi; i++)
    {
-      l_iters += stats->iters[i];
-      p_time += stats->prec[i];
-      s_time += stats->solve[i];
+      if (!stats->entries[i].solved) continue;
+      n_solves++;
+      l_iters += stats->entries[i].iterations;
+      p_time += stats->entries[i].time[STATS_PREC];
+      s_time += stats->entries[i].time[STATS_SOLVE];
    }
-   n_solves = (hi > lo) ? (hi - lo) : 0;
 
    if (num_solves) *num_solves = n_solves;
    if (linear_iters) *linear_iters = l_iters;
@@ -1648,7 +1363,18 @@ hypredrv_StatsLevelGetEntrySummary(const Stats *stats, int level, int index,
       *entry_id = entry.id;
    }
 
-   ComputeLevelStats(stats, &entry, num_solves, linear_iters, setup_time, solve_time);
+   long long total_iters;
+   ComputeLevelStats(stats, &entry, num_solves, &total_iters, setup_time, solve_time);
+   if (linear_iters)
+   {
+      if (total_iters > INT_MAX || total_iters < INT_MIN)
+      {
+         hypredrv_ErrorCodeSet(ERROR_OUT_OF_BOUNDS);
+         hypredrv_ErrorMsgAdd("StatsLevelGetEntry: total iterations do not fit an int");
+         return ERROR_OUT_OF_BOUNDS;
+      }
+      *linear_iters = (int)total_iters;
+   }
 
    return ERROR_NONE;
 }
@@ -1682,7 +1408,8 @@ hypredrv_StatsLevelPrint(const Stats *stats, int level)
    for (int i = 0; i < count; i++)
    {
       const LevelEntry *entry      = &stats->level_entries[level][i];
-      int               num_solves = 0, linear_iters = 0;
+      int               num_solves   = 0;
+      long long         linear_iters = 0;
       double            setup_time = 0.0, solve_time = 0.0;
 
       ComputeLevelStats(stats, entry, &num_solves, &linear_iters, &setup_time,

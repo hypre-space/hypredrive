@@ -428,7 +428,7 @@ def test_core_rejects_invalid_native_buffers(base_options):
         with pytest.raises(ValueError, match="RHS length"):
             core.set_rhs_from_array(0, 0, values[:0])
         with pytest.raises(ValueError, match="dtype"):
-            core.set_rhs_from_array(0, 0, values.view(np.dtype(f"u{hd.REAL_DTYPE.itemsize}")))
+            core.set_rhs_from_array(0, 0, values.view(np.dtype(f"V{hd.REAL_DTYPE.itemsize}")))
         with pytest.raises(ValueError, match="1-D"):
             core.set_dofmap(np.zeros((1, 1), dtype=np.intc))
         with pytest.raises(ValueError, match="dtype"):

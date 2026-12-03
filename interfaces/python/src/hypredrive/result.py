@@ -21,7 +21,7 @@ class SolveResult:
     Attributes
     ----------
     x:
-        Local-rank solution slab as a NumPy ``float64`` array of length
+        Local-rank solution slab as a NumPy array with dtype ``REAL_DTYPE`` of length
         ``row_end - row_start + 1``. The caller already owns this buffer:
         we copy out of HYPRE storage so subsequent solves do not mutate it.
     solution_norm:

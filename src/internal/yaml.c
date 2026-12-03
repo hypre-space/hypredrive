@@ -1890,6 +1890,24 @@ YAMLnodeClearMappedVal(YAMLnode *node)
    }
 }
 
+static char *
+YAMLscalarValueCreate(const char *key, const char *val)
+{
+   char *value = hypredrv_StrTrim(strdup(val ? val : ""));
+   if (!value) return NULL;
+   if (!key ||
+       !(strstr(key, "name") || strstr(key, "_dir") || !strcmp(key, "output_prefix")))
+      hypredrv_StrToLowerCase(value);
+
+   size_t len = strlen(value);
+   if (len >= 2 && value[0] == '"' && value[len - 1] == '"')
+   {
+      value[len - 1] = '\0';
+      memmove(value, value + 1, len - 1);
+   }
+   return value;
+}
+
 static void
 YAMLnodeSetScalarValue(YAMLnode *node, const char *val)
 {
@@ -1899,17 +1917,15 @@ YAMLnodeSetScalarValue(YAMLnode *node, const char *val)
       return; /* GCOVR_EXCL_LINE */
    }
 
-   YAMLnodeClearMappedVal(node);
-
-   free(node->val);
-   /* GCOVR_EXCL_BR_START */
-   node->val = hypredrv_StrTrim(strdup(val ? val : ""));
-   /* GCOVR_EXCL_BR_STOP */
-   /* GCOVR_EXCL_BR_START */
-   if (!strstr(node->key, "name")) /* GCOVR_EXCL_BR_STOP */
+   char *value = YAMLscalarValueCreate(node->key, val);
+   if (!value)
    {
-      hypredrv_StrToLowerCase(node->val);
+      hypredrv_AllocationFailure("YAML scalar value");
+      return;
    }
+   YAMLnodeClearMappedVal(node);
+   free(node->val);
+   node->val   = value;
    node->valid = YAML_NODE_UNKNOWN;
 }
 
@@ -2710,29 +2726,7 @@ hypredrv_YAMLnodeCreate(const char *key, const char *val, int level)
    node->children      = NULL;
    node->next          = NULL;
 
-   /* Path and name values retain their case.
-      Otherwise, "node->val" will be set as "val" with all lowercase letters */
-   if (key && (strstr(key, "name") || strstr(key, "_dir")))
-   {
-      node->val = hypredrv_StrTrim(strdup(val ? val : ""));
-   }
-   else
-   {
-      node->val = hypredrv_StrToLowerCase(hypredrv_StrTrim(strdup(val ? val : "")));
-      /* Strip surrounding double quotes if present */
-      /* GCOVR_EXCL_BR_START */
-      if (node->val) /* GCOVR_EXCL_BR_STOP */
-      {
-         size_t len = strlen(node->val);
-         /* GCOVR_EXCL_BR_START */
-         if (len >= 2 && node->val[0] == '\"' && node->val[len - 1] == '\"')
-         /* GCOVR_EXCL_BR_STOP */
-         {
-            node->val[len - 1] = '\0';
-            memmove(node->val, node->val + 1, len - 1);
-         }
-      }
-   }
+   node->val = YAMLscalarValueCreate(node->key, val);
 
    /* Propagate allocation failure of the key/val strings. */
    if (!node->key || !node->val)

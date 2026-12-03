@@ -37,17 +37,6 @@ PreconOperatorBegin(hypredrv_t *hypredrv, int kind, int level)
 }
 
 static uint32_t
-PreconOperatorRecordError(HYPRE_Int code, const char *operation)
-{
-   if (!code) return ERROR_NONE;
-   char message[HYPRE_MAX_MSG_LEN];
-   HYPRE_DescribeError(code, message);
-   hypredrv_ErrorCodeSet(ERROR_HYPRE_INTERNAL);
-   hypredrv_ErrorMsgAdd("%s: HYPRE call failed: %s", operation, message);
-   return ERROR_HYPRE_INTERNAL;
-}
-
-static uint32_t
 PreconOperatorStatusSync(MPI_Comm comm, uint32_t status)
 {
    status |= hypredrv_HypreConsumeErrors(comm);
@@ -81,7 +70,7 @@ hypredrv_PreconSetDiscreteOperator(hypredrv_t *hypredrv, hypredrv_DiscreteOperat
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
    hypredrv_ObjectPrepareExecution(hypredrv, matrix, 1);
-   status = PreconOperatorRecordError(HYPRE_GetError(), "Discrete operator migration");
+   status = hypredrv_RecordHypreError("Discrete operator migration", HYPRE_GetError());
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
    hypredrv_MatrixSlot *slot =
@@ -102,14 +91,14 @@ PreconCoordinateInspect(HYPRE_IJVector vector, HYPRE_BigInt *first, HYPRE_BigInt
 {
    HYPRE_Int type   = -1;
    void     *object = NULL;
-   uint32_t status = PreconOperatorRecordError(HYPRE_IJVectorGetObjectType(vector, &type),
-                                               "Coordinates");
+   uint32_t  status = hypredrv_RecordHypreError(
+      "Coordinates", HYPRE_IJVectorGetObjectType(vector, &type));
    if (!status)
-      status = PreconOperatorRecordError(HYPRE_IJVectorGetObject(vector, &object),
-                                         "Coordinates");
+      status = hypredrv_RecordHypreError("Coordinates",
+                                         HYPRE_IJVectorGetObject(vector, &object));
    if (!status)
-      status = PreconOperatorRecordError(HYPRE_IJVectorGetLocalRange(vector, first, last),
-                                         "Coordinates");
+      status = hypredrv_RecordHypreError(
+         "Coordinates", HYPRE_IJVectorGetLocalRange(vector, first, last));
    if (status) return status;
    *par = (hypre_ParVector *)object;
    hypre_Vector *local =
@@ -162,7 +151,7 @@ hypredrv_PreconSetCoordinates(hypredrv_t *hypredrv, HYPRE_IJVector x, HYPRE_IJVe
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
    for (int i = 0; i < 3; i++) hypredrv_ObjectPrepareExecution(hypredrv, vectors[i], 0);
-   status = PreconOperatorRecordError(HYPRE_GetError(), "Coordinate migration");
+   status = hypredrv_RecordHypreError("Coordinate migration", HYPRE_GetError());
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
    PreconOperatorInvalidate(hypredrv, changed, (1u << PRECON_AMS) | (1u << PRECON_ADS));
@@ -196,7 +185,7 @@ hypredrv_PreconSetCoarseSchur(hypredrv_t *hypredrv, int level, HYPRE_IJMatrix ma
       return status;
    hypredrv_ObjectPrepareExecution(hypredrv, matrix, 1);
    status =
-      PreconOperatorRecordError(HYPRE_GetError(), "Coarse Schur operator migration");
+      hypredrv_RecordHypreError("Coarse Schur operator migration", HYPRE_GetError());
    if ((status = PreconOperatorStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
    PreconOperatorInvalidate(hypredrv, hypredrv->mat_coarse_schur[level].handle != matrix,
@@ -214,6 +203,7 @@ StrIntMapArray
 hypredrv_PreconGetValidTypeIntMap(void)
 {
    static StrIntMap map[] = {
+      {"none", (int)PRECON_NONE},
       {"amg", (int)PRECON_BOOMERAMG},
       {"jacobi", (int)PRECON_BOOMERAMG},
       {"gauss-seidel", (int)PRECON_BOOMERAMG},

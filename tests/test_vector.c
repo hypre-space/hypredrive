@@ -396,7 +396,8 @@ typedef struct
 {
    int fail_values;
    int invalid_metadata;
-   int grow_values;
+   int change_rows;
+   int change_width;
    int nonfinite;
    int empty_part;
 } VectorSourceFixture;
@@ -424,7 +425,9 @@ load_vector_source_fixture(void *ctx, uint32_t p, int want_values,
    if (want_values)
    {
       double value = fixture->nonfinite ? NAN : 3.0 + p;
-      part->nrows += fixture->grow_values;
+      if (fixture->change_rows > 0) part->nrows++;
+      if (fixture->change_rows < 0) part->nrows--;
+      if (fixture->change_width) part->value_size = sizeof(float);
       part->vals = malloc(sizeof(value));
       ASSERT_NOT_NULL(part->vals);
       memcpy(part->vals, &value, sizeof(value));
@@ -456,18 +459,32 @@ test_vector_source_rejects_failed_and_changed_parts(void)
       ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
    }
    fixture.invalid_metadata = 0;
-   fixture.grow_values      = 1;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJVectorBuildFromSource(MPI_COMM_SELF, &source, HYPRE_MEMORY_HOST, &vec);
-   ASSERT_NULL(vec);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-
-   fixture.grow_values = 0;
+   for (int change = -1; change <= 1; change++)
+   {
+      fixture.change_rows  = change;
+      fixture.change_width = change == 0;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_IJVectorBuildFromSource(MPI_COMM_SELF, &source, HYPRE_MEMORY_HOST, &vec);
+      ASSERT_NULL(vec);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+   }
+   fixture.change_rows = fixture.change_width = 0;
    fixture.nonfinite   = 1;
    hypredrv_ErrorCodeResetAll();
    hypredrv_IJVectorBuildFromSource(MPI_COMM_SELF, &source, HYPRE_MEMORY_HOST, &vec);
    ASSERT_NULL(vec);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+#ifdef HYPRE_SINGLE
+   double      value  = (double)HYPRE_REAL_MAX * 2.0;
+   const char *prefix = "test_vector_coefficient_out_of_range";
+   create_temp_binary(prefix, 0, 1, &value);
+   hypredrv_ErrorStateReset();
+   hypredrv_IJVectorReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST,
+                                        &vec);
+   ASSERT_NULL(vec);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+   cleanup_temp_files();
+#endif
    hypredrv_ErrorCodeResetAll();
    hypredrv_ErrorMsgClear();
 }

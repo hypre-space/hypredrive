@@ -152,8 +152,7 @@ def gather_solution(comm: MPI.Comm, row_start: int, x_local: np.ndarray,
     counts = np.asarray(comm.allgather(x_local.size), dtype=np.int32)
     displs = np.asarray(comm.allgather(row_start), dtype=np.int32)
     x_global = np.empty(global_size, dtype=x_local.dtype)
-    mpi_dtype = MPI.DOUBLE if x_local.dtype == np.float64 else MPI.FLOAT
-    comm.Allgatherv(x_local, [x_global, counts, displs, mpi_dtype])
+    comm.Allgatherv(x_local, [x_global, (counts, displs)])
     return x_global
 
 

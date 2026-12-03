@@ -513,10 +513,6 @@ set(HYPREDRV_GPU_DISABLED_TESTS
     lidcavity_test_mgr_1proc
     lidcavity_test_print_1proc
     lidcavity_test_adaptive_reuse_1proc
-    lidcavity_test_mgr_schwarz_frelax_iluk_1proc
-    lidcavity_test_mgr_schwarz_grelax_iluk_1proc
-    lidcavity_test_mgr_schwarz_frelax_iluk_4proc
-    lidcavity_test_mgr_schwarz_grelax_iluk_4proc
     lidcavity_test_mgr_schwarz_coarsest_iluk_4proc
     lidcavity_test_mgr_4proc
     lidcavity_test_q2q1_mgr_4proc
@@ -1278,8 +1274,8 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
                 OVERRIDES --linear_system:eigspec:output_prefix eig
             )
             if(NOT _hypredrv_gpu_enabled)
-                # Dense LAPACK eigenanalysis of 5625 rows can exceed the default CI timeout.
-                set_tests_properties(hypredrive_test_ex6_1proc PROPERTIES TIMEOUT 120)
+                # The 5625-row dense solve can take several minutes with debug BLAS.
+                set_tests_properties(hypredrive_test_ex6_1proc PROPERTIES TIMEOUT 360)
             endif()
         endif()
         if (HYPREDRV_HAVE_HYPRE_23300_DEV0)

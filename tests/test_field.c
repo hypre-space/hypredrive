@@ -103,6 +103,41 @@ test_FieldOffsetMapSet_uses_integer_parse_result(void)
 }
 
 static void
+test_FieldOffsetMapSet_real_width(void)
+{
+   typedef struct
+   {
+      float       value;
+      int         guard;
+      long double wide;
+   } Fields;
+   Fields               fields = {0, 1234, 0};
+   const FieldOffsetMap map[]  = {
+      FIELD_OFFSET_MAP_ENTRY(Fields, value, hypredrv_FieldTypeDoubleSet),
+      FIELD_OFFSET_MAP_ENTRY(Fields, wide, hypredrv_FieldTypeDoubleSet),
+   };
+   YAMLnode *node = make_node("1.25");
+   hypredrv_FieldOffsetMapSet(&map[0], &fields, node);
+   hypredrv_FieldOffsetMapSet(&map[1], &fields, node);
+   ASSERT_TRUE(fields.value == 1.25f && fields.wide == 1.25L);
+   ASSERT_EQ(fields.guard, 1234);
+   hypredrv_YAMLnodeDestroy(node);
+#if LDBL_MAX_EXP > DBL_MAX_EXP
+   node = make_node("1e400");
+   hypredrv_FieldOffsetMapSet(&map[1], &fields, node);
+   ASSERT_EQ(fields.wide, 1e400L);
+   hypredrv_YAMLnodeDestroy(node);
+#endif
+   node = make_node("1e100");
+   hypredrv_FieldOffsetMapSet(&map[0], &fields, node);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   ASSERT_TRUE(fields.value == 1.25f);
+   ASSERT_EQ(fields.guard, 1234);
+   hypredrv_YAMLnodeDestroy(node);
+   hypredrv_ErrorStateReset();
+}
+
+static void
 test_FieldTypeDoubleSet(void)
 {
    double    target = 0.0;
@@ -361,6 +396,7 @@ main(void)
    RUN_TEST(test_FieldTypeNonNegIntSet_bounds);
    RUN_TEST(test_FieldTypePositiveIntSet_bounds);
    RUN_TEST(test_FieldTypeArraySet_preserves_field_on_error);
+   RUN_TEST(test_FieldOffsetMapSet_real_width);
    RUN_TEST(test_FieldTypeDoubleSet);
    RUN_TEST(test_FieldTypeDoubleSet_rejects_nonfinite_values);
    RUN_TEST(test_FieldTypeCharSet);

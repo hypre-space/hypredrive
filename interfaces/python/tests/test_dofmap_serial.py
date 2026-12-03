@@ -11,6 +11,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from conftest import assert_block_solution
+
 pytest.importorskip("hypredrive.driver")
 import hypredrive as hd
 
@@ -28,7 +30,7 @@ def test_mgr_solve_explicit_dofmap(block_2dof_system, mgr_options):
 
     assert x.shape == (nrows,)
     assert x.dtype == hd.REAL_DTYPE
-    np.testing.assert_allclose(x, x_ref, rtol=1e-6, atol=1e-8)
+    assert_block_solution(x, x_ref)
 
 
 def test_mgr_without_dofmap_raises(block_2dof_system, mgr_options):
@@ -83,7 +85,7 @@ def test_set_dofmap_dtype_coercion(block_2dof_system, mgr_options):
         drv.solve()
         x_from_int64 = drv.get_solution()
 
-    np.testing.assert_allclose(x_from_list, x_ref, rtol=1e-6, atol=1e-8)
+    assert_block_solution(x_from_list, x_ref)
     np.testing.assert_allclose(x_from_int64, x_from_list, rtol=1e-12, atol=1e-14)
 
 
@@ -134,5 +136,5 @@ def test_dofmap_repeated_solve_preserves_labels(block_2dof_system, mgr_options):
         drv.solve()
         x2 = drv.get_solution()
 
-    np.testing.assert_allclose(x1, x_ref, rtol=1e-6, atol=1e-8)
+    assert_block_solution(x1, x_ref)
     np.testing.assert_allclose(x2, x1, rtol=1e-12, atol=1e-14)

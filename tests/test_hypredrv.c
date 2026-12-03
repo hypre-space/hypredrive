@@ -4445,8 +4445,8 @@ test_HYPREDRV_LinearSystemSetNullSpace_projection(void)
       dot0 += (double)(sol[i] * modes[i]);
       dot1 += (double)(sol[i] * modes[n + i]);
    }
-   ASSERT_EQ_DOUBLE(dot0, 0.0, 1.0e-9);
-   ASSERT_EQ_DOUBLE(dot1, 0.0, 1.0e-9);
+   ASSERT_EQ_DOUBLE(dot0, 0.0, fmax(1.0e-9, n * TEST_REAL_TOL));
+   ASSERT_EQ_DOUBLE(dot1, 0.0, fmax(1.0e-9, n * TEST_REAL_TOL));
 
    /* Replacing the modes must succeed and be leak-free */
    ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, n, 1, modes), ERROR_NONE);
@@ -4533,7 +4533,7 @@ test_HYPREDRV_LinearSystemSetNullSpace_projection(void)
    {
       dot0 += (double)(sol[i] * modes[i]);
    }
-   ASSERT_EQ_DOUBLE(dot0, 0.0, 1.0e-9);
+   ASSERT_EQ_DOUBLE(dot0, 0.0, fmax(1.0e-9, n * TEST_REAL_TOL));
 
    /* Clearing the modes disables the projection */
    ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 0, 0, NULL), ERROR_NONE);
@@ -5122,26 +5122,26 @@ test_HYPREDRV_scaled_setup_preserves_borrowed_inputs(void)
       ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
       ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 4.0, 1e-12);
       ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(M), 8.0, 1e-12);
-      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(b), 2.0, 1e-12);
-      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.0, 1e-12);
+      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(b), 2.0, TEST_REAL_TOL);
+      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.0, TEST_REAL_TOL);
 
       HYPRE_IJVector other_b = create_test_ijvector_1x1(8.0);
       HYPRE_IJVector other_x = create_test_ijvector_1x1(0.0);
       ASSERT_EQ(HYPREDRV_PreconApply(obj, (HYPRE_Vector)other_b, (HYPRE_Vector)other_x),
                 ERROR_NONE);
-      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(other_x), 2.0, 1e-12);
-      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(other_b), 8.0, 1e-12);
-      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(b), 2.0, 1e-12);
-      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.0, 1e-12);
+      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(other_x), 2.0, TEST_REAL_TOL);
+      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(other_b), 8.0, TEST_REAL_TOL);
+      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(b), 2.0, TEST_REAL_TOL);
+      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.0, TEST_REAL_TOL);
       ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 4.0, 1e-12);
       ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(M), 8.0, 1e-12);
       ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 0.5, 1e-12);
+      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 0.5, TEST_REAL_TOL);
       ASSERT_EQ(HYPREDRV_PreconSetup(obj), ERROR_NONE);
       ASSERT_NULL(obj->scaling_ctx);
       ASSERT_EQ(HYPREDRV_PreconApply(obj, (HYPRE_Vector)other_b, (HYPRE_Vector)other_x),
                 ERROR_NONE);
-      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(other_x), 2.0, 1e-12);
+      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(other_x), 2.0, TEST_REAL_TOL);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
       ASSERT_EQ(HYPRE_IJVectorDestroy(other_x), 0);
       ASSERT_EQ(HYPRE_IJVectorDestroy(other_b), 0);
@@ -5169,9 +5169,9 @@ test_HYPREDRV_repeated_scaled_setup_restores_borrowed_system(void)
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 0.5, 1e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 0.5, TEST_REAL_TOL);
    ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 4.0, 1e-12);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(b), 2.0, 1e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(b), 2.0, TEST_REAL_TOL);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
    ASSERT_EQ(HYPRE_IJMatrixDestroy(A), 0);
@@ -5212,7 +5212,7 @@ test_HYPREDRV_reset_after_scaled_setup_keeps_initial_guess(void)
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.0, 1.0e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.0, TEST_REAL_TOL);
 
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    ASSERT_EQ(HYPRE_IJVectorDestroy(vec_b), 0);
@@ -5258,15 +5258,15 @@ test_HYPREDRV_scaled_setup_failure_restores_borrowed_system(void)
 
    ASSERT_TRUE(code & ERROR_INVALID_SOLVER);
    ASSERT_NULL(state->scaling_ctx);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, 1.0e-12);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(vec_b), 2.0, 1.0e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(vec_b), 2.0, TEST_REAL_TOL);
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(state->vec_x.handle), 0.5, 1.0e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(state->vec_x.handle), 0.5, TEST_REAL_TOL);
    ASSERT_FALSE(hypredrv_ScalingIsApplied(state->scaling_ctx));
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, 1.0e-12);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(vec_b), 2.0, 1.0e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(vec_b), 2.0, TEST_REAL_TOL);
 
    hypredrv_ErrorStateReset();
    HYPRE_ClearAllErrors();
@@ -5316,8 +5316,8 @@ test_HYPREDRV_scaled_solve_failure_restores_borrowed_system(void)
 
    ASSERT_TRUE(code & ERROR_INVALID_SOLVER);
    ASSERT_FALSE(hypredrv_ScalingIsApplied(state->scaling_ctx));
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, 1.0e-12);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(vec_b), 2.0, 1.0e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(vec_b), 2.0, TEST_REAL_TOL);
 
    hypredrv_ErrorStateReset();
    HYPRE_ClearAllErrors();

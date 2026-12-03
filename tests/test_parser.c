@@ -408,10 +408,10 @@ test_exhaustive_mgr_parser(void)
    hypredrv_MGRSetArgsFromYAML(&args, mgr);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    ASSERT_EQ((int)args.interp_sweeps, 3);
-   ASSERT_EQ_DOUBLE((double)args.interp_weight, 0.63, 1.0e-15);
+   ASSERT_EQ(args.interp_weight, (HYPRE_Real)0.63L);
    ASSERT_EQ((int)args.injection_upcycle, 1);
    ASSERT_EQ((int)args.matched_q_sweeps, 2);
-   ASSERT_EQ_DOUBLE((double)args.matched_q_weight, 0.44, 1.0e-15);
+   ASSERT_EQ(args.matched_q_weight, (HYPRE_Real)0.44L);
    ASSERT_EQ((int)args.level[1].matched_q, 1);
    ASSERT_EQ((int)args.level[1].matched_f_backsolve, 2);
 

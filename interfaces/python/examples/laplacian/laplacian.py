@@ -275,9 +275,8 @@ def residual_norm(grid, indptr, cols, data, rhs, x_local) -> float:
     grid.comm.Alltoallv([halo, counts, id_type], [incoming, incoming_counts, id_type])
     x = np.empty(x_local.size + halo.size, dtype=x_local.dtype)
     x[:x_local.size] = x_local
-    scalar_type = MPI.DOUBLE if x.dtype == np.float64 else MPI.FLOAT
-    grid.comm.Alltoallv([x_local[incoming - start], incoming_counts, scalar_type],
-                        [x[x_local.size:], counts, scalar_type])
+    grid.comm.Alltoallv([x_local[incoming - start], (incoming_counts, None)],
+                        [x[x_local.size:], (counts, None)])
     indices = np.subtract(cols, start, dtype=np.intp)
     indices[off_rank] = x_local.size + np.searchsorted(halo, cols[off_rank])
 

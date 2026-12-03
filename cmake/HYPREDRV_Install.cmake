@@ -99,15 +99,23 @@ hypredrv_get_mpi_abi(HYPREDRV_MPI_COMM_BYTES HYPREDRV_MPI_COMM_KIND HYPREDRV_MPI
 # The installed package must describe the ABI that produced libHYPREDRV,
 # independently of the HYPRE package a later consumer discovers.
 if(HYPREDRV_HYPRE_AUTOTOOLS)
-    # Fetched Autotools HYPRE is configured at build time. Its index types are
+    # Fetched Autotools HYPRE is configured at build time. Its scalar and index types are
     # fixed by the configure options in HYPREDRV_Deps.cmake.
     check_type_size("int" _hypredrv_sizeof_int LANGUAGE C)
     check_type_size("long long" _hypredrv_sizeof_long_long LANGUAGE C)
-    check_type_size("double" _hypredrv_sizeof_double LANGUAGE C)
+    if(HYPRE_ENABLE_SINGLE)
+        check_type_size("float" _hypredrv_sizeof_float LANGUAGE C)
+        set(HYPREDRV_HYPRE_REAL_BYTES "${_hypredrv_sizeof_float}")
+    elseif(HYPRE_ENABLE_LONG_DOUBLE)
+        check_type_size("long double" _hypredrv_sizeof_long_double LANGUAGE C)
+        set(HYPREDRV_HYPRE_REAL_BYTES "${_hypredrv_sizeof_long_double}")
+    else()
+        check_type_size("double" _hypredrv_sizeof_double LANGUAGE C)
+        set(HYPREDRV_HYPRE_REAL_BYTES "${_hypredrv_sizeof_double}")
+    endif()
     set(HYPREDRV_HYPRE_INT_BYTES "${_hypredrv_sizeof_int}")
     set(HYPREDRV_HYPRE_BIGINT_BYTES "${_hypredrv_sizeof_int}")
-    set(HYPREDRV_HYPRE_REAL_BYTES "${_hypredrv_sizeof_double}")
-    set(HYPREDRV_HYPRE_COMPLEX_BYTES "${_hypredrv_sizeof_double}")
+    set(HYPREDRV_HYPRE_COMPLEX_BYTES "${HYPREDRV_HYPRE_REAL_BYTES}")
     if(HYPRE_ENABLE_BIGINT)
         set(HYPREDRV_HYPRE_INT_BYTES "${_hypredrv_sizeof_long_long}")
         set(HYPREDRV_HYPRE_BIGINT_BYTES "${_hypredrv_sizeof_long_long}")

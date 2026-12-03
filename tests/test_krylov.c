@@ -155,7 +155,7 @@ run_nested_lifecycle(solver_t method, int use_precon_amg)
    ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)par_x, 0.0), 0);
    ASSERT_EQ(solve((HYPRE_Solver)&nk, NULL, (HYPRE_Vector)par_b, (HYPRE_Vector)par_x), 0);
    HYPRE_BigInt index = 0;
-   double       value = 0.0;
+   HYPRE_Complex value = 0.0;
    ASSERT_EQ(HYPRE_IJVectorGetValues(ij_x, 1, &index, &value), 0);
    ASSERT_EQ_DOUBLE(value, 0.25, 1e-10);
 #if HYPRE_CHECK_MIN_VERSION(30100, 0)
@@ -716,7 +716,7 @@ test_nested_krylov_rejected_precon_keeps_live_solver(void)
       ASSERT_EQ(HYPRE_ParVectorSetConstantValues(x, 0.0), 0);
       ASSERT_EQ(hypredrv_NestedKrylovSolve((HYPRE_Solver)&nk, NULL, b, x), 0);
       HYPRE_BigInt index = 0;
-      double       value = 0.0;
+      HYPRE_Complex value = 0.0;
       ASSERT_EQ(HYPRE_IJVectorGetValues(ij_x, 1, &index, &value), 0);
       ASSERT_EQ_DOUBLE(value, 0.25, 1e-10);
    }
@@ -737,7 +737,7 @@ test_nested_krylov_rejected_precon_keeps_live_solver(void)
    ASSERT_EQ(HYPRE_ParVectorSetConstantValues(x, 0.0), 0);
    ASSERT_EQ(hypredrv_NestedKrylovSolve((HYPRE_Solver)&nk, NULL, b, x), 0);
    HYPRE_BigInt index = 0;
-   double       value = 0.0;
+   HYPRE_Complex value = 0.0;
    ASSERT_EQ(HYPRE_IJVectorGetValues(ij_x, 1, &index, &value), 0);
    ASSERT_EQ_DOUBLE(value, 0.25, 1e-10);
    hypredrv_YAMLnodeDestroy(accepted);

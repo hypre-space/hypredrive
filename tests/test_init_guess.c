@@ -28,6 +28,13 @@
 #include "internal/error.h"
 #include "test_helpers.h"
 
+/* The previous iterate must meet the recomputed true-residual tolerance. */
+#ifdef HYPRE_SINGLE
+#define WARM_START_RTOL "1.0e-4"
+#else
+#define WARM_START_RTOL "1.0e-8"
+#endif
+
 static const char *kPreviousYAML =
    "general:\n"
    "  statistics: off\n"
@@ -37,7 +44,7 @@ static const char *kPreviousYAML =
    "solver:\n"
    "  gmres:\n"
    "    max_iter: 100\n"
-   "    relative_tol: 1.0e-8\n"
+   "    relative_tol: " WARM_START_RTOL "\n"
    "    print_level: 0\n"
    "preconditioner:\n"
    "  amg:\n"

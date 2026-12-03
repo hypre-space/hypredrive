@@ -40,7 +40,7 @@ def _gmres_amg_options(mode: str) -> dict:
         "solver": {
             "gmres": {
                 "max_iter": 100,
-                "relative_tol": 1.0e-8,
+                "relative_tol": max(1.0e-8, 256 * np.finfo(hd.REAL_DTYPE).eps),
                 "print_level": 0,
             }
         },

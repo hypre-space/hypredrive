@@ -35,7 +35,7 @@ typedef struct LSSeqData_struct
    LSSeqSystemPartMeta *sys_parts;
    uint64_t            *part_blob_table; /* 6*num_parts entries */
    LSSeqTimestepEntry  *timesteps;
-   uint32_t            *part_order;
+   const LSSeqPartMeta **part_order;
    uint32_t             first_part;
    uint32_t             num_local_parts;
    int                  ls_id;
@@ -401,8 +401,8 @@ LSSeqDataLoad(const char *filename, LSSeqData *seq)
    for (uint32_t p = 0; p < seq->header.num_parts; p++)
    {
       const LSSeqPartMeta *part = &seq->parts[p];
-      if (part->row_upper < part->row_lower ||
-          part->nrows != part->row_upper - part->row_lower + 1u)
+      if (!part->nrows || part->row_upper < part->row_lower ||
+          part->nrows - 1 != part->row_upper - part->row_lower)
       {
          hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
          hypredrv_ErrorMsgAdd(
@@ -971,11 +971,19 @@ LSSeqSliceSizeMatches(uint64_t got, uint64_t count, uint64_t width, int ls_id,
    return 1;
 }
 
+/* Sorted files use their on-disk indices directly. */
+static uint32_t
+LSSeqLocalPartId(const LSSeqData *seq, uint32_t local_part)
+{
+   uint32_t p = seq->first_part + local_part;
+   return seq->part_order ? (uint32_t)(seq->part_order[p] - seq->parts) : p;
+}
+
 static int
 LSSeqPartSourceLoad(void *ctx, uint32_t p, int want, hypredrv_IJMatrixMemPart *out)
 {
    const LSSeqData           *seq     = (const LSSeqData *)ctx;
-   uint32_t                   part_id = seq->part_order[seq->first_part + p];
+   uint32_t                   part_id = LSSeqLocalPartId(seq, p);
    const LSSeqPartMeta       *part    = &seq->parts[part_id];
    const LSSeqSystemPartMeta *sys =
       &seq->sys_parts[((size_t)seq->ls_id * (size_t)seq->header.num_parts) +
@@ -1000,7 +1008,7 @@ LSSeqPartSourceLoad(void *ctx, uint32_t p, int want, hypredrv_IJMatrixMemPart *o
       return 0;
    }
 
-   out->nrows      = part->row_upper - part->row_lower + 1;
+   out->nrows      = part->nrows;
    out->nnz        = pattern->nnz;
    out->index_size = part->row_index_size;
    out->value_size = part->value_size;
@@ -1033,6 +1041,22 @@ LSSeqPartSourceLoad(void *ctx, uint32_t p, int want, hypredrv_IJMatrixMemPart *o
    return 1;
 }
 
+static int
+LSSeqCompareRanges(const LSSeqPartMeta *a, const LSSeqPartMeta *b)
+{
+   if (a->row_lower != b->row_lower) return a->row_lower < b->row_lower ? -1 : 1;
+   if (a->row_upper != b->row_upper) return a->row_upper < b->row_upper ? -1 : 1;
+   /* Original order breaks ties; both pointers belong to seq->parts. */
+   return (a > b) - (a < b);
+}
+
+static int
+LSSeqCompareParts(const void *a, const void *b)
+{
+   return LSSeqCompareRanges(*(const LSSeqPartMeta *const *)a,
+                             *(const LSSeqPartMeta *const *)b);
+}
+
 /* Selects one system and this rank's contiguous range of row-ordered parts.
  * Local failures are synchronized by the caller before entering any builder. */
 static int
@@ -1062,43 +1086,19 @@ LSSeqPrepareRead(MPI_Comm comm, LSSeqData *seq, int ls_id)
    seq->first_part      = (uint32_t)first_part;
    seq->num_local_parts = (uint32_t)local_nparts;
    seq->ls_id           = ls_id;
-   uint32_t  n          = seq->header.num_parts;
-   uint32_t *order      = hypredrv_Malloc((size_t)n * sizeof(*order), "part order");
-   if (!order) /* GCOVR_EXCL_BR_LINE */
+   uint32_t n           = seq->header.num_parts;
+   for (uint32_t p = 1; p < n; p++)
    {
-      return 0;
-   }
-
-   for (uint32_t i = 0; i < n; i++)
-   {
-      order[i] = i;
-   }
-
-   /* Stable insertion sort by row_lower then row_upper. */
-   for (uint32_t i = 1; i < n; i++)
-   {
-      uint32_t key    = order[i];
-      uint64_t key_lo = seq->parts[key].row_lower;
-      uint64_t key_hi = seq->parts[key].row_upper;
-      int      j      = (int)i - 1;
-      while (j >= 0)
+      if (LSSeqCompareRanges(&seq->parts[p - 1], &seq->parts[p]) > 0)
       {
-         uint32_t cur    = order[(size_t)j];
-         uint64_t cur_lo = seq->parts[cur].row_lower;
-         uint64_t cur_hi = seq->parts[cur].row_upper;
-         /* GCOVR_EXCL_BR_START */
-         if (cur_lo < key_lo || (cur_lo == key_lo && cur_hi <= key_hi))
-         /* GCOVR_EXCL_BR_STOP */
-         {
-            break;
-         }
-         order[(size_t)j + 1u] = cur;
-         j--;
+         seq->part_order =
+            hypredrv_Malloc((size_t)n * sizeof(*seq->part_order), "part order");
+         if (!seq->part_order) return 0;
+         for (uint32_t i = 0; i < n; i++) seq->part_order[i] = &seq->parts[i];
+         qsort(seq->part_order, n, sizeof(*seq->part_order), LSSeqCompareParts);
+         break;
       }
-      order[(size_t)j + 1u] = key;
    }
-
-   seq->part_order = order;
    return 1;
 }
 
@@ -1108,7 +1108,7 @@ static int
 LSSeqRHSSourceLoad(void *ctx, uint32_t p, int want_values, hypredrv_IJVectorMemPart *out)
 {
    const LSSeqData           *seq     = (const LSSeqData *)ctx;
-   uint32_t                   part_id = seq->part_order[seq->first_part + p];
+   uint32_t                   part_id = LSSeqLocalPartId(seq, p);
    const LSSeqSystemPartMeta *sys =
       &seq->sys_parts[((size_t)seq->ls_id * (size_t)seq->header.num_parts) +
                       (size_t)part_id];
@@ -1204,7 +1204,7 @@ LSSeqGatherLocalDofmap(const LSSeqData *seq, int **local_ptr, size_t *count_ptr)
 {
    for (uint32_t i = 0; i < seq->num_local_parts; i++)
    {
-      uint32_t                   part_id = seq->part_order[seq->first_part + i];
+      uint32_t                   part_id = LSSeqLocalPartId(seq, i);
       const LSSeqSystemPartMeta *sys =
          &seq->sys_parts[((size_t)seq->ls_id * seq->header.num_parts) + part_id];
       if (sys->dof_num_entries > LSSEQ_MAX_BLOB_BYTES / sizeof(int32_t))
@@ -1213,6 +1213,9 @@ LSSeqGatherLocalDofmap(const LSSeqData *seq, int **local_ptr, size_t *count_ptr)
          hypredrv_ErrorMsgAdd("LSSeq dofmap part %u exceeds the payload limit", part_id);
          return 0;
       }
+      if (!LSSeqSliceSizeMatches(sys->dof_blob_size, sys->dof_num_entries,
+                                 sizeof(int32_t), seq->ls_id, part_id, "dofmap"))
+         return 0;
       size_t entries       = (size_t)sys->dof_num_entries;
       size_t expected_size = entries * sizeof(int32_t);
       void  *dof_data      = NULL;
@@ -1276,34 +1279,32 @@ hypredrv_LSSeqReadDofmap(MPI_Comm comm, const char *filename, int ls_id,
    }
    *dofmap_ptr = NULL;
 
-   /* GCOVR_EXCL_BR_START */
    local_ok = LSSeqDataLoad(filename, &seq);
-   if (local_ok && (seq.header.flags & LSSEQ_FLAG_HAS_DOFMAP)) /* GCOVR_EXCL_BR_STOP */
+   int has_dofmap      = (seq.header.flags & LSSEQ_FLAG_HAS_DOFMAP) != 0;
+   int root_has_dofmap = has_dofmap;
+   MPI_Bcast(&root_has_dofmap, 1, MPI_INT, 0, comm);
+   if (local_ok && root_has_dofmap != has_dofmap)
    {
-      local_ok = LSSeqPrepareRead(comm, &seq, ls_id);
+      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
+      hypredrv_ErrorMsgAdd("Inconsistent LSSeq dofmap flag across ranks");
+      local_ok = 0;
    }
-
-   /* Agree on the local status before the no-dofmap early return and the
-    * collective build, so no rank is left waiting in a collective that a
-    * failed rank skipped. */
-   if (!LSSeqSynchronizeMPIStatus(comm, local_ok, ERROR_FILE_UNEXPECTED_ENTRY,
-                                  "LSSeq dofmap local decode failed"))
+   if (local_ok && has_dofmap)
    {
-      goto cleanup;
+      local_ok = LSSeqPrepareRead(comm, &seq, ls_id) &&
+                 LSSeqGatherLocalDofmap(&seq, &local, &count);
    }
-
-   if (!(seq.header.flags & LSSEQ_FLAG_HAS_DOFMAP))
+   else if (local_ok)
    {
       *dofmap_ptr = hypredrv_IntArrayCreate(0);
-      LSSeqDataDestroy(&seq);
-      return (*dofmap_ptr != NULL);
+      local_ok    = (*dofmap_ptr != NULL);
    }
-
-   local_ok = LSSeqGatherLocalDofmap(&seq, &local, &count);
-
    if (!LSSeqSynchronizeMPIStatus(comm, local_ok, ERROR_FILE_UNEXPECTED_ENTRY,
                                   "LSSeq dofmap local decode failed"))
+      goto cleanup;
+   if (!has_dofmap)
    {
+      ok = 1;
       goto cleanup;
    }
 

@@ -49,8 +49,6 @@ if(HYPREDRV_ENABLE_FUZZING)
         if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
             message(FATAL_ERROR "HYPREDRV_FUZZ_MSAN requires Clang")
         endif()
-        add_compile_options(-fsanitize=memory -fno-omit-frame-pointer)
-        add_link_options(-fsanitize=memory)
     endif()
 
     if(HYPREDRV_FUZZ_ENGINE STREQUAL "libfuzzer")

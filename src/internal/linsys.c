@@ -18,6 +18,8 @@
 #undef PACKAGE_VERSION
 
 #include <ctype.h>
+#include <errno.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -43,7 +45,11 @@ hypredrv_CopyHostToDevice(void *dst, const void *src, size_t bytes)
 
 /* Modes whose norm shrinks below this fraction of their input norm during
    orthogonalization are considered linearly dependent */
+#ifdef HYPRE_SINGLE
+#define HYPREDRV_NULLSPACE_DEP_TOL (8.0 * FLT_EPSILON)
+#else
 #define HYPREDRV_NULLSPACE_DEP_TOL 1.0e-12
+#endif
 
 #define HYPREDRV_HAVE_MEMORY_APIS (HYPREDRV_HYPRE_RELEASE_NUMBER >= 22000)
 
@@ -428,22 +434,6 @@ hypredrv_LinearSystemSetDefaultArgs(LS_args *args)
    args->dof_labels = NULL;
 }
 
-/* Local calls only record failures. Each builder reaches the next collective
- * agreement point before any rank can leave its current construction phase. */
-static uint32_t
-LinearSystemBuildRecordError(const char *label, HYPRE_Int code)
-{
-   if (code)
-   {
-      char message[HYPRE_MAX_MSG_LEN];
-      HYPRE_DescribeError(code, message);
-      hypredrv_ErrorCodeSet(ERROR_HYPRE_INTERNAL);
-      hypredrv_ErrorMsgAdd("%s: HYPRE call failed: %s", label, message);
-      return ERROR_HYPRE_INTERNAL;
-   }
-   return ERROR_NONE;
-}
-
 /* Internal calls report their own status, independently of diagnostics left
  * by an earlier caller. Merge only this operation's failure across ranks. */
 static uint32_t
@@ -459,13 +449,13 @@ LinearSystemBuildStatusSync(MPI_Comm comm, uint32_t status)
    return collective_status;
 }
 
-#define LINSYS_HYPRE_CALL(label, call)                         \
-   do                                                          \
-   {                                                           \
-      if (status == ERROR_NONE)                                \
-      {                                                        \
-         status = LinearSystemBuildRecordError(label, (call)); \
-      }                                                        \
+#define LINSYS_HYPRE_CALL(label, call)                      \
+   do                                                       \
+   {                                                        \
+      if (status == ERROR_NONE)                             \
+      {                                                     \
+         status = hypredrv_RecordHypreError(label, (call)); \
+      }                                                     \
    } while (0)
 
 /* Component counts control collective loops, including the clear operation.
@@ -591,13 +581,34 @@ NullSpaceAllocate(bool exact, int num_entries, size_t total, const HYPRE_Complex
    return status;
 }
 
-static double
-NullSpaceGlobalDot(MPI_Comm comm, const HYPRE_Complex *x, const HYPRE_Complex *y, int n)
+/* Accumulate in at least double precision, including the multiplication.
+ * Complex projections use the Hermitian inner product. */
+#ifdef HYPRE_COMPLEX
+typedef double _Complex NullSpaceScalar;
+#define NULLSPACE_MPI_SCALAR MPI_C_DOUBLE_COMPLEX
+#else
+typedef double NullSpaceScalar;
+#define NULLSPACE_MPI_SCALAR MPI_DOUBLE
+#endif
+
+static NullSpaceScalar
+NullSpaceLocalDot(const HYPRE_Complex *basis, const HYPRE_Complex *v, int n)
 {
-   double dot_local = 0.0, dot = 0.0;
-   for (int i = 0; i < n; i++) dot_local += (double)(x[i] * y[i]);
-   MPI_Allreduce(&dot_local, &dot, 1, MPI_DOUBLE, MPI_SUM, comm);
-   return dot;
+   NullSpaceScalar sum = 0.0;
+   for (int i = 0; i < n; i++)
+   {
+      sum += (NullSpaceScalar)hypre_conj(basis[i]) * v[i];
+   }
+   return sum;
+}
+
+static NullSpaceScalar
+NullSpaceGlobalDot(MPI_Comm comm, const HYPRE_Complex *basis, const HYPRE_Complex *v,
+                   int n)
+{
+   NullSpaceScalar sum = NullSpaceLocalDot(basis, v, n);
+   MPI_Allreduce(MPI_IN_PLACE, &sum, 1, NULLSPACE_MPI_SCALAR, MPI_SUM, comm);
+   return sum;
 }
 
 /* Modified Gram-Schmidt on the component-major input blocks. All ranks enter
@@ -610,14 +621,14 @@ NullSpaceOrthonormalize(MPI_Comm comm, HYPRE_Complex *modes, int num_entries,
    for (int k = 0; k < num_components; k++)
    {
       HYPRE_Complex *zk        = modes + ((size_t)k * (size_t)num_entries);
-      double         norm_orig = sqrt(NullSpaceGlobalDot(comm, zk, zk, num_entries));
+      double norm_orig = sqrt((double)NullSpaceGlobalDot(comm, zk, zk, num_entries));
       for (int j = 0; j < k; j++)
       {
          const HYPRE_Complex *zj  = modes + ((size_t)j * (size_t)num_entries);
-         double               dot = NullSpaceGlobalDot(comm, zk, zj, num_entries);
-         for (int i = 0; i < num_entries; i++) zk[i] -= (HYPRE_Complex)dot * zj[i];
+         NullSpaceScalar      dot = NullSpaceGlobalDot(comm, zj, zk, num_entries);
+         for (int i = 0; i < num_entries; i++) zk[i] -= dot * zj[i];
       }
-      double dot = sqrt(NullSpaceGlobalDot(comm, zk, zk, num_entries));
+      double dot = sqrt((double)NullSpaceGlobalDot(comm, zk, zk, num_entries));
       if (!isfinite(norm_orig) || !isfinite(dot) ||
           dot <= HYPREDRV_NULLSPACE_DEP_TOL * norm_orig)
       {
@@ -627,7 +638,7 @@ NullSpaceOrthonormalize(MPI_Comm comm, HYPRE_Complex *modes, int num_entries,
                               k, norm_orig > 0.0 ? dot / norm_orig : 0.0);
          return ERROR_INVALID_VAL;
       }
-      for (int i = 0; i < num_entries; i++) zk[i] /= (HYPRE_Complex)dot;
+      for (int i = 0; i < num_entries; i++) zk[i] /= dot;
    }
    return ERROR_NONE;
 }
@@ -847,7 +858,7 @@ static void
 LinearSystemProjectOntoModes(HYPRE_IJVector vec_ns, int num_ns, HYPRE_IJVector vec,
                              int num_entries, HYPRE_BigInt jlower, MPI_Comm comm,
                              HYPRE_Complex *xbuf, HYPRE_Complex *zbuf,
-                             HYPRE_BigInt *indices, double *dots_local, double *dots)
+                             HYPRE_BigInt *indices, NullSpaceScalar *dots)
 {
    for (int i = 0; i < num_entries; i++)
    {
@@ -861,12 +872,9 @@ LinearSystemProjectOntoModes(HYPRE_IJVector vec_ns, int num_ns, HYPRE_IJVector v
       HYPRE_IJVectorSetComponent(vec_ns, k);
 #endif
       HYPRE_IJVectorGetValues(vec_ns, num_entries, NULL, zbuf);
-      for (int i = 0; i < num_entries; i++)
-      {
-         dots_local[k] += (double)(xbuf[i] * zbuf[i]);
-      }
+      dots[k] = NullSpaceLocalDot(zbuf, xbuf, num_entries);
    }
-   MPI_Allreduce(dots_local, dots, num_ns, MPI_DOUBLE, MPI_SUM, comm);
+   MPI_Allreduce(MPI_IN_PLACE, dots, num_ns, NULLSPACE_MPI_SCALAR, MPI_SUM, comm);
    for (int k = 0; k < num_ns; k++)
    {
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
@@ -875,7 +883,7 @@ LinearSystemProjectOntoModes(HYPRE_IJVector vec_ns, int num_ns, HYPRE_IJVector v
       HYPRE_IJVectorGetValues(vec_ns, num_entries, NULL, zbuf);
       for (int i = 0; i < num_entries; i++)
       {
-         xbuf[i] -= (HYPRE_Complex)dots[k] * zbuf[i];
+         xbuf[i] -= dots[k] * zbuf[i];
       }
    }
    LinearSystemSetHostValues(vec, num_entries, indices, xbuf);
@@ -889,7 +897,7 @@ hypredrv_LinearSystemProjectOutNullSpace(HYPRE_IJVector vec_ns, int num_ns,
    HYPRE_BigInt   jlower = 0, jupper = 0, xlower = 0, xupper = 0;
    HYPRE_BigInt  *indices = NULL;
    HYPRE_Complex *xbuf = NULL, *zbuf = NULL;
-   double        *dots_local = NULL, *dots = NULL;
+   NullSpaceScalar *dots = NULL;
    MPI_Comm       comm;
    int            num_entries, mismatch_local, mismatch;
 
@@ -919,6 +927,18 @@ hypredrv_LinearSystemProjectOutNullSpace(HYPRE_IJVector vec_ns, int num_ns,
       return;
    }
 
+   xbuf    = hypredrv_Calloc((size_t)num_entries, sizeof(*xbuf), "projection vector");
+   zbuf    = hypredrv_Calloc((size_t)num_entries, sizeof(*zbuf), "projection mode");
+   indices = hypredrv_Calloc((size_t)num_entries, sizeof(*indices), "projection indices");
+   dots    = hypredrv_Calloc((size_t)num_ns, sizeof(*dots), "projection coefficients");
+   int alloc_ok = xbuf && zbuf && indices && dots;
+   MPI_Allreduce(MPI_IN_PLACE, &alloc_ok, 1, MPI_INT, MPI_MIN, comm);
+   if (!alloc_ok)
+   {
+      hypredrv_ErrorCodeSet(ERROR_ALLOCATION);
+      goto cleanup;
+   }
+
 #if defined(HYPRE_USING_GPU)
    /* The dot/axpy loops below need host-accessible data; vec_ns is built
       host-resident, but the solution may live on device */
@@ -932,28 +952,8 @@ hypredrv_LinearSystemProjectOutNullSpace(HYPRE_IJVector vec_ns, int num_ns,
    }
 #endif
 
-   xbuf       = (HYPRE_Complex *)malloc((size_t)num_entries * sizeof(HYPRE_Complex));
-   zbuf       = (HYPRE_Complex *)malloc((size_t)num_entries * sizeof(HYPRE_Complex));
-   indices    = (HYPRE_BigInt *)malloc((size_t)num_entries * sizeof(HYPRE_BigInt));
-   dots_local = (double *)calloc((size_t)num_ns, sizeof(double));
-   dots       = (double *)calloc((size_t)num_ns, sizeof(double));
-
-   /* Allocation must be agreed collectively: this routine performs an MPI_Allreduce
-    * below, so a per-rank early return on failure would deadlock the others. */
-   int alloc_ok = (xbuf && zbuf && indices && dots_local && dots) ? 1 : 0;
-   MPI_Allreduce(MPI_IN_PLACE, &alloc_ok, 1, MPI_INT, MPI_MIN, comm);
-   if (!alloc_ok)
-   {
-      hypredrv_AllocationFailure("Failed to allocate null-space projection buffers");
-      free(xbuf);
-      free(zbuf);
-      free(indices);
-      free(dots_local);
-      free(dots);
-      return;
-   }
    LinearSystemProjectOntoModes(vec_ns, num_ns, vec, num_entries, jlower, comm, xbuf,
-                                zbuf, indices, dots_local, dots);
+                                zbuf, indices, dots);
 
 #if defined(HYPRE_USING_GPU)
    if (orig_memloc != HYPRE_MEMORY_HOST)
@@ -962,10 +962,10 @@ hypredrv_LinearSystemProjectOutNullSpace(HYPRE_IJVector vec_ns, int num_ns,
    }
 #endif
 
+cleanup:
    free(xbuf);
    free(zbuf);
    free(indices);
-   free(dots_local);
    free(dots);
 }
 
@@ -2288,12 +2288,31 @@ CSRDescribeRows(const HYPRE_BigInt *indptr, const HYPRE_BigInt *col_indices,
    return ERROR_NONE;
 }
 
+/* The CSR and RHS array APIs take real coefficients in every build. */
+static const HYPRE_Complex *
+LinearSystemRealValues(const HYPRE_Real *values, HYPRE_Int count, HYPRE_Complex **storage)
+{
+#ifdef HYPRE_COMPLEX
+   *storage =
+      hypredrv_Calloc((size_t)count, sizeof(**storage), "real coefficient import");
+   if (*storage)
+   {
+      for (HYPRE_Int i = 0; i < count; i++) (*storage)[i] = values[i];
+   }
+   return *storage;
+#else
+   (void)count;
+   (void)storage;
+   return values;
+#endif
+}
+
 #ifdef HYPRE_USING_GPU
 /* Stage the caller's checked host slab once for device assembly. */
 static uint32_t
 CSRSetValuesDevice(HYPRE_IJMatrix matrix, HYPRE_Int nrows, HYPRE_Int nnz,
                    HYPRE_Int *ncols_per_row, HYPRE_BigInt *row_ids,
-                   const HYPRE_BigInt *cols, const HYPRE_Real *values)
+                   const HYPRE_BigInt *cols, const HYPRE_Complex *values)
 {
    uint32_t       status  = ERROR_NONE;
    HYPRE_Int     *d_ncols = hypre_TAlloc(HYPRE_Int, nrows, HYPRE_MEMORY_DEVICE);
@@ -2337,6 +2356,7 @@ hypredrv_LinearSystemSetMatrixFromCSR(hypredrv_t *hypredrv, HYPRE_BigInt row_sta
    HYPRE_Int     *ncols_per_row = NULL, *diag_sizes = NULL, *offd_sizes = NULL;
    HYPRE_BigInt  *row_ids = NULL;
    HYPRE_Int      nrows = 0, nnz = 0;
+   HYPRE_Complex *storage    = NULL;
    HYPRE_BigInt   offset     = 0;
    long long      global_end = -1;
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
@@ -2374,24 +2394,27 @@ hypredrv_LinearSystemSetMatrixFromCSR(hypredrv_t *hypredrv, HYPRE_BigInt row_sta
                      HYPRE_IJMatrixInitialize_v2(matrix, memory_location));
    if (nnz && !status)
    {
+      const HYPRE_Complex *slab = LinearSystemRealValues(data + offset, nnz, &storage);
+      if (!slab) status = ERROR_ALLOCATION;
 #ifdef HYPRE_USING_GPU
-      if (!host)
+      if (!host && !status)
       {
          status = CSRSetValuesDevice(matrix, nrows, nnz, ncols_per_row, row_ids,
-                                     col_indices + offset, data + offset);
+                                     col_indices + offset, slab);
       }
       else
 #endif
       {
          LINSYS_HYPRE_CALL("SetMatrixFromCSR",
                            HYPRE_IJMatrixSetValues(matrix, nrows, ncols_per_row, row_ids,
-                                                   col_indices + offset, data + offset));
+                                                   col_indices + offset, slab));
       }
    }
    if ((status = LinearSystemBuildStatusSync(comm, status)) != ERROR_NONE) goto cleanup;
    LINSYS_HYPRE_CALL("SetMatrixFromCSR", HYPRE_IJMatrixAssemble(matrix));
 
 cleanup:
+   free(storage);
    hypre_TFree(ncols_per_row, HYPRE_MEMORY_HOST);
    hypre_TFree(row_ids, HYPRE_MEMORY_HOST);
    hypre_TFree(diag_sizes, HYPRE_MEMORY_HOST);
@@ -2416,6 +2439,8 @@ hypredrv_LinearSystemSetRHSFromArray(hypredrv_t *hypredrv, HYPRE_BigInt row_star
 {
    MPI_Comm       comm   = hypredrv->comm;
    uint32_t       status = ERROR_NONE;
+   HYPRE_Complex       *storage       = NULL;
+   const HYPRE_Complex *native_values = NULL;
    HYPRE_IJVector rhs    = NULL;
    HYPRE_Int      nrows  = 0;
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
@@ -2447,7 +2472,7 @@ hypredrv_LinearSystemSetRHSFromArray(hypredrv_t *hypredrv, HYPRE_BigInt row_star
       HYPRE_Int    code = HYPRE_IJMatrixGetLocalRange(hypredrv->mat_A.handle, &ilower,
                                                       &iupper, &jlower, &jupper);
       status |=
-         LinearSystemBuildRecordError("SetRHSFromArray: query matrix local range", code);
+         hypredrv_RecordHypreError("SetRHSFromArray: query matrix local range", code);
       if (!code && (row_start != ilower || row_end != iupper))
       {
          status |= ERROR_INVALID_VAL;
@@ -2459,6 +2484,11 @@ hypredrv_LinearSystemSetRHSFromArray(hypredrv_t *hypredrv, HYPRE_BigInt row_star
             (long long)iupper);
       }
    }
+   if (!status)
+   {
+      native_values = LinearSystemRealValues(values, nrows, &storage);
+      if (!native_values) status = ERROR_ALLOCATION;
+   }
    if ((status = LinearSystemBuildStatusSync(comm, status)) != ERROR_NONE) goto cleanup;
    LINSYS_HYPRE_CALL("SetRHSFromArray",
                      HYPRE_IJVectorCreate(comm, row_start, row_end, &rhs));
@@ -2467,11 +2497,12 @@ hypredrv_LinearSystemSetRHSFromArray(hypredrv_t *hypredrv, HYPRE_BigInt row_star
    LINSYS_HYPRE_CALL("SetRHSFromArray",
                      HYPRE_IJVectorInitialize_v2(rhs, memory_location));
    LINSYS_HYPRE_CALL("SetRHSFromArray",
-                     LinearSystemSetHostValues(rhs, nrows, NULL, values));
+                     LinearSystemSetHostValues(rhs, nrows, NULL, native_values));
    if ((status = LinearSystemBuildStatusSync(comm, status)) != ERROR_NONE) goto cleanup;
    LINSYS_HYPRE_CALL("SetRHSFromArray", HYPRE_IJVectorAssemble(rhs));
 
 cleanup:
+   free(storage);
    status |= hypredrv_HypreConsumeErrors(comm);
    status = LinearSystemBuildStatusSync(comm, status);
    if (!status)
@@ -2550,224 +2581,159 @@ hypredrv_LinearSystemMatrixGetNumNonzeros(HYPRE_IJMatrix matrix)
    return (long long int)par_A->d_num_nonzeros;
 }
 
-/* Parses the Matrix Market size line of a dense vector. */
-static int
-MatrixMarketReadVectorDims(const char *line, HYPRE_BigInt *M_out, HYPRE_BigInt *N_out)
+/* Match dimensions before converting to the configured HYPRE index width. */
+static bool
+MatrixMarketVectorDimsMatch(const char *line, HYPRE_BigInt rows)
 {
-   char     *rest = NULL;
-   long long tmpM = strtoll(line, &rest, 10);
-   long long tmpN = strtoll(rest, NULL, 10); /* any whitespace separates M and N */
-
-   *M_out = (HYPRE_BigInt)tmpM;
-   *N_out = (HYPRE_BigInt)tmpN;
-
-   /* GCOVR_EXCL_BR_START */
-   return (tmpM != 0 && tmpN != 0);
-   /* GCOVR_EXCL_BR_STOP */
+   char *next, *end;
+   errno       = 0;
+   long long m = strtoll(line, &next, 10);
+   if (m <= 0 || m != rows || !isspace((unsigned char)*next)) return false;
+   long long n = strtoll(next, &end, 10);
+   return (n == 1 && errno != ERANGE && end[strspn(end, " \t\r\n\f\v")] == '\0') != 0;
 }
 
-/* Rank-0 half of the Matrix Market RHS read: pulls the whole vector into
- * `all_values`. Returns its length, or -1 with the error state set. A partially
- * filled buffer is still handed back so the caller can free it. */
-static HYPRE_BigInt
-MatrixMarketReadVectorOnRoot(const char *rhs_filename, HYPRE_BigInt global_num_rows,
-                             HYPRE_Complex **all_values_out)
+static bool
+MatrixMarketReadVectorOnRoot(const char *filename, HYPRE_BigInt rows,
+                             HYPRE_Complex **values)
 {
-   FILE          *file = NULL;
-   char           line[1024];
-   HYPRE_BigInt   M          = 0;
-   HYPRE_BigInt   N          = 0;
-   HYPRE_Complex *all_values = NULL;
-
-   file = fopen(rhs_filename, "r");
-   if (file == NULL)
+   FILE *file = fopen(filename, "r");
+   if (!file)
    {
       hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
-      hypredrv_ErrorMsgAdd("Cannot open file %s", rhs_filename);
-      return -1;
+      hypredrv_ErrorMsgAdd("Cannot open file %s", filename);
+      return false;
    }
-
-   /* Skip the banner and any comment lines. */
+   char line[1024];
+   bool ok = false;
    do
    {
-      if (fgets(line, sizeof(line), file) == NULL)
-      {
-         hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
-         hypredrv_ErrorMsgAdd("Unexpected end of file or error reading %s", rhs_filename);
-         fclose(file);
-         return -1;
-      }
+      if (!fgets(line, sizeof(line), file)) goto bad_size;
    } while (line[0] == '%');
+   if (!MatrixMarketVectorDimsMatch(line, rows) ||
+       (uintmax_t)rows > SIZE_MAX / sizeof(**values))
+      goto bad_size;
 
-   if (!MatrixMarketReadVectorDims(line, &M, &N))
+   *values = hypredrv_Calloc((size_t)rows, sizeof(**values), "Matrix Market RHS");
+   if (!*values) goto cleanup;
+   for (HYPRE_BigInt i = 0; i < rows; i++)
    {
-      hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
-      hypredrv_ErrorMsgAdd("Failed to read vector dimensions from %s", rhs_filename);
-      fclose(file);
-      return -1;
-   }
-   if (N != 1)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
-      hypredrv_ErrorMsgAdd("File %s is not a vector (N=%lld)", rhs_filename,
-                           (long long)N);
-      fclose(file);
-      return -1;
-   }
-   if (M != global_num_rows)
-   {
-      hypredrv_ErrorCodeSet(ERROR_UNKNOWN);
-      hypredrv_ErrorMsgAdd("RHS vector size %lld does not match matrix size %lld",
-                           (long long)M, (long long)global_num_rows);
-      fclose(file);
-      return -1;
-   }
-
-   all_values      = hypre_TAlloc(HYPRE_Complex, M, HYPRE_MEMORY_HOST);
-   *all_values_out = all_values;
-   for (HYPRE_BigInt i = 0; i < M; i++)
-   {
-      char  *endptr  = NULL;
-      double tmp_val = 0.0;
-
-      if (fgets(line, sizeof(line), file) == NULL)
+      HYPRE_Real value;
+      if (!fgets(line, sizeof(line), file) ||
+          !hypredrv_ParseReal(line, sizeof(value), &value) ||
+          (!strchr(line, '\n') && !feof(file)))
       {
-         hypredrv_ErrorCodeSet(ERROR_UNKNOWN);
-         hypredrv_ErrorMsgAdd("Error reading value for index %lld from %s", (long long)i,
-                              rhs_filename);
-         fclose(file);
-         return -1;
+         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+         hypredrv_ErrorMsgAdd("Invalid or missing RHS value at index %lld in %s",
+                              (long long)i, filename);
+         goto cleanup;
       }
-
-      tmp_val = strtod(line, &endptr);
-      while (*endptr != '\0' && isspace((unsigned char)*endptr)) /* e.g. "\r\n" */
-      {
-         endptr++;
-      }
-      /* GCOVR_EXCL_BR_START */
-      if (endptr == line || *endptr != '\0') /* GCOVR_EXCL_BR_STOP */
-      {
-         hypredrv_ErrorCodeSet(ERROR_UNKNOWN);
-         hypredrv_ErrorMsgAdd("Error converting value for index %lld from %s",
-                              (long long)i, rhs_filename);
-         fclose(file);
-         return -1;
-      }
-      all_values[i] = (HYPRE_Complex)tmp_val;
+      (*values)[i] = (HYPRE_Complex)value;
    }
+   ok = true;
+   goto cleanup;
 
+bad_size:
+   hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+   hypredrv_ErrorMsgAdd("Expected a %lld by 1 RHS vector in %s", (long long)rows,
+                        filename);
+cleanup:
    fclose(file);
+   return ok;
+}
 
-   return M;
+/* MPI_Scatterv requires int counts and displacements. Check the prefix sums
+ * before narrowing, including partitions with empty ranks. */
+static bool
+MatrixMarketVectorOffsets(int size, const int *counts, int *offsets, HYPRE_BigInt rows)
+{
+   uintmax_t offset = 0;
+   for (int i = 0; i < size; i++)
+   {
+      if (counts[i] && offset > INT_MAX) return false;
+      offsets[i] = counts[i] ? (int)offset : 0;
+      offset += (unsigned int)counts[i];
+   }
+   return offset == (uintmax_t)rows;
 }
 
 static int
 LinearSystemRHSMatrixMarketRead(MPI_Comm comm, const LS_args *args, HYPRE_IJMatrix mat,
-                                const char *rhs_filename, HYPRE_IJVector *rhs_ptr)
+                                const char *filename, HYPRE_IJVector *rhs_ptr)
 {
-   int                  myid            = 0;
-   int                  num_procs       = 0;
-   HYPRE_BigInt         M               = 0;
-   HYPRE_Complex       *all_values      = NULL;
-   HYPRE_Complex       *local_values    = NULL;
-   HYPRE_BigInt         global_num_rows = 0, global_num_cols = 0;
-   HYPRE_ParCSRMatrix   par_A  = NULL;
-   void                *obj    = NULL;
-   int                 *counts = NULL;
-   int                 *displs = NULL;
-   HYPRE_BigInt         ilower = 0, iupper = 0;
-   HYPRE_BigInt         jlower = 0, jupper = 0;
-   HYPRE_MemoryLocation memory_location = LinearSystemMemoryLocationGet(args);
+   const char    *label      = "Matrix Market RHS";
+   uint32_t       status     = ERROR_NONE;
+   HYPRE_Complex *all_values = NULL, *local_values = NULL;
+   int           *counts = NULL, *offsets = NULL;
+   int            rank, size, count = 0;
+   void          *object = NULL;
+   HYPRE_BigInt   first = 0, last = -1, jlower, jupper, rows = 0, cols;
+   MPI_Comm_rank(comm, &rank);
+   MPI_Comm_size(comm, &size);
+   LINSYS_HYPRE_CALL(label, HYPRE_IJMatrixGetObject(mat, &object));
+   LINSYS_HYPRE_CALL(label,
+                     HYPRE_ParCSRMatrixGetDims((HYPRE_ParCSRMatrix)object, &rows, &cols));
+   LINSYS_HYPRE_CALL(label,
+                     HYPRE_IJMatrixGetLocalRange(mat, &first, &last, &jlower, &jupper));
+   if ((status = LinearSystemBuildStatusSync(comm, status))) goto cleanup;
 
-   MPI_Comm_rank(comm, &myid);
-   MPI_Comm_size(comm, &num_procs);
-
-   HYPRE_IJMatrixGetObject(mat, &obj);
-   par_A = (HYPRE_ParCSRMatrix)obj;
-   HYPRE_ParCSRMatrixGetDims(par_A, &global_num_rows, &global_num_cols);
-
-   /* GCOVR_EXCL_BR_START */
-   if (myid == 0) /* GCOVR_EXCL_BR_STOP */
+   if (last >= first)
    {
-      M = MatrixMarketReadVectorOnRoot(rhs_filename, global_num_rows, &all_values);
-   }
-
-   MPI_Bcast(&M, 1, HYPRE_MPI_BIG_INT, 0, comm);
-   if (M == -1)
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (myid == 0 && all_values) /* GCOVR_EXCL_BR_STOP */
+      uintmax_t span = (uintmax_t)last - (uintmax_t)first;
+      if (span >= INT_MAX)
       {
-         hypre_TFree(all_values, HYPRE_MEMORY_HOST);
+         status = ERROR_INVALID_VAL;
+         hypredrv_ErrorCodeSet(status);
+         hypredrv_ErrorMsgAdd("Local RHS size exceeds MPI int range");
       }
-      return 0;
-   }
-
-   HYPRE_IJMatrixGetLocalRange(mat, &ilower, &iupper, &jlower, &jupper);
-   HYPRE_IJVectorCreate(comm, ilower, iupper, rhs_ptr);
-   HYPRE_IJVectorSetObjectType(*rhs_ptr, HYPRE_PARCSR);
-   HYPRE_IJVectorInitialize_v2(*rhs_ptr, memory_location);
-
-   HYPRE_BigInt local_size = iupper - ilower + 1;
-   /* Decide the overflow condition collectively: a per-rank early return here would
-    * leave peers blocked in the MPI_Gather/MPI_Scatterv collectives below. */
-   int local_overflow  = (local_size > (HYPRE_BigInt)INT_MAX) ? 1 : 0;
-   int global_overflow = local_overflow;
-   MPI_Allreduce(&local_overflow, &global_overflow, 1, MPI_INT, MPI_MAX, comm);
-   if (global_overflow)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Local RHS size (%lld) exceeds MPI int range on some rank",
-                           (long long)local_size);
-      if (myid == 0 && all_values)
+      else
       {
-         hypre_TFree(all_values, HYPRE_MEMORY_HOST);
+         count = (int)span + 1;
       }
-      return 0;
    }
-   int my_local_size =
-      (int)local_size; /* NOLINT(cppcoreguidelines-narrowing-conversions) */
-   /* GCOVR_EXCL_BR_START */
-   if (myid == 0) /* GCOVR_EXCL_BR_STOP */
+   local_values = hypredrv_Calloc((size_t)count, sizeof(*local_values), label);
+   if (!local_values) status |= ERROR_ALLOCATION;
+   if (rank == 0)
    {
-      counts = hypre_TAlloc(int, num_procs, HYPRE_MEMORY_HOST);
-      displs = hypre_TAlloc(int, num_procs, HYPRE_MEMORY_HOST);
+      counts  = hypredrv_Calloc((size_t)size, sizeof(*counts), label);
+      offsets = hypredrv_Calloc((size_t)size, sizeof(*offsets), label);
+      if (!counts || !offsets) status |= ERROR_ALLOCATION;
    }
-   MPI_Gather(&my_local_size, 1, MPI_INT, counts, 1, MPI_INT, 0, comm);
-
-   /* GCOVR_EXCL_BR_START */
-   if (myid == 0) /* GCOVR_EXCL_BR_STOP */
+   if ((status = LinearSystemBuildStatusSync(comm, status))) goto cleanup;
+   MPI_Gather(&count, 1, MPI_INT, counts, 1, MPI_INT, 0, comm);
+   if (rank == 0)
    {
-      displs[0] = 0;
-      /* GCOVR_EXCL_START */
-      for (int i = 1; i < num_procs; i++)
+      if (!MatrixMarketVectorOffsets(size, counts, offsets, rows))
       {
-         displs[i] = displs[i - 1] + counts[i - 1];
+         status = ERROR_INVALID_VAL;
+         hypredrv_ErrorCodeSet(status);
+         hypredrv_ErrorMsgAdd("RHS partition does not fit MPI_Scatterv");
       }
-      /* GCOVR_EXCL_STOP */
+      else if (!MatrixMarketReadVectorOnRoot(filename, rows, &all_values))
+      {
+         status = hypredrv_ErrorCodeGet();
+      }
    }
+   if ((status = LinearSystemBuildStatusSync(comm, status))) goto cleanup;
+   MPI_Scatterv(all_values, counts, offsets, HYPRE_MPI_COMPLEX, local_values, count,
+                HYPRE_MPI_COMPLEX, 0, comm);
 
-   local_values = hypre_TAlloc(HYPRE_Complex, local_size, HYPRE_MEMORY_HOST);
-   /* Use the MPI datatype that matches HYPRE_Complex; hard-coding MPI_DOUBLE would
-    * corrupt data on single-precision or complex hypre builds. */
-   MPI_Scatterv(all_values, counts, displs, HYPRE_MPI_COMPLEX, local_values,
-                my_local_size, HYPRE_MPI_COMPLEX, 0, comm);
+   LINSYS_HYPRE_CALL(label, HYPRE_IJVectorCreate(comm, first, last, rhs_ptr));
+   LINSYS_HYPRE_CALL(label, HYPRE_IJVectorSetObjectType(*rhs_ptr, HYPRE_PARCSR));
+   LINSYS_HYPRE_CALL(
+      label, HYPRE_IJVectorInitialize_v2(*rhs_ptr, LinearSystemMemoryLocationGet(args)));
+   LINSYS_HYPRE_CALL(label,
+                     LinearSystemSetHostValues(*rhs_ptr, count, NULL, local_values));
+   if ((status = LinearSystemBuildStatusSync(comm, status))) goto cleanup;
+   LINSYS_HYPRE_CALL(label, HYPRE_IJVectorAssemble(*rhs_ptr));
+   status = LinearSystemBuildStatusSync(comm, status);
 
-   HYPRE_Int local_size_hypre =
-      (HYPRE_Int)local_size; /* NOLINT(cppcoreguidelines-narrowing-conversions) */
-   LinearSystemSetHostValues(*rhs_ptr, local_size_hypre, NULL, local_values);
-   HYPRE_IJVectorAssemble(*rhs_ptr);
-
-   hypre_TFree(local_values, HYPRE_MEMORY_HOST);
-   /* GCOVR_EXCL_BR_START */
-   if (myid == 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypre_TFree(all_values, HYPRE_MEMORY_HOST);
-      hypre_TFree(counts, HYPRE_MEMORY_HOST);
-      hypre_TFree(displs, HYPRE_MEMORY_HOST);
-   }
-
-   return 1;
+cleanup:
+   free(all_values);
+   free(local_values);
+   free(counts);
+   free(offsets);
+   return status == ERROR_NONE;
 }
 
 /* A temporary view of an initialized input vector. IJ ranges retain the
@@ -2877,7 +2843,7 @@ LinearSystemPrepareSingleVector(hypredrv_t *hypredrv, HYPRE_IJVector vector,
    if (!status)
    {
       hypredrv_ObjectPrepareExecution(hypredrv, vector, 0);
-      status = LinearSystemBuildRecordError(label, HYPRE_GetError());
+      status = hypredrv_RecordHypreError(label, HYPRE_GetError());
    }
    return status;
 }
@@ -3105,7 +3071,7 @@ hypredrv_LinearSystemSetRHS(hypredrv_t *hypredrv, HYPRE_IJVector vector)
 
 cleanup:
    if (restore.active)
-      status |= LinearSystemBuildRecordError(
+      status |= hypredrv_RecordHypreError(
          "SetRHS: restore matrix storage",
          hypredrv_ParCSRMatrixMigrate(restore.matrix, restore.original_location));
    status |= hypredrv_HypreConsumeErrors(comm);
@@ -3137,7 +3103,7 @@ hypredrv_LinearSystemSetSolution(hypredrv_t *hypredrv, HYPRE_IJVector vector)
       if (!status)
       {
          hypredrv_ObjectPrepareExecution(hypredrv, vector, 0);
-         status = LinearSystemBuildRecordError("SetSolution", HYPRE_GetError());
+         status = hypredrv_RecordHypreError("SetSolution", HYPRE_GetError());
       }
       status |= hypredrv_HypreConsumeErrors(MPI_COMM_SELF);
       if (!status)
@@ -3420,7 +3386,7 @@ ReferenceReadConfigured(hypredrv_t *hypredrv, const LS_args *args,
       status = ERROR_FILE_NOT_FOUND;
    }
    HYPREDRV_LOG_OBJECTF(3, hypredrv, "reference solution source: '%s'", filename);
-   status |= LinearSystemBuildRecordError("Reference solution", HYPRE_GetError());
+   status |= hypredrv_RecordHypreError("Reference solution", HYPRE_GetError());
    if ((status = LinearSystemBuildStatusSync(hypredrv->comm, status)) != ERROR_NONE)
       return status;
    return LinearSystemIJVectorReadFromFile(
@@ -4250,7 +4216,7 @@ LinearSystemComputeHostNorm(HYPRE_IJVector vec, HYPRE_ParVector par_vec,
       /* L1 norm: sum of absolute values */
       for (HYPRE_Int i = 0; i < size; i++)
       {
-         local_norm += fabs((double)data[i]);
+         local_norm += (double)hypre_cabs(data[i]);
       }
       MPI_Allreduce(&local_norm, &global_norm, 1, MPI_DOUBLE, MPI_SUM, comm);
       *norm = global_norm;
@@ -4261,7 +4227,7 @@ LinearSystemComputeHostNorm(HYPRE_IJVector vec, HYPRE_ParVector par_vec,
       /* Linf norm: maximum absolute value */
       for (HYPRE_Int i = 0; i < size; i++)
       {
-         double val = fabs((double)data[i]);
+         double val = (double)hypre_cabs(data[i]);
          if (val > local_norm) local_norm = val;
       }
       MPI_Allreduce(&local_norm, &global_norm, 1, MPI_DOUBLE, MPI_MAX, comm);

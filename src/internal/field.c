@@ -71,16 +71,18 @@ hypredrv_FieldTypePositiveIntSet(void *field, YAMLnode *node)
    FieldTypeIntParse(node, 1, (int *)field);
 }
 
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldOffsetMapSet
- *
- * Apply `entry`'s setter to its member of the args struct at `base`. The integer
- * setters parse into an int, but many members are HYPRE_Int, which is 64-bit
- * when hypre is built with --enable-bigint: route those through an int and
- * write back the whole member, so a default such as -1 does not keep its upper
- * half set after "3" is stored.
- *-----------------------------------------------------------------------------*/
+static void
+FieldTypeRealSet(void *field, size_t size, YAMLnode *node)
+{
+   const char *src = (node && node->mapped_val) ? node->mapped_val : "";
+   if (hypredrv_ParseReal(src, size, field)) return;
+   hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+   hypredrv_ErrorMsgAdd("Invalid floating-point value '%s' for key '%s'", src,
+                        node ? node->key : "<unknown>");
+}
 
+/* Write each numeric member at its declared width. HYPRE's integer and
+ * floating-point sizes depend on the library configuration. */
 void
 hypredrv_FieldOffsetMapSet(const FieldOffsetMap *entry, void *base, YAMLnode *node)
 {
@@ -102,7 +104,9 @@ hypredrv_FieldOffsetMapSet(const FieldOffsetMap *entry, void *base, YAMLnode *no
       }
       return;
    }
-   entry->setter(field, node);
+   if (entry->setter == hypredrv_FieldTypeDoubleSet)
+      FieldTypeRealSet(field, entry->size, node);
+   else entry->setter(field, node);
 }
 
 /*-----------------------------------------------------------------------------
@@ -145,13 +149,7 @@ hypredrv_FieldTypeStackIntArraySet(void *field, YAMLnode *node)
 void
 hypredrv_FieldTypeDoubleSet(void *field, YAMLnode *node)
 {
-   const char *src = (node && node->mapped_val) ? node->mapped_val : "";
-   if (!hypredrv_ParseDouble(src, (double *)field))
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Invalid floating-point value '%s' for key '%s'", src,
-                           node ? node->key : "<unknown>");
-   }
+   FieldTypeRealSet(field, sizeof(double), node);
 }
 
 /*-----------------------------------------------------------------------------

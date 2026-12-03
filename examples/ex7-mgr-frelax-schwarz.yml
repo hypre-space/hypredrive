@@ -1,4 +1,5 @@
 general:
+  exec_policy: host
   use_millisec: on
   num_repetitions: 1
   statistics: 2

@@ -383,7 +383,7 @@ PreconReuseGetEmbeddedTimestepStart(const Stats *stats, int ls_id)
       return -1;
    }
 
-   int timestep_start = stats->level_solve_start[0]; /* GCOVR_EXCL_BR_LINE */
+   int timestep_start = stats->level_system_start[0]; /* GCOVR_EXCL_BR_LINE */
    if (timestep_start < 0 || timestep_start > ls_id) /* GCOVR_EXCL_BR_LINE */
    {
       return -1;
@@ -917,7 +917,7 @@ PreconReuseCollectSamples(const PreconReuseScoreComponent_args *component,
          /* Completed-level summaries are global. Ignore entries that started before
           * the current rebuild baseline so adaptive decisions only use the active
           * preconditioner lifetime. */
-         if (entry.solve_start < rebuild_start_ls_id)
+         if (entry.system_start < rebuild_start_ls_id)
          {
             continue;
          }

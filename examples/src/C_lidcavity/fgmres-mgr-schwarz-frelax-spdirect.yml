@@ -1,3 +1,7 @@
+# HYPRE implements MGR Schwarz relaxation on the host.
+general:
+  exec_policy: host
+
 linear_system:
   dof_labels:
     v_x: 0

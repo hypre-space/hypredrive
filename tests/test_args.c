@@ -291,7 +291,7 @@ test_InputArgsParsePrecon_schwarz_typed_block(void)
    ASSERT_EQ(args->precon.schwarz.variant, 20);
    ASSERT_EQ(args->precon.schwarz.overlap, 2);
    ASSERT_EQ(args->precon.schwarz.local_solver_type, 1);
-   ASSERT_EQ_DOUBLE(args->precon.schwarz.ilut_droptol, 1.0e-3, 1e-12);
+   ASSERT_EQ(args->precon.schwarz.ilut_droptol, (HYPRE_Real)1.0e-3L);
 
    hypredrv_InputArgsDestroy(&args);
 }

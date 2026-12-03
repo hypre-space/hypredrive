@@ -14,6 +14,7 @@
 #include <string.h>
 #include "HYPRE_utilities.h"
 #include "internal/compatibility.h"
+#include "internal/containers.h"
 #include "internal/error.h"
 
 /*-----------------------------------------------------------------------------
@@ -64,6 +65,7 @@ bool  hypredrv_PathIsUnderRoot(const char *, const char *);
 
 /* Parse a complete numeric value. Invalid input leaves the output unchanged. */
 bool hypredrv_ParseInt(const char *text, int *value);
+bool hypredrv_ParseReal(const char *text, size_t size, void *value);
 bool hypredrv_ParseDouble(const char *text, double *value);
 
 /* Assign a contiguous block of stored parts to a runtime rank.  The first
@@ -91,6 +93,20 @@ hypredrv_MultipartRange(uint64_t num_parts, int num_procs, int rank, uint64_t *f
    *num_local_parts = base + (urank < rem ? 1u : 0u);
 }
 
+/* Rank-local partition files shared by the binary matrix and vector readers. */
+typedef struct
+{
+   const char *prefix;
+   uint64_t    first;
+   char        filename[MAX_FILENAME_LENGTH + 32];
+} hypredrv_PartFiles;
+
+uint32_t hypredrv_PartFilesInit(hypredrv_PartFiles *, MPI_Comm, const char *, uint64_t);
+FILE    *hypredrv_PartFileOpen(hypredrv_PartFiles *, uint32_t, uint64_t *, size_t);
+int      hypredrv_PartFileRead(FILE *, uint64_t, uint64_t, void **, const char *,
+                               const char *);
+bool     hypredrv_PartRowRange(MPI_Comm, uint64_t, HYPRE_BigInt *, HYPRE_BigInt *);
+
 /* Collectively clear hypre's sticky error flag on the caller's communicator
  * after a public setup/solve boundary call.
  * Convergence and argument-flag warnings are treated as soft results.
@@ -100,6 +116,7 @@ hypredrv_MultipartRange(uint64_t num_parts, int num_procs, int rank, uint64_t *f
  * Returns this rank's newly observed hard-error status, independently of any
  * earlier HypreDrive diagnostics. Callers synchronize their operation status. */
 uint32_t hypredrv_HypreConsumeErrors(MPI_Comm);
+uint32_t hypredrv_RecordHypreError(const char *label, HYPRE_Int code);
 
 /* Clear hypre's sticky error flag only when it is exclusively HYPRE_ERROR_CONV.
  * Harder hypre failures are left intact. Prefer hypredrv_HypreConsumeErrors() at
@@ -107,8 +124,8 @@ uint32_t hypredrv_HypreConsumeErrors(MPI_Comm);
 void hypredrv_HypreClearConvergenceErrors(void);
 void hypredrv_FormatReason(char *reason, size_t reason_size, const char *fmt, ...)
    HYPREDRV_PRINTF_FORMAT(3, 4);
-int hypredrv_ConvertCoefficients(const void *src, uint64_t vsize, uint64_t count,
-                                 HYPRE_Complex *out, const char *kind, const char *label);
+bool hypredrv_ConvertCoefficients(void **data, uint64_t vsize, uint64_t count,
+                                  const char *kind, const char *label);
 
 static inline int
 hypredrv_FloatIsFinite(float value)

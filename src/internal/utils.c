@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <string.h>
 #if defined(__linux__) && defined(HYPRE_USING_FPE_TRAP)
@@ -45,39 +46,72 @@ hypredrv_ParseInt(const char *text, int *value)
    return true;
 }
 
+/* Parse at the destination width so both rounding and range errors match the
+ * requested field. A failed conversion leaves its storage untouched. */
 bool
-hypredrv_ParseDouble(const char *text, double *value)
+hypredrv_ParseReal(const char *text, size_t size, void *value)
 {
-   char  *end = NULL;
-   double parsed;
-   int    range_error;
-
-   if (!text || !value)
+   union
    {
+      float       f;
+      double      d;
+      long double ld;
+   } parsed;
+   char *end = NULL;
+   if (!text || !value ||
+       (size != sizeof(float) && size != sizeof(double) && size != sizeof(long double)))
       return false;
-   }
 #if defined(__linux__) && defined(HYPRE_USING_FPE_TRAP)
-   /* strtod may overflow internally. Restore the caller's floating-point
-    * environment without re-raising conversion exceptions. */
    fenv_t env;
-   if (feholdexcept(&env) != 0)
-   {
-      return false;
-   }
+   if (feholdexcept(&env) != 0) return false;
 #endif
-   errno       = 0;
-   parsed      = strtod(text, &end);
-   range_error = errno == ERANGE;
+   errno = 0;
+   int finite;
+   if (size == sizeof(float))
+   {
+      parsed.f = strtof(text, &end);
+      finite   = hypredrv_FloatIsFinite(parsed.f);
+   }
+   else if (size == sizeof(double))
+   {
+      parsed.d = strtod(text, &end);
+      finite   = hypredrv_DoubleIsFinite(parsed.d);
+   }
+   else
+   {
+      parsed.ld = strtold(text, &end);
+      finite    = isfinite(parsed.ld);
+   }
+   int range_error = errno == ERANGE;
 #if defined(__linux__) && defined(HYPRE_USING_FPE_TRAP)
    (void)fesetenv(&env);
 #endif
-   if (end == text || end[strspn(end, " \t\r\n\f\v")] != '\0' || range_error ||
-       !hypredrv_DoubleIsFinite(parsed))
-   {
+   if (end == text || end[strspn(end, " \t\r\n\f\v")] != '\0' || range_error || !finite)
       return false;
-   }
-   *value = parsed;
+   memcpy(value, &parsed, size);
    return true;
+}
+
+bool
+hypredrv_ParseDouble(const char *text, double *value)
+{
+   return hypredrv_ParseReal(text, sizeof(*value), value);
+}
+
+/* Local calls only record failures. Each builder reaches the next collective
+ * agreement point before any rank can leave its current construction phase. */
+uint32_t
+hypredrv_RecordHypreError(const char *label, HYPRE_Int code)
+{
+   if (code)
+   {
+      char message[HYPRE_MAX_MSG_LEN];
+      HYPRE_DescribeError(code, message);
+      hypredrv_ErrorCodeSet(ERROR_HYPRE_INTERNAL);
+      hypredrv_ErrorMsgAdd("%s: HYPRE call failed: %s", label, message);
+      return ERROR_HYPRE_INTERNAL;
+   }
+   return ERROR_NONE;
 }
 
 /*-----------------------------------------------------------------------------
@@ -277,6 +311,101 @@ hypredrv_BinaryPathPrefixIsSafe(const char *prefix)
       return 0;
    }
    return 1;
+}
+
+uint32_t
+hypredrv_PartFilesInit(hypredrv_PartFiles *files, MPI_Comm comm, const char *prefix,
+                       uint64_t num_parts)
+{
+   int      rank, size;
+   uint64_t local_parts;
+   MPI_Comm_rank(comm, &rank);
+   MPI_Comm_size(comm, &size);
+   files->prefix = prefix;
+   hypredrv_MultipartRange(num_parts, size, rank, &files->first, &local_parts);
+   if (num_parts < (uint64_t)size || local_parts > UINT32_MAX)
+   {
+      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
+      hypredrv_ErrorMsgAdd("Invalid number of parts!");
+   }
+   if (!hypredrv_BinaryPathPrefixIsSafe(prefix))
+   {
+      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
+      hypredrv_ErrorMsgAdd("Invalid binary data path prefix");
+   }
+   return hypredrv_DistributedErrorStateSync(comm) ? 0 : (uint32_t)local_parts;
+}
+
+FILE *
+hypredrv_PartFileOpen(hypredrv_PartFiles *files, uint32_t part, uint64_t *header,
+                      size_t words)
+{
+   snprintf(files->filename, sizeof(files->filename), "%s.%05llu.bin", files->prefix,
+            (unsigned long long)files->first + part);
+   FILE *fp = fopen(files->filename, "rb");
+   if (!fp)
+   {
+      hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
+      hypredrv_ErrorMsgAddInvalidFilename(files->filename);
+   }
+   else if (fread(header, sizeof(*header), words, fp) != words)
+   {
+      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
+      hypredrv_ErrorMsgAdd("Could not read header from %s", files->filename);
+      fclose(fp);
+      fp = NULL;
+   }
+   return fp;
+}
+
+/* Reads `count` entries of `width` bytes into a new array (*out). */
+int
+hypredrv_PartFileRead(FILE *fp, uint64_t count, uint64_t width, void **out,
+                      const char *what, const char *filename)
+{
+   *out = NULL;
+   if (count == 0)
+   {
+      return 1;
+   }
+   if (!width || count > SIZE_MAX / width)
+   {
+      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
+      hypredrv_ErrorMsgAdd("Invalid %s size in %s", what, filename);
+      return 0;
+   }
+   *out = hypredrv_Malloc((size_t)count * (size_t)width, what);
+   if (!*out) return 0;
+   if (fread(*out, (size_t)width, (size_t)count, fp) != count)
+   {
+      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
+      hypredrv_ErrorMsgAdd("Could not read %s from %s", what, filename);
+      free(*out);
+      *out = NULL;
+      return 0;
+   }
+   return 1;
+}
+
+/* Each part fits the local IJ type. The concatenated local range and the
+ * global exclusive end must also fit before HYPRE sizes its storage. */
+bool
+hypredrv_PartRowRange(MPI_Comm comm, uint64_t local_rows, HYPRE_BigInt *first,
+                      HYPRE_BigInt *last)
+{
+   uint64_t end = 0;
+   MPI_Scan(&local_rows, &end, 1, MPI_UINT64_T, MPI_SUM, comm);
+   const uint64_t local_max  = (UINT64_C(1) << ((sizeof(HYPRE_Int) * CHAR_BIT) - 1)) - 1;
+   const uint64_t global_max = (UINT64_C(1) << ((sizeof(HYPRE_BigInt) * CHAR_BIT) - 1)) - 1;
+   if (local_rows > local_max || end > global_max || end < local_rows)
+   {
+      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
+      hypredrv_ErrorMsgAdd("Multipart row count exceeds the HYPRE index range");
+   }
+   if (hypredrv_DistributedErrorStateSync(comm)) return false;
+   *first = (HYPRE_BigInt)(end - local_rows);
+   *last  = (HYPRE_BigInt)end - 1;
+   return true;
 }
 
 static int
@@ -649,17 +778,22 @@ hypredrv_PathIsUnderRoot(const char *path, const char *root)
            ) != 0;
 }
 
-/*-----------------------------------------------------------------------------
- * Validate `count` float or double coefficients (width `vsize`, 4 or 8) in
- * `src` and widen them into `out` (skipped when `src` already is `out`).
- * Rejects non-finite entries; `kind` and `label` only name the error message.
- *-----------------------------------------------------------------------------*/
-
-int
-hypredrv_ConvertCoefficients(const void *src, uint64_t vsize, uint64_t count,
-                             HYPRE_Complex *out, const char *kind, const char *label)
+/* Validate stored coefficients and replace the owned buffer only when the
+ * native representation differs. On failure the caller still owns *data. */
+bool
+hypredrv_ConvertCoefficients(void **data, uint64_t vsize, uint64_t count,
+                             const char *kind, const char *label)
 {
+   const void    *src = *data;
+   HYPRE_Complex *out = *data;
    size_t i = 0;
+#ifndef HYPRE_COMPLEX
+   if (vsize != sizeof(*out))
+#endif
+   {
+      out = hypredrv_Calloc((size_t)count, sizeof(*out), "converted coefficients");
+      if (!out) return false;
+   }
 
    /* One loop per stored width: the finiteness test and copy stay branch-free. */
    if (vsize == sizeof(float))
@@ -670,6 +804,13 @@ hypredrv_ConvertCoefficients(const void *src, uint64_t vsize, uint64_t count,
          out[i] = (HYPRE_Complex)in[i];
       }
    }
+#ifdef HYPRE_LONG_DOUBLE
+   else if (vsize == sizeof(long double) && vsize != sizeof(double))
+   {
+      const long double *in = src;
+      for (; i < (size_t)count && isfinite(in[i]); i++) out[i] = in[i];
+   }
+#endif
    else
    {
       const double *in = (const double *)src;
@@ -684,6 +825,9 @@ hypredrv_ConvertCoefficients(const void *src, uint64_t vsize, uint64_t count,
       {
          for (; i < (size_t)count && hypredrv_DoubleIsFinite(in[i]); i++)
          {
+#ifdef HYPRE_SINGLE
+            if (in[i] > HYPRE_REAL_MAX || in[i] < -HYPRE_REAL_MAX) break;
+#endif
             out[i] = (HYPRE_Complex)in[i];
          }
       }
@@ -691,11 +835,18 @@ hypredrv_ConvertCoefficients(const void *src, uint64_t vsize, uint64_t count,
    if (i < (size_t)count)
    {
       hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Detected non-finite %s coefficient while reading %s", kind,
-                           label ? label : "(unknown)");
-      return 0;
+      hypredrv_ErrorMsgAdd(
+         "%s coefficient is non-finite or out of range while reading %s", kind,
+         label ? label : "(unknown)");
+      if (out != src) free(out);
+      return false;
    }
-   return 1;
+   if (out != src)
+   {
+      free(*data);
+      *data = out;
+   }
+   return true;
 }
 
 /*-----------------------------------------------------------------------------

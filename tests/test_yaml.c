@@ -1208,10 +1208,21 @@ test_YAMLtreeBuild_scalar_with_children_is_error(void)
 static void
 test_YAMLnodeCreate_name_key_preserves_value_case(void)
 {
-   YAMLnode *node = hypredrv_YAMLnodeCreate("foo_name", "AbC", 0);
-   ASSERT_NOT_NULL(node);
-   ASSERT_STREQ(node->val, "AbC");
-   hypredrv_YAMLnodeDestroy(node);
+   const char *keys[] = {"foo_name", "output_prefix", "output_dir"};
+   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+   {
+      YAMLtree *tree = hypredrv_YAMLtreeCreate(2);
+      YAMLnode *node = hypredrv_YAMLnodeCreate(keys[i], "\"AbC\"", 0);
+      ASSERT_NOT_NULL(node);
+      ASSERT_STREQ(node->val, "AbC");
+      hypredrv_YAMLnodeAddChild(tree->root, node);
+      char option[32];
+      snprintf(option, sizeof(option), "--%s", keys[i]);
+      char *argv[] = {option, "Mixed/Case"};
+      hypredrv_YAMLtreeUpdate(2, argv, tree);
+      ASSERT_STREQ(node->val, "Mixed/Case");
+      hypredrv_YAMLtreeDestroy(&tree);
+   }
 }
 
 static void

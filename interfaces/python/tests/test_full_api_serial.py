@@ -85,7 +85,9 @@ def test_native_handle_setters_refresh_rows(base_options):
             drv.solve()
             x = drv.get_solution()
             assert x.shape == (40,)
-            np.testing.assert_allclose(A40 @ x, np.arange(1.0, 41.0), rtol=1e-6)
+            # Evaluating the residual cancels adjacent solution entries.
+            rounding = 4 * np.finfo(x.dtype).eps * np.abs(x).max()
+            np.testing.assert_allclose(A40 @ x, np.arange(1.0, 41.0), rtol=1e-6, atol=rounding)
             drv.set_matrix_handle(None)  # clearing is allowed
             with pytest.raises(RuntimeError):
                 drv.solve()
@@ -147,8 +149,9 @@ def test_print_info_accepts_duplicated_comm():
 
 def test_handle_type_validation(base_options):
     with hd.HypreDrive(options=base_options) as drv:
-        with pytest.raises(TypeError):
-            drv.set_rhs_handle("not a pointer")
+        for invalid in ("not a pointer", "0", 0.5):
+            with pytest.raises(TypeError):
+                drv.set_rhs_handle(invalid)
 
 
 def test_standalone_precon(base_options):
@@ -175,6 +178,12 @@ def test_null_spaces_validation(base_options):
         drv.set_matrix_from_csr(A)
         drv.set_near_null_space(modes)
         drv.set_null_space(modes.reshape(-1), num_components=1)
+        drv.set_null_space(None)
+        drv.set_rhs(np.ones(n))
+        drv.solve()
+        x = drv.get_solution()
+        rounding = 4 * np.finfo(x.dtype).eps * np.abs(x).max()
+        np.testing.assert_allclose(A @ x, np.ones(n), atol=max(1e-6, rounding))
         with pytest.raises(TypeError):
             drv.set_null_space(np.ones(n))
         with pytest.raises(ValueError):

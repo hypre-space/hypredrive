@@ -1513,8 +1513,8 @@ write_vti_piece(const char *filename, const DarcyMesh *mesh, const HYPRE_Int ext
                  "  <ImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" "
                  "Origin=\"0 0 0\" Spacing=\"%.17g %.17g %.17g\">\n",
                  (long long)extent[0], (long long)extent[1], (long long)extent[2],
-                 (long long)extent[3], (long long)extent[4], (long long)extent[5], sx, sy,
-                 sz) < 0;
+                 (long long)extent[3], (long long)extent[4], (long long)extent[5],
+                 (double)sx, (double)sy, (double)sz) < 0;
    rc |= fprintf(fp, "    <Piece Extent=\"%lld %lld %lld %lld %lld %lld\">\n",
                  (long long)extent[0], (long long)extent[1], (long long)extent[2],
                  (long long)extent[3], (long long)extent[4], (long long)extent[5]) < 0;
@@ -1582,8 +1582,8 @@ write_pvti_master(const char *filename, const char *piece_base, const DarcyMesh 
                  "GhostLevel=\"0\" Origin=\"0 0 0\" "
                  "Spacing=\"%.17g %.17g %.17g\">\n",
                  (long long)whole[0], (long long)whole[1], (long long)whole[2],
-                 (long long)whole[3], (long long)whole[4], (long long)whole[5], sx, sy,
-                 sz) < 0;
+                 (long long)whole[3], (long long)whole[4], (long long)whole[5],
+                 (double)sx, (double)sy, (double)sz) < 0;
    rc |= fprintf(fp, "    <PCellData Scalars=\"pressure\" Vectors=\"flux\" "
                      "Tensors=\"permeability\">\n") < 0;
    rc |= fprintf(fp, "      <PDataArray type=\"Float64\" Name=\"pressure\"/>\n") < 0;
@@ -1903,8 +1903,8 @@ main(int argc, char **argv)
       }
       else
       {
-         printf("Permeability diag:    %.3e %.3e %.3e\n", params.K[0], params.K[1],
-                params.K[2]);
+         printf("Permeability diag:    %.3e %.3e %.3e\n", (double)params.K[0],
+                (double)params.K[1], (double)params.K[2]);
       }
       if (params.output_file)
       {
@@ -1976,7 +1976,7 @@ main(int argc, char **argv)
       }
       else
       {
-         printf("relative pressure L2 error : %.6e\n", rel_err);
+         printf("relative pressure L2 error : %.6e\n", (double)rel_err);
       }
    }
 
