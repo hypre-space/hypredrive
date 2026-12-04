@@ -275,9 +275,24 @@ configure_package_config_file(
 )
 
 # Provide a complete static link line to non-CMake C consumers as well.
-_hypredrv_direct_external_links(_hypredrv_pc_hypre_links HYPRE::HYPRE)
-set(_hypredrv_pc_links ${_hypredrv_pc_hypre_links}
-    ${HYPREDRV_DSUPERLU_INSTALL_LIBRARIES} ${HYPREDRV_MUMPS_INSTALL_LIBRARIES})
+get_target_property(_hypredrv_pc_items HYPREDRV LINK_LIBRARIES)
+set(_hypredrv_pc_targets "")
+foreach(_item IN LISTS _hypredrv_pc_items)
+    if(_item MATCHES "^\\$<BUILD_INTERFACE:(.*)>$")
+        set(_item "${CMAKE_MATCH_1}")
+    elseif(_item MATCHES "^\\$<INSTALL_INTERFACE:")
+        continue()
+    endif()
+    if(_item STREQUAL "HYPREDRV::MUMPS")
+        list(APPEND _hypredrv_pc_targets ${HYPREDRV_MUMPS_INSTALL_LIBRARIES})
+    elseif(_item STREQUAL "HYPREDRV::DSuperLU")
+        list(APPEND _hypredrv_pc_targets ${HYPREDRV_DSUPERLU_INSTALL_LIBRARIES})
+    else()
+        list(APPEND _hypredrv_pc_targets "${_item}")
+    endif()
+endforeach()
+_hypredrv_direct_external_links(_hypredrv_pc_links ${_hypredrv_pc_targets})
+_hypredrv_make_package_relative_list(_hypredrv_pc_links ${_hypredrv_pc_links})
 set(HYPREDRV_PC_PRIVATE_LIBRARIES "")
 foreach(_item IN LISTS _hypredrv_pc_links)
     if(_item STREQUAL "MPI::MPI_C")
@@ -308,7 +323,9 @@ endif()
 file(RELATIVE_PATH HYPREDRV_PC_PREFIX_RELATIVE
     "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "${CMAKE_INSTALL_PREFIX}")
 set(HYPREDRV_PC_HYPRE_INCLUDES "")
-_hypredrv_make_package_relative_list(_hypredrv_pc_include_dirs ${HYPRE_INCLUDE_DIRS})
+_hypredrv_make_package_relative_list(_hypredrv_pc_include_dirs
+    ${_hypredrv_build_hypre_include_dirs} ${MPI_C_INCLUDE_DIRS})
+list(REMOVE_DUPLICATES _hypredrv_pc_include_dirs)
 foreach(_include IN LISTS _hypredrv_pc_include_dirs)
     if(NOT _include MATCHES "^\\$<")
         string(REPLACE "\${PACKAGE_PREFIX_DIR}" "\${prefix}" _include "${_include}")
@@ -339,8 +356,8 @@ install(FILES
 set(HYPREDRV_CONFIG_HYPRE_INCLUDE_DIRS "${_hypredrv_build_hypre_include_dirs}")
 set(HYPREDRV_CONFIG_HYPRE_LINK_LIBRARIES "${_hypredrv_build_hypre_link_libraries}")
 set(HYPREDRV_CONFIG_CALIPER_DIR "${_hypredrv_build_caliper_dir}")
-set(HYPREDRV_CONFIG_DSUPERLU_LIBRARIES "${TPL_DSUPERLU_LIBRARIES}")
-set(HYPREDRV_CONFIG_MUMPS_LIBRARIES "${MUMPS_LIBRARIES}")
+set(HYPREDRV_CONFIG_DSUPERLU_LIBRARIES "${HYPREDRV_DSUPERLU_INSTALL_LIBRARIES}")
+set(HYPREDRV_CONFIG_MUMPS_LIBRARIES "${HYPREDRV_MUMPS_INSTALL_LIBRARIES}")
 configure_package_config_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/HYPREDRVConfig.cmake.in"
     "${CMAKE_CURRENT_BINARY_DIR}/HYPREDRVConfig.cmake"

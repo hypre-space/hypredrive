@@ -31,6 +31,12 @@ endfunction()
 
 hypredrv_set_relative_install_rpath(HYPREDRV)
 hypredrv_set_relative_install_rpath(hypredrive-cli)
+if(HYPREDRV_BUILD_MUMPS AND BUILD_SHARED_LIBS)
+    # The dynamic loader resolves each MUMPS library's own dependencies.
+    foreach(_lib IN ITEMS dmumps smumps mumps_common)
+        hypredrv_set_relative_install_rpath(${_lib})
+    endforeach()
+endif()
 if(TARGET hypredrive-lsseq)
     hypredrv_set_relative_install_rpath(hypredrive-lsseq)
 endif()
