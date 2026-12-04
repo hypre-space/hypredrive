@@ -135,6 +135,11 @@ def _block_2dof_csr_local(
     return indptr, cols_arr, data_arr, labels_arr, nrows
 
 
+def assert_block_solution(actual, reference):
+    rtol = max(1e-6, reference.size * np.finfo(actual.dtype).eps)
+    np.testing.assert_allclose(actual, reference, rtol=rtol, atol=1e-8)
+
+
 def _block_2dof_dense_reference(n_blocks: int):
     """Dense reference solution for the 2-DOF system with RHS = ones."""
     import numpy as _np

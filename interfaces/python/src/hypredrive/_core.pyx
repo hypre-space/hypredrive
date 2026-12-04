@@ -27,6 +27,7 @@ from libc.string cimport memcpy
 cimport cython
 import numpy as np
 cimport numpy as cnp
+import operator
 import weakref
 
 from hypredrive.errors import HypreDriveError
@@ -59,6 +60,17 @@ def _hypre_bigint_size():
 def _hypre_real_size():
     """Return ``sizeof(HYPRE_Real)`` as observed at native build time."""
     return _c.HYPREDRV_PythonRealSize()
+
+
+def _hypre_real_dtype():
+    for scalar in (np.float32, np.float64, np.longdouble):
+        dtype = np.dtype(scalar)
+        if dtype.itemsize == _HYPREDRIVE_PYTHON_REAL_SIZE:
+            return dtype
+    raise RuntimeError(f"Unsupported HYPRE_Real size {_HYPREDRIVE_PYTHON_REAL_SIZE}")
+
+
+cdef object _REAL_DTYPE = _hypre_real_dtype()
 
 
 # ---------------------------------------------------------------------------
@@ -153,7 +165,7 @@ cdef void *_as_ptr(object handle, str name) except? NULL:
         if handle is None:
             return NULL
     try:
-        addr = <uintptr_t>int(handle)
+        addr = <uintptr_t>operator.index(handle)
     except (TypeError, ValueError, OverflowError):
         raise TypeError(
             f"{name} must be None or an integer pointer address; "
@@ -348,10 +360,9 @@ cdef class HypreDriveCore:
         """
         self._require_open()
         index_dtype = np.dtype(f"int{8 * _c.HYPREDRV_PythonIndexSize()}")
-        real_dtype = np.dtype(f"float{8 * _HYPREDRIVE_PYTHON_REAL_SIZE}")
         validate_native_array(indptr, "indptr", index_dtype)
         validate_native_array(col_indices, "col_indices", index_dtype)
-        validate_native_array(data, "data", real_dtype)
+        validate_native_array(data, "data", _REAL_DTYPE)
         validate_csr(row_start, row_end, indptr, col_indices, data)
 
         _check(
@@ -373,8 +384,7 @@ cdef class HypreDriveCore:
         cnp.ndarray values,
     ):
         self._require_open()
-        real_dtype = np.dtype(f"float{8 * _HYPREDRIVE_PYTHON_REAL_SIZE}")
-        validate_native_array(values, "values", real_dtype)
+        validate_native_array(values, "values", _REAL_DTYPE)
         validate_rhs(row_start, row_end, values)
 
         _check(
@@ -519,14 +529,13 @@ cdef class HypreDriveCore:
     # ------------------------------------------------------------------
 
     def copy_solution(self, cnp.ndarray out):
-        """Copy the local solution slab into ``out`` (a contiguous float64 array).
+        """Copy the local solution slab into ``out`` (a contiguous array of the native real dtype).
 
         Device values are synchronized and copied without changing the native
         solution vector's memory location or data pointer.
         """
         self._require_open()
-        real_dtype = np.dtype(f"float{8 * _HYPREDRIVE_PYTHON_SOLUTION_ENTRY_SIZE}")
-        validate_native_array(out, "out", real_dtype, writable=True)
+        validate_native_array(out, "out", _REAL_DTYPE, writable=True)
         cdef Py_ssize_t n = out.shape[0]
         cdef size_t local_length = 0
         _check(_c.HYPREDRV_PythonGetSolutionLength(self._handle, &local_length),
@@ -753,17 +762,17 @@ cdef class HypreDriveCore:
                     bint near):
         cdef const _c.HYPRE_Complex *ptr = NULL
         cdef cnp.ndarray arr
-        if num_entries < 0 or num_components <= 0:
-            raise ValueError("num_entries must be >= 0 and num_components > 0")
+        if num_entries < 0 or num_components < 0 or (near and num_components == 0):
+            raise ValueError("invalid null-space dimensions")
         if values is not None:
             arr = values
-            real_dtype = np.dtype(f"float{8 * _HYPREDRIVE_PYTHON_REAL_SIZE}")
-            validate_native_array(arr, "values", real_dtype)
-            if arr.ndim != 1 or arr.shape[0] != <Py_ssize_t>num_entries * num_components:
+            validate_native_array(arr, "values", _REAL_DTYPE)
+            if arr.size != int(num_entries) * int(num_components):
                 raise ValueError(
                     "values must be 1-D with num_entries * num_components entries"
                 )
-            ptr = <const _c.HYPRE_Complex *>cnp.PyArray_DATA(arr)
+            if arr.size:
+                ptr = <const _c.HYPRE_Complex *>cnp.PyArray_DATA(arr)
         if near:
             _check(_c.HYPREDRV_LinearSystemSetNearNullSpace(
                        self._handle, num_entries, num_components, ptr),
@@ -782,15 +791,13 @@ cdef class HypreDriveCore:
         return <Py_ssize_t>n
 
     cdef object _copy_host(self, const _c.HYPRE_Complex *p, Py_ssize_t n):
-        cdef cnp.ndarray out = np.empty(
-            n, dtype=np.dtype(f"float{8 * _HYPREDRIVE_PYTHON_REAL_SIZE}"))
+        cdef cnp.ndarray out = np.empty(n, dtype=_REAL_DTYPE)
         if n:
             memcpy(cnp.PyArray_DATA(out), p, <size_t>n * sizeof(_c.HYPRE_Complex))
         return out
 
     cdef cnp.ndarray _empty_real(self, size_t n):
-        return np.empty(<Py_ssize_t>n,
-                        dtype=np.dtype(f"float{8 * _HYPREDRIVE_PYTHON_REAL_SIZE}"))
+        return np.empty(<Py_ssize_t>n, dtype=_REAL_DTYPE)
 
     def matrix_row_range(self):
         """Local ``(row_start, row_end)`` of the native system matrix."""

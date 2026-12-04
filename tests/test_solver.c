@@ -112,7 +112,7 @@ test_gmres_method_args_all_fields(void)
    ASSERT_EQ(args.gmres.rel_change, 1);
    ASSERT_EQ(args.gmres.logging, 0);
    ASSERT_EQ(args.gmres.print_level, 3);
-   ASSERT_EQ_DOUBLE(args.gmres.relative_tol, 1.0e-7, 1e-18);
+   ASSERT_EQ(args.gmres.relative_tol, (HYPRE_Real)1.0e-7L);
    ASSERT_EQ_DOUBLE(args.gmres.absolute_tol, 0.5, 1e-12);
    ASSERT_EQ_DOUBLE(args.gmres.conv_fac_tol, 0.25, 1e-12);
 
@@ -182,10 +182,10 @@ test_pcg_method_args_all_fields(void)
    ASSERT_EQ(args.pcg.rel_change, 1);
    ASSERT_EQ(args.pcg.print_level, 2);
    ASSERT_EQ(args.pcg.recompute_res, 1);
-   ASSERT_EQ_DOUBLE(args.pcg.relative_tol, 9.0e-8, 1e-18);
+   ASSERT_EQ(args.pcg.relative_tol, (HYPRE_Real)9.0e-8L);
    ASSERT_EQ_DOUBLE(args.pcg.absolute_tol, 0.75, 1e-12);
-   ASSERT_EQ_DOUBLE(args.pcg.residual_tol, 0.33, 1e-12);
-   ASSERT_EQ_DOUBLE(args.pcg.conv_fac_tol, 0.12, 1e-12);
+   ASSERT_EQ(args.pcg.residual_tol, (HYPRE_Real)0.33L);
+   ASSERT_EQ(args.pcg.conv_fac_tol, (HYPRE_Real)0.12L);
 
    StrIntMapArray bool_map = hypredrv_PCGGetValidValues("two_norm");
    ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(bool_map, "on", NULL));
@@ -250,9 +250,9 @@ test_bicgstab_method_args_all_fields(void)
    ASSERT_EQ(args.bicgstab.stop_crit, 1);
    ASSERT_EQ(args.bicgstab.logging, 0);
    ASSERT_EQ(args.bicgstab.print_level, 4);
-   ASSERT_EQ_DOUBLE(args.bicgstab.relative_tol, 5.0e-7, 1e-18);
-   ASSERT_EQ_DOUBLE(args.bicgstab.absolute_tol, 0.21, 1e-12);
-   ASSERT_EQ_DOUBLE(args.bicgstab.conv_fac_tol, 0.09, 1e-12);
+   ASSERT_EQ(args.bicgstab.relative_tol, (HYPRE_Real)5.0e-7L);
+   ASSERT_EQ(args.bicgstab.absolute_tol, (HYPRE_Real)0.21L);
+   ASSERT_EQ(args.bicgstab.conv_fac_tol, (HYPRE_Real)0.09L);
 }
 
 static void
@@ -323,8 +323,8 @@ test_fgmres_method_args_all_fields(void)
    ASSERT_EQ(args.fgmres.krylov_dim, 25);
    ASSERT_EQ(args.fgmres.logging, 1);
    ASSERT_EQ(args.fgmres.print_level, 2);
-   ASSERT_EQ_DOUBLE(args.fgmres.relative_tol, 1.0e-8, 1e-18);
-   ASSERT_EQ_DOUBLE(args.fgmres.absolute_tol, 0.1, 1e-12);
+   ASSERT_EQ(args.fgmres.relative_tol, (HYPRE_Real)1.0e-8L);
+   ASSERT_EQ(args.fgmres.absolute_tol, (HYPRE_Real)0.1L);
 
    StrArray keys = hypredrv_FGMRESGetValidKeys();
    ASSERT_EQ_SIZE(keys.size, sizeof(updates) / sizeof(updates[0]));
@@ -359,7 +359,7 @@ test_hypredrv_ChebySetArgsFromYAML_all_fields(void)
    ASSERT_EQ(args.eig_est, 15);
    ASSERT_EQ(args.variant, 1);
    ASSERT_EQ(args.scale, 2);
-   ASSERT_EQ_DOUBLE(args.fraction, 0.4, 1e-12);
+   ASSERT_EQ(args.fraction, (HYPRE_Real)0.4L);
 
    StrArray keys = hypredrv_ChebyGetValidKeys();
    ASSERT_EQ_SIZE(keys.size, sizeof(updates) / sizeof(updates[0]));
@@ -381,7 +381,7 @@ test_hypredrv_ChebySetArgsFromYAML_all_fields(void)
    hypredrv_YAMLnodeDestroy(parent);
 
    ASSERT_EQ(args_from_yaml.order, 3);
-   ASSERT_EQ_DOUBLE(args_from_yaml.fraction, 0.4, 1e-12);
+   ASSERT_EQ(args_from_yaml.fraction, (HYPRE_Real)0.4L);
 }
 
 static void
@@ -575,7 +575,7 @@ create_test_diag_2x2(double d0, double d1)
    ASSERT_EQ(HYPRE_IJMatrixInitialize(mat), 0);
    HYPRE_Int    ncols[2]  = {1, 1};
    HYPRE_BigInt rows[2]   = {0, 1};
-   double       values[2] = {d0, d1};
+   HYPRE_Complex values[2] = {d0, d1};
    ASSERT_EQ(HYPRE_IJMatrixSetValues(mat, 2, ncols, rows, rows, values), 0);
    ASSERT_EQ(HYPRE_IJMatrixAssemble(mat), 0);
    return mat;
@@ -589,7 +589,7 @@ create_test_vector_2(double v0, double v1)
    ASSERT_EQ(HYPRE_IJVectorSetObjectType(vec, HYPRE_PARCSR), 0);
    ASSERT_EQ(HYPRE_IJVectorInitialize(vec), 0);
    HYPRE_BigInt idx[2] = {0, 1};
-   double       val[2] = {v0, v1};
+   HYPRE_Complex val[2] = {v0, v1};
    ASSERT_EQ(HYPRE_IJVectorSetValues(vec, 2, idx, val), 0);
    ASSERT_EQ(HYPRE_IJVectorAssemble(vec), 0);
    return vec;
@@ -691,7 +691,7 @@ test_hypredrv_SolverSetRelativeTol_live_solver(void)
    for (HYPRE_BigInt i = 0; i < n; i++)
    {
       HYPRE_Int ncols = 1;
-      double    diag = (double)(i + 1), one = 1.0;
+      HYPRE_Complex diag = (HYPRE_Complex)(i + 1), one = 1.0;
       ASSERT_EQ(HYPRE_IJMatrixSetValues(A, 1, &ncols, &i, &i, &diag), 0);
       ASSERT_EQ(HYPRE_IJVectorSetValues(b, 1, &i, &one), 0);
    }

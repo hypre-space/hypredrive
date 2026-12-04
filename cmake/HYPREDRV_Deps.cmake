@@ -1013,7 +1013,21 @@ endif()
 
 # First, try to find HYPRE via find_package
 if(NOT HYPRE_FOUND)
+    # On reconfigure, a bundled HYPRE may now exist in our install prefix.
+    # Keep using its build target unless the caller selects a package explicitly.
+    set(_hypredrv_saved_ignore_prefixes "${CMAKE_IGNORE_PREFIX_PATH}")
+    if(HYPRE_BINARY_DIR AND NOT HYPRE_DIR AND NOT CMAKE_INSTALL_PREFIX IN_LIST CMAKE_PREFIX_PATH)
+        list(APPEND CMAKE_IGNORE_PREFIX_PATH "${CMAKE_INSTALL_PREFIX}")
+    endif()
     find_package(HYPRE CONFIG QUIET)
+    set(CMAKE_IGNORE_PREFIX_PATH "${_hypredrv_saved_ignore_prefixes}")
+    unset(_hypredrv_saved_ignore_prefixes)
+endif()
+
+# hypredrive uses MPI communicators and collectives directly, including in its
+# public C API. A sequential HYPRE supplies a different communicator ABI.
+if(NOT HYPREDRV_HYPRE_USER_PROVIDED AND DEFINED HYPRE_ENABLE_MPI AND NOT HYPRE_ENABLE_MPI)
+    message(FATAL_ERROR "hypredrive requires an MPI-enabled HYPRE; configure HYPRE with MPI support")
 endif()
 
 if(NOT HYPRE_FOUND)
@@ -1136,6 +1150,13 @@ if(NOT HYPRE_FOUND)
             # Legacy HYPRE uses pre-C23 declarations with unspecified parameters.
             list(APPEND _hypre_autotools_configure_extra
                 "--with-extra-CFLAGS=${CMAKE_C17_EXTENSION_COMPILE_OPTION}")
+        endif()
+        if(HYPRE_ENABLE_SINGLE AND HYPRE_ENABLE_LONG_DOUBLE)
+            message(FATAL_ERROR "Select only one fixed precision for HYPRE")
+        elseif(HYPRE_ENABLE_SINGLE)
+            list(APPEND _hypre_autotools_configure_extra --enable-single)
+        elseif(HYPRE_ENABLE_LONG_DOUBLE)
+            list(APPEND _hypre_autotools_configure_extra --enable-longdouble)
         endif()
         if(HYPRE_ENABLE_BIGINT)
             list(APPEND _hypre_autotools_configure_extra --enable-bigint)
@@ -1336,6 +1357,16 @@ if(NOT HYPRE_FOUND)
 
         set(_hypredrv_saved_install_prefix "${CMAKE_INSTALL_PREFIX}")
         add_subdirectory(${hypre_SOURCE_DIR}/src ${hypre_BINARY_DIR})
+        if(HYPRE_ENABLE_SYCL AND TARGET HYPRE)
+            foreach(_property IN ITEMS LINK_OPTIONS INTERFACE_LINK_OPTIONS)
+                get_target_property(_options HYPRE ${_property})
+                if(_options)
+                    list(TRANSFORM _options REPLACE "^-fsycl-device-code-split=per_(source|kernel)$"
+                         "-fsycl-device-code-split=${HYPREDRV_SYCL_DEVICE_CODE_SPLIT}")
+                    set_property(TARGET HYPRE PROPERTY ${_property} "${_options}")
+                endif()
+            endforeach()
+        endif()
         if(WIN32 AND BUILD_SHARED_LIBS AND TARGET HYPRE)
             set_target_properties(HYPRE PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
         elseif(APPLE AND BUILD_SHARED_LIBS AND TARGET HYPRE)
@@ -1736,15 +1767,12 @@ if(TARGET HYPRE::HYPRE)
                     add_compile_definitions(HYPREDRV_HYPRE_RELEASE_VERSION=\"${HYPREDRV_HYPRE_RELEASE_VERSION}\")
                 endif()
 
-                # If HYPRE was built with MPI (HYPRE_SEQUENTIAL not defined), make sure MPI is available.
                 string(REGEX MATCH "#define[ \t]+HYPRE_SEQUENTIAL" _hypre_seq "${_hypre_cfg}")
-                if(NOT _hypre_seq)
-                    message(STATUS "  HYPRE built with MPI support; checking MPI...")
-                    find_package(MPI REQUIRED COMPONENTS C)
-                    _hypredrv_link_mpi_interface(HYPRE::HYPRE)
-                else()
-                    message(STATUS "  HYPRE built in sequential mode; MPI not required")
+                if(_hypre_seq)
+                    message(FATAL_ERROR "hypredrive requires an MPI-enabled HYPRE; configure HYPRE with MPI support")
                 endif()
+                find_package(MPI REQUIRED COMPONENTS C)
+                _hypredrv_link_mpi_interface(HYPRE::HYPRE)
                 break()
             endif()
         endforeach()

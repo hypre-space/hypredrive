@@ -1,21 +1,8 @@
 """Process-wide hypredrive runtime lifecycle.
 
-``HYPREDRV_Initialize`` and ``HYPREDRV_Finalize`` must bracket every
-hypredrive-using region in a process. The C library tolerates redundant
-calls, but it does *not* tolerate finalize-before-MPI_Finalize ordering
-when an MPI runtime is in use, nor does it tolerate Python interpreter
-teardown destroying handles after finalize.
-
-We address both via a tiny module-level state machine:
-
-* ``initialize()`` is idempotent and lazy. The first ``HypreDrive`` that
-  needs it triggers it; user code may also call it explicitly to control
-  ordering relative to ``mpi4py``'s ``Init``.
-* ``initialize()`` initializes MPI through the same native MPI library linked
-  into hypredrive if no other owner has initialized it yet. This avoids relying
-  on a possibly ABI-mismatched ``mpi4py`` wheel for serial use.
-* Re-entrant calls are no-ops, so embedding hypredrive inside a larger
-  Python application that initializes/finalizes its own MPI is safe.
+The first driver initializes hypredrive and registers an exit hook. Finalization
+closes live drivers before releasing hypredrive and any MPI runtime initialized
+by this binding. Applications that own MPI should finalize hypredrive first.
 """
 
 from __future__ import annotations
@@ -27,11 +14,6 @@ from . import _core
 
 _lock = threading.Lock()
 _initialized = False
-
-
-def _atexit_finalize() -> None:
-    """``atexit`` hook: only finalize if the user did not already do so."""
-    finalize()
 
 
 def initialize() -> None:
@@ -47,11 +29,8 @@ def initialize() -> None:
             return
         _core._initialize()
         _initialized = True
-        # Register at first init rather than at module import so that
-        # we never queue an atexit hook in processes that import
-        # hypredrive but never use it (rare, but keeps the import
-        # side-effect-free).
-        atexit.register(_atexit_finalize)
+        atexit.unregister(finalize)
+        atexit.register(finalize)
 
 
 def finalize() -> None:

@@ -195,7 +195,7 @@ test_configured_replacement_failure_and_recovery(void)
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
    HYPRE_Complex *solution = NULL;
    ASSERT_EQ(test_copy_solution_values(obj, &solution), ERROR_NONE);
-   ASSERT_EQ_DOUBLE((double)solution[0], 2.0, 1e-12);
+   ASSERT_EQ_DOUBLE((double)solution[0], 2.0, TEST_REAL_TOL);
    ASSERT_EQ(HYPREDRV_LinearSolverDestroy(obj), ERROR_NONE);
 
    /* Supply real files at the same configured paths and build the next system. */
@@ -227,7 +227,7 @@ test_configured_replacement_failure_and_recovery(void)
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
    ASSERT_EQ(test_copy_solution_values(obj, &solution), ERROR_NONE);
-   ASSERT_EQ_DOUBLE((double)solution[0], 2.0, 1e-12);
+   ASSERT_EQ_DOUBLE((double)solution[0], 2.0, TEST_REAL_TOL);
 #ifdef HYPRE_USING_GPU
    /* Rebuild from the same inputs on the device, including M and the reference. */
    char *device_argv[] = {yaml, "--general:exec_policy", "device"};
@@ -275,7 +275,7 @@ test_configured_replacement_failure_and_recovery(void)
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
    ASSERT_EQ(test_copy_solution_values(obj, &solution), ERROR_NONE);
-   ASSERT_EQ_DOUBLE((double)solution[0], 2.0, 1e-12);
+   ASSERT_EQ_DOUBLE((double)solution[0], 2.0, TEST_REAL_TOL);
 #endif
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 #ifdef HYPRE_USING_GPU
@@ -413,7 +413,7 @@ test_config_replacement_validates_before_retiring_live_state(void)
          ASSERT_TRUE(obj->stats->use_millisec);
          ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
          ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-         ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, 1e-12);
+         ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, TEST_REAL_TOL);
       }
 
       snprintf(yaml, sizeof(yaml),
@@ -436,7 +436,7 @@ test_config_replacement_validates_before_retiring_live_state(void)
       ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, 1e-12);
+      ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, TEST_REAL_TOL);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 }
@@ -698,7 +698,7 @@ test_preset_replacement_preserves_solver_lifetimes(void)
    ASSERT_PTR_EQ(obj->precon, old_precon);
    ASSERT_EQ(obj->iargs->solver_method, SOLVER_PCG);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, 1e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, TEST_REAL_TOL);
 
    ASSERT_EQ(HYPREDRV_SolverPresetRegister("api_contract_gmres",
                                            "gmres:\n  max_iter: 5\n  print_level: 0\n",
@@ -714,7 +714,7 @@ test_preset_replacement_preserves_solver_lifetimes(void)
    ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, 1e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, TEST_REAL_TOL);
 
    old_solver                = obj->solver;
    old_precon                = obj->precon;
@@ -745,7 +745,7 @@ test_preset_replacement_preserves_solver_lifetimes(void)
    ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, 1e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, TEST_REAL_TOL);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 }
 
@@ -892,7 +892,7 @@ test_device_preset_rejection_preserves_live_solver(void)
    HYPRE_Complex value = 0;
    hypre_TMemcpy(&value, hypre_VectorData(solution), HYPRE_Complex, 1, HYPRE_MEMORY_HOST,
                  hypre_VectorMemoryLocation(solution));
-   ASSERT_EQ_DOUBLE((double)hypre_creal(value), 1.4, 1e-12);
+   ASSERT_EQ_DOUBLE((double)hypre_creal(value), 1.4, TEST_REAL_TOL);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 #endif
 }

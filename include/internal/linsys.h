@@ -300,9 +300,9 @@ void hypredrv_IJMatrixReadMultipartBinary(const char *, MPI_Comm, uint64_t,
                                           HYPRE_MemoryLocation, HYPRE_IJMatrix *);
 
 /* One rank-local matrix part in the multipart part layout: `nnz` row and column
- * indices of `index_size` (4 or 8) bytes and `nnz` values of `value_size` (4 or
- * 8) bytes. The builder may convert the arrays in place; `label` names the part
- * in error messages. */
+ * indices of `index_size` (4 or 8) bytes and `nnz` values of `value_size` bytes. Disk
+ * parts store float or double. Matrix Market also supplies native HYPRE_Real.
+ * The builder may convert the arrays in place; `label` identifies the part. */
 typedef struct
 {
    uint64_t    nrows;

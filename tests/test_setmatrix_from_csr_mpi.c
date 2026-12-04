@@ -38,9 +38,14 @@ static const char *kBaseYAML =
    "    max_iter: 100\n"
    "    relative_tol: 1.0e-8\n"
    "    print_level: 0\n"
+#if defined(HYPRE_COMPLEX) && HYPREDRV_HYPRE_RELEASE_NUMBER == 23100
+   /* Complex HYPRE 2.31.0 overruns a communication buffer in distributed HMIS. */
+   "preconditioner: none\n";
+#else
    "preconditioner:\n"
    "  amg:\n"
    "    print_level: 0\n";
+#endif
 
 static HYPREDRV_t
 create_lib_obj_world(void)
@@ -291,7 +296,7 @@ test_mixed_empty_and_nonempty_csr_ranks(void)
    HYPRE_Complex actual = -1.0;
    ASSERT_EQ(
       HYPRE_IJMatrixGetValues((HYPRE_IJMatrix)matrix, 1, &ncols, &col, &col, &actual), 0);
-   ASSERT_EQ_DOUBLE(actual, rank ? 2.0 : 0.0, 1e-12);
+   ASSERT_EQ(actual, (HYPRE_Complex)(rank ? 2.0 : 0.0));
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
 }

@@ -1,3 +1,6 @@
+general:
+  exec_policy: host
+
 solver:
   fgmres:
     max_iter: 200

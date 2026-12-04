@@ -71,18 +71,7 @@ docs: doxygen-doc
 	@cd docs && make latexpdf
 	@echo "Built user's manual documentation (Sphinx)"
 
-check:
-	@mpirun -np 1 ./hypredrive-cli examples/ex1.yml > /dev/null 2>&1
-	@if test $$? -eq 0 ; then \
-		echo "Running ex1 with 1 MPI process... passed!"; \
-	else \
-		echo "Running ex1 with 1 MPI process... failed!"; \
-		exit 1; \
-	fi
-	@mpirun -np 4 ./hypredrive-cli examples/ex2.yml > /dev/null 2>&1
-	@if test $$? -eq 0 ; then \
-		echo "Running ex2 with 4 MPI processes... passed!"; \
-	else \
-		echo "Running ex2 with 4 MPI processes... failed!"; \
-		exit 1; \
-	fi
+MPIEXEC = mpirun
+check-local: hypredrive-cli
+	cd "$(abs_top_srcdir)" && $(MPIEXEC) -np 1 "$(abs_top_builddir)/hypredrive-cli" examples/ex1.yml
+	cd "$(abs_top_srcdir)" && $(MPIEXEC) -np 4 "$(abs_top_builddir)/hypredrive-cli" examples/ex2.yml

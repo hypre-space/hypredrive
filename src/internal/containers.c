@@ -314,9 +314,9 @@ IntArrayCompact(int *data, size_t size)
          lo = (data[i] < lo) ? data[i] : lo;
          hi = (data[i] > hi) ? data[i] : hi;
       }
-      size_t         range = (size_t)((long long)hi - (long long)lo) + 1u;
+      uint64_t       range = (uint64_t)((int64_t)hi - lo) + 1u;
       unsigned char *seen  = (range <= size && range <= ((size_t)1 << 20))
-                                ? (unsigned char *)calloc(range, 1)
+                                ? (unsigned char *)calloc((size_t)range, 1)
                                 : NULL;
       if (seen)
       {
@@ -399,12 +399,12 @@ IntArrayUniqueAllocationError(int rank, const IntArray *array, const int *counts
 static bool
 IntArrayUnique(MPI_Comm comm, IntArray *array)
 {
-   int       rank = 0, nprocs = 0;
-   int       local_count = 0, global_count = 0, total = 0;
-   int      *counts = NULL, *displs = NULL, *gathered = NULL;
-   IntArray *scratch = hypredrv_IntArrayCreate(array->size);
-   bool      success = false;
-   uint32_t  error   = ERROR_NONE;
+   int      rank = 0, nprocs = 0;
+   int      local_count = 0, global_count = 0, total = 0;
+   int     *counts = NULL, *displs = NULL, *gathered = NULL;
+   int     *scratch = hypredrv_Calloc(array->size, sizeof(*scratch), "local dof labels");
+   bool     success = false;
+   uint32_t error   = ERROR_NONE;
 
    MPI_Comm_rank(comm, &rank);
    MPI_Comm_size(comm, &nprocs);
@@ -412,8 +412,8 @@ IntArrayUnique(MPI_Comm comm, IntArray *array)
    {
       goto cleanup;
    }
-   memcpy(scratch->data, array->data, array->size * sizeof(int));
-   array->unique_size = IntArrayCompact(scratch->data, array->size);
+   memcpy(scratch, array->data, array->size * sizeof(int));
+   array->unique_size = IntArrayCompact(scratch, array->size);
    array->unique_data =
       malloc((array->unique_size ? array->unique_size : 1) * sizeof(int));
    if (rank == 0)
@@ -426,8 +426,9 @@ IntArrayUnique(MPI_Comm comm, IntArray *array)
    {
       goto cleanup;
    }
-   memcpy(array->unique_data, scratch->data, array->unique_size * sizeof(int));
-   hypredrv_IntArrayDestroy(&scratch);
+   memcpy(array->unique_data, scratch, array->unique_size * sizeof(int));
+   free(scratch);
+   scratch = NULL;
    if (!IntArrayCollectiveCheck(comm, array->unique_size > INT_MAX ? ERROR_OUT_OF_BOUNDS
                                                                    : ERROR_NONE))
    {
@@ -466,7 +467,7 @@ IntArrayUnique(MPI_Comm comm, IntArray *array)
    success = true;
 
 cleanup:
-   hypredrv_IntArrayDestroy(&scratch);
+   free(scratch);
    free(counts);
    free(displs);
    free(gathered);

@@ -1997,12 +1997,12 @@ test_hypredrv_LinearSystemSetRHS_generated_values(void)
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       ASSERT_NOT_NULL(rhs);
       HYPRE_Complex value = 0.0;
-      ASSERT_EQ(HYPRE_IJVectorGetValues(rhs, 1, &index, &value), 0);
+      ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &value), 0);
       if (modes[i] == 4)
       {
          HYPRE_Complex reference = 0.0;
          ASSERT_NOT_NULL(xref);
-         ASSERT_EQ(HYPRE_IJVectorGetValues(xref, 1, &index, &reference), 0);
+         ASSERT_EQ(get_test_ijvector_values(xref, 1, &index, &reference), 0);
          ASSERT_EQ_DOUBLE(value, 2.0 * reference, 1e-12);
       }
       else
@@ -2044,7 +2044,7 @@ test_hypredrv_LinearSystemSetReferenceSolution_keeps_randsol_reference(void)
    HYPRE_Int    ncols[1]  = {1};
    HYPRE_BigInt rows[1]   = {0};
    HYPRE_BigInt cols[1]   = {0};
-   double       values[1] = {1.0};
+   HYPRE_Complex values[1] = {1.0};
    HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, values);
    HYPRE_IJMatrixAssemble(mat);
 
@@ -2089,7 +2089,7 @@ test_hypredrv_LinearSystemSetReferenceSolution_file_override(void)
    ASSERT_EQ(HYPRE_IJVectorGetLocalRange(xref, &lower, &upper), 0);
    ASSERT_EQ(lower, 0);
    ASSERT_EQ(upper, 999);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(xref, 1, &index, &value), 0);
+   ASSERT_EQ(get_test_ijvector_values(xref, 1, &index, &value), 0);
    ASSERT_EQ_DOUBLE(value, 1.0, 0.0);
    HYPRE_IJVectorDestroy(xref);
    TEST_HYPRE_FINALIZE();
@@ -2134,7 +2134,7 @@ test_hypredrv_LinearSystemPrintData_series_dir_and_null_objects(void)
    HYPRE_Int    ncols[1] = {1};
    HYPRE_BigInt rows[1] = {0};
    HYPRE_BigInt cols[1] = {0};
-   double       vals[1] = {1.0};
+   HYPRE_Complex vals[1]  = {1.0};
    HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, vals);
    HYPRE_IJMatrixAssemble(mat);
 
@@ -2143,7 +2143,7 @@ test_hypredrv_LinearSystemPrintData_series_dir_and_null_objects(void)
    HYPRE_IJVectorSetObjectType(vec_b, HYPRE_PARCSR);
    HYPRE_IJVectorInitialize(vec_b);
    HYPRE_BigInt idx[1] = {0};
-   double       v[1]   = {2.0};
+   HYPRE_Complex v[1]   = {2.0};
    HYPRE_IJVectorSetValues(vec_b, 1, idx, v);
    HYPRE_IJVectorAssemble(vec_b);
 
@@ -3806,7 +3806,7 @@ test_hypredrv_LinearSystemSetRHS_mtx_file_success(void)
    HYPRE_Int    ncols[1] = {1};
    HYPRE_BigInt rows[1] = {0};
    HYPRE_BigInt cols[1] = {0};
-   double       vals[1] = {1.0};
+   HYPRE_Complex vals[1]  = {1.0};
    HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, vals);
    HYPRE_IJMatrixAssemble(mat);
 
@@ -3818,7 +3818,7 @@ test_hypredrv_LinearSystemSetRHS_mtx_file_success(void)
    ASSERT_NULL(refsol);
    HYPRE_BigInt  index = 0;
    HYPRE_Complex value = 0.0;
-   ASSERT_EQ(HYPRE_IJVectorGetValues(rhs, 1, &index, &value), 0);
+   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &value), 0);
    ASSERT_EQ_DOUBLE(value, 2.5, 0.0);
    HYPRE_IJVectorDestroy(rhs);
    HYPRE_IJMatrixDestroy(mat);
@@ -3855,7 +3855,7 @@ test_hypredrv_LinearSystemSetRHS_mtx_crlf_tabs(void)
    HYPRE_Int    ncols[1] = {1};
    HYPRE_BigInt rows[1]  = {0};
    HYPRE_BigInt cols[1]  = {0};
-   double       vals[1]  = {1.0};
+   HYPRE_Complex vals[1]  = {1.0};
    HYPRE_IJMatrixSetValues(mat, 1, ncols, rows, cols, vals);
    HYPRE_IJMatrixAssemble(mat);
 
@@ -3866,7 +3866,7 @@ test_hypredrv_LinearSystemSetRHS_mtx_crlf_tabs(void)
    ASSERT_NOT_NULL(rhs);
    HYPRE_BigInt  index = 0;
    HYPRE_Complex value = 0.0;
-   ASSERT_EQ(HYPRE_IJVectorGetValues(rhs, 1, &index, &value), 0);
+   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &value), 0);
    ASSERT_EQ_DOUBLE(value, -4.25, 0.0);
    HYPRE_IJVectorDestroy(rhs);
    HYPRE_IJMatrixDestroy(mat);
@@ -3905,7 +3905,7 @@ test_hypredrv_LinearSystemSetRHS_mtx_dim_mismatch_errors(void)
    HYPRE_Int    ncols[1] = {1};
    HYPRE_BigInt rows[1] = {0};
    HYPRE_BigInt cols[1] = {0};
-   double       vals[1] = {1.0};
+   HYPRE_Complex vals[1]  = {1.0};
    HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, vals);
    HYPRE_IJMatrixAssemble(mat);
 
@@ -3940,152 +3940,24 @@ test_hypredrv_LinearSystemSetRHS_mtx_mm_read_failures(void)
    args.type     = 3;
    args.rhs_mode = 2;
 
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-   HYPRE_Int    nrows = 1;
-   HYPRE_Int    ncols[1] = {1};
-   HYPRE_BigInt rows[1] = {0};
-   HYPRE_BigInt cols[1] = {0};
-   double       vals[1] = {1.0};
-   HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, vals);
-   HYPRE_IJMatrixAssemble(mat);
-
-   HYPRE_IJVector refsol = NULL, rhs = NULL;
-
-   /* Missing RHS file */
-   test_scratch_path(args.rhs_filename, sizeof(args.rhs_filename),
-                     "hypredrive_rhs_missing_file.mtx");
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   if (rhs)
+   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(1.0);
+   const char *cases[] = {NULL, "% only comments\n", "0 0\n", "1 2\n1.0\n",
+                          "2 1\n1.0\n2.0\n", "1 1\n", "1 1\nnot_a_number\n",
+                          "1 1\n \t\n", "1 1\nNaN\n", "1 1\n1e99999\n",
+                          "4294967297 1\n2.0\n", "1 1junk\n2.0\n",
+                          "1+1\n2.0\n"};
+   snprintf(args.rhs_filename, sizeof(args.rhs_filename), "%s", rhsfile);
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
    {
-      HYPRE_IJVectorDestroy(rhs);
-      rhs = NULL;
+      HYPRE_IJVector refsol = NULL, rhs = NULL;
+      if (cases[i]) write_text_file(rhsfile, cases[i]);
+      hypredrv_ErrorStateReset();
+      HYPRE_ClearAllErrors();
+      build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_NULL(rhs);
+      ASSERT_NULL(refsol);
    }
-   if (refsol)
-   {
-      HYPRE_IJVectorDestroy(refsol);
-      refsol = NULL;
-   }
-
-   /* Invalid dimension line (0 0) */
-   write_text_file(rhsfile, "% header\n0 0\n");
-   strncpy(args.rhs_filename, rhsfile, sizeof(args.rhs_filename) - 1);
-   args.rhs_filename[sizeof(args.rhs_filename) - 1] = '\0';
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   if (rhs)
-   {
-      HYPRE_IJVectorDestroy(rhs);
-      rhs = NULL;
-   }
-   if (refsol)
-   {
-      HYPRE_IJVectorDestroy(refsol);
-      refsol = NULL;
-   }
-
-   /* N != 1 */
-   write_text_file(rhsfile,
-                   "% bad N\n"
-                   "1 2\n"
-                   "1.0\n");
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   if (rhs)
-   {
-      HYPRE_IJVectorDestroy(rhs);
-      rhs = NULL;
-   }
-   if (refsol)
-   {
-      HYPRE_IJVectorDestroy(refsol);
-      refsol = NULL;
-   }
-
-   /* Row count does not match matrix */
-   write_text_file(rhsfile,
-                   "% M mismatch\n"
-                   "2 1\n"
-                   "1.0\n"
-                   "2.0\n");
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   if (rhs)
-   {
-      HYPRE_IJVectorDestroy(rhs);
-      rhs = NULL;
-   }
-   if (refsol)
-   {
-      HYPRE_IJVectorDestroy(refsol);
-      refsol = NULL;
-   }
-
-   /* EOF before value line */
-   write_text_file(rhsfile, "% no values\n1 1\n");
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   if (rhs)
-   {
-      HYPRE_IJVectorDestroy(rhs);
-      rhs = NULL;
-   }
-   if (refsol)
-   {
-      HYPRE_IJVectorDestroy(refsol);
-      refsol = NULL;
-   }
-
-   /* Non-numeric entry */
-   write_text_file(rhsfile,
-                   "% bad value\n"
-                   "1 1\n"
-                   "not_a_number\n");
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   if (rhs)
-   {
-      HYPRE_IJVectorDestroy(rhs);
-      rhs = NULL;
-   }
-   if (refsol)
-   {
-      HYPRE_IJVectorDestroy(refsol);
-      refsol = NULL;
-   }
-
-   /* Only comment lines then EOF */
-   write_text_file(rhsfile, "% only comments\n% still nothing\n");
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   if (rhs)
-   {
-      HYPRE_IJVectorDestroy(rhs);
-      rhs = NULL;
-   }
-   if (refsol)
-   {
-      HYPRE_IJVectorDestroy(refsol);
-      refsol = NULL;
-   }
-
    HYPRE_IJMatrixDestroy(mat);
    unlink(rhsfile);
    TEST_HYPRE_FINALIZE();
@@ -4192,7 +4064,7 @@ test_hypredrv_LinearSystemSetRHS_destroys_existing_xref(void)
    HYPRE_Int    ncols[1]  = {1};
    HYPRE_BigInt rows[1]   = {0};
    HYPRE_BigInt cols[1]   = {0};
-   double       values[1] = {1.0};
+   HYPRE_Complex values[1] = {1.0};
    HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, values);
    HYPRE_IJMatrixAssemble(mat);
 
@@ -4716,18 +4588,18 @@ test_hypredrv_Scaling_rhs_l2_apply_undo(void)
    hypredrv_ScalingUndoOnSystem(ctx);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_FALSE(hypredrv_ScalingIsApplied(ctx));
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, 1e-12);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(other_A), 7.0, 1e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(other_A), 7.0, TEST_REAL_TOL);
    HYPRE_BigInt  row   = 0;
    HYPRE_Complex value = 0.0;
-   ASSERT_EQ(HYPRE_IJVectorGetValues(rhs, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 9.0, 1e-12);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(x, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 1.0, 1e-12);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(other_b, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 5.0, 1e-12);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(other_x, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 3.0, 1e-12);
+   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &row, &value), 0);
+   ASSERT_EQ_DOUBLE(value, 9.0, TEST_REAL_TOL);
+   ASSERT_EQ(get_test_ijvector_values(x, 1, &row, &value), 0);
+   ASSERT_EQ_DOUBLE(value, 1.0, TEST_REAL_TOL);
+   ASSERT_EQ(get_test_ijvector_values(other_b, 1, &row, &value), 0);
+   ASSERT_EQ_DOUBLE(value, 5.0, TEST_REAL_TOL);
+   ASSERT_EQ(get_test_ijvector_values(other_x, 1, &row, &value), 0);
+   ASSERT_EQ_DOUBLE(value, 3.0, TEST_REAL_TOL);
 
    hypredrv_ScalingContextDestroy(&ctx);
    HYPRE_IJMatrixDestroy(other_A);
@@ -4774,11 +4646,11 @@ test_hypredrv_Scaling_undo_preserves_preexisting_error(void)
    HYPRE_BigInt  index = 0;
    HYPRE_Complex matrix_after = 0.0, rhs_after = 0.0, x_after = 0.0;
    matrix_after = get_test_ijmatrix_1x1(mat_A);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(rhs, 1, &index, &rhs_after), 0);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(x, 1, &index, &x_after), 0);
-   ASSERT_EQ_DOUBLE((double)matrix_after, 4.0, 1.0e-12);
-   ASSERT_EQ_DOUBLE((double)rhs_after, 9.0, 1.0e-12);
-   ASSERT_EQ_DOUBLE((double)x_after, 1.0, 1.0e-12);
+   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &rhs_after), 0);
+   ASSERT_EQ(get_test_ijvector_values(x, 1, &index, &x_after), 0);
+   ASSERT_EQ_DOUBLE((double)matrix_after, 4.0, TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE((double)rhs_after, 9.0, TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE((double)x_after, 1.0, TEST_REAL_TOL);
 
    hypredrv_ErrorStateReset();
    hypredrv_ScalingContextDestroy(&ctx);
@@ -4824,9 +4696,9 @@ test_hypredrv_Scaling_partial_apply_restores_completed_transforms(void)
    HYPRE_BigInt  index = 0;
    HYPRE_Complex matrix_after = 0.0, rhs_after = 0.0;
    matrix_after = get_test_ijmatrix_1x1(mat);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(rhs, 1, &index, &rhs_after), 0);
-   ASSERT_EQ_DOUBLE((double)matrix_after, 4.0, 1.0e-12);
-   ASSERT_EQ_DOUBLE((double)rhs_after, 9.0, 1.0e-12);
+   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &rhs_after), 0);
+   ASSERT_EQ_DOUBLE((double)matrix_after, 4.0, TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE((double)rhs_after, 9.0, TEST_REAL_TOL);
 
    hypredrv_ErrorStateReset();
    hypredrv_ScalingContextDestroy(&ctx);
@@ -4990,31 +4862,31 @@ test_scaling_preparation_preserves_installed_runtime(void)
       ASSERT_PTR_EQ(ctx, original);
       hypredrv_ErrorStateReset();
       hypredrv_ScalingApplyToSystem(ctx, A, A, b, x);
-      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 0.4, 1e-12);
+      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 0.4, TEST_REAL_TOL);
       hypredrv_ScalingUndoOnSystem(ctx);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 2.0, 1e-12);
+      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 2.0, TEST_REAL_TOL);
       HYPRE_BigInt  row   = 0;
       HYPRE_Complex value = 0.0;
-      ASSERT_EQ(HYPRE_IJVectorGetValues(b, 1, &row, &value), 0);
+      ASSERT_EQ(get_test_ijvector_values(b, 1, &row, &value), 0);
       ASSERT_EQ_DOUBLE(value, 5.0, 1e-12);
-      ASSERT_EQ(HYPRE_IJVectorGetValues(x, 1, &row, &value), 0);
+      ASSERT_EQ(get_test_ijvector_values(x, 1, &row, &value), 0);
       ASSERT_EQ_DOUBLE(value, 7.0, 1e-12);
    }
    args.type       = SCALING_DOFMAP_CUSTOM;
    values->data[0] = 2.0;
    ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, dofmap));
    hypredrv_ScalingApplyToSystem(ctx, A, A, b, x);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 8.0, 1e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 8.0, TEST_REAL_TOL);
    Scaling_context *applied = ctx;
    args.enabled             = 0;
    ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, dofmap));
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
    ASSERT_PTR_EQ(ctx, applied);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 8.0, 1e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 8.0, TEST_REAL_TOL);
    hypredrv_ErrorStateReset();
    hypredrv_ScalingUndoOnSystem(ctx);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 2.0, 1e-12);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 2.0, TEST_REAL_TOL);
    ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, dofmap));
    ASSERT_NULL(ctx);
    hypredrv_DoubleArrayDestroy(&values);
@@ -5147,7 +5019,7 @@ test_hypredrv_IJMigrate_wrappers_keep_host_data(void)
    ASSERT_EQ(hypredrv_IJVectorMigrate(vec, HYPRE_MEMORY_HOST), 0);
 
    HYPRE_Real values[2] = {0.0, 0.0};
-   HYPRE_IJVectorGetValues(vec, 2, rows, values);
+   get_test_ijvector_values(vec, 2, rows, values);
    ASSERT_EQ(values[0], 2.0);
    ASSERT_EQ(values[1], 3.0);
 

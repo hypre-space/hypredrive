@@ -501,17 +501,18 @@ main(int argc, char *argv[])
              (int)params.N[1], (int)params.N[2]);
       printf("Processor topology:   %d x %d x %d\n", (int)params.P[0], (int)params.P[1],
              (int)params.P[2]);
-      printf("Domain sizes:         %.2f x %.2f x %.2f\n", params.dom[0], params.dom[1],
-             params.dom[2]);
-      printf("Diffusion coeff:      %.2e\n", params.kappa);
-      printf("Peak axial velocity:  %.2e\n", params.umax);
-      printf("Peak swirl velocity:  %.2e\n", params.wmax);
+      printf("Domain sizes:         %.2f x %.2f x %.2f\n", (double)params.dom[0],
+             (double)params.dom[1], (double)params.dom[2]);
+      printf("Diffusion coeff:      %.2e\n", (double)params.kappa);
+      printf("Peak axial velocity:  %.2e\n", (double)params.umax);
+      printf("Peak swirl velocity:  %.2e\n", (double)params.wmax);
       printf("Cell Peclet number:   %.2e\n",
-             params.umax * mesh->hsizes[0] / params.kappa);
-      printf("Initial CFL number:   %.2e\n", params.umax * params.dt0 / mesh->hsizes[0]);
+             (double)(params.umax * mesh->hsizes[0] / params.kappa));
+      printf("Initial CFL number:   %.2e\n",
+             (double)(params.umax * params.dt0 / mesh->hsizes[0]));
       printf("Time steps:           %d\n", (int)params.nt);
-      printf("Initial step size:    %.2e\n", params.dt0);
-      printf("Step growth factor:   %.2f\n", params.dt_growth);
+      printf("Initial step size:    %.2e\n", (double)params.dt0);
+      printf("Step growth factor:   %.2f\n", (double)params.dt_growth);
       printf("Visualization:        %s\n", params.visualize ? "true" : "false");
       printf("Verbosity level:      0x%llx\n", (long long)params.verbose);
       printf("=====================================================\n\n");
@@ -597,8 +598,9 @@ main(int argc, char *argv[])
          {
             printf("Time step: %3d | Time: %.4e | dt: %.4e | CFL: %8.2f | Lin: %3d | "
                    "min(c)=%9.2e max(c)=%9.2e mass=%.6e\n",
-                   (int)t_step + 1, time, dt, params.umax * dt / mesh->hsizes[0],
-                   num_iterations, global[0], global[1], global[2]);
+                   (int)t_step + 1, (double)time, (double)dt,
+                   (double)(params.umax * dt / mesh->hsizes[0]), num_iterations,
+                   (double)global[0], (double)global[1], (double)global[2]);
          }
       }
 
@@ -1144,7 +1146,15 @@ WriteVTKsolution(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c, HYPRE_Int
    fprintf(fp, "  <AppendedData encoding=\"raw\">\n   _");
    uint64_t data_size = (uint64_t)mesh->local_size * sizeof(double);
    fwrite(&data_size, sizeof(data_size), 1, fp);
+#if defined(HYPRE_SINGLE) || defined(HYPRE_LONG_DOUBLE)
+   for (HYPRE_Int i = 0; i < mesh->local_size; i++)
+   {
+      double value = (double)c[i];
+      fwrite(&value, sizeof(value), 1, fp);
+   }
+#else
    fwrite(c, sizeof(double), (size_t)mesh->local_size, fp);
+#endif
    fprintf(fp, "\n  </AppendedData>\n");
    fprintf(fp, "</VTKFile>\n");
    fclose(fp);
@@ -1221,7 +1231,7 @@ WriteVTKseries(DistMesh *mesh, ProblemParams *params, HYPRE_Int nsteps,
          fprintf(fp,
                  "    <DataSet timestep=\"%g\" part=\"%d\" "
                  "file=\"convdif_%lldx%lldx%lld_%lldx%lldx%lld_s%04d_%d.vtr\"/>\n",
-                 times[s], i, (long long)params->N[0], (long long)params->N[1],
+                 (double)times[s], i, (long long)params->N[0], (long long)params->N[1],
                  (long long)params->N[2], (long long)params->P[0],
                  (long long)params->P[1], (long long)params->P[2], (int)s, i);
       }

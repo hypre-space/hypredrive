@@ -51,6 +51,17 @@ test_gnparts_lt_nprocs(void)
                                         HYPRE_MEMORY_HOST, &vec);
    ASSERT_NULL(vec);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+
+   /* One rank detects an invalid prefix before any rank opens its parts. */
+   int rank;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   hypredrv_ErrorStateReset();
+   hypredrv_IJVectorReadMultipartBinary(rank ? NULL : "test_vector_mpi_noprefix",
+                                        MPI_COMM_WORLD, (uint64_t)nprocs,
+                                        HYPRE_MEMORY_HOST, &vec);
+   ASSERT_NULL(vec);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+   hypredrv_ErrorStateReset();
 }
 
 static void

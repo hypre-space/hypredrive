@@ -17,6 +17,7 @@
 #include "logging.h"
 #include "object.h"
 #include "test_helpers.h"
+#include "test_ij_helpers.h"
 #include "test_solution_helpers.h"
 #include "vector_tags.h"
 
@@ -102,9 +103,9 @@ assert_local_system_restored(HYPREDRV_t obj)
    HYPRE_Complex           matrix_value = 0.0, rhs_value = 0.0;
    ASSERT_EQ(
       HYPRE_IJMatrixGetValues(state->mat_A.handle, 1, &ncols, &index, &index, &matrix_value), 0);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(state->vec_b.handle, 1, &index, &rhs_value), 0);
-   ASSERT_EQ_DOUBLE((double)matrix_value, 2.0, 1.0e-12);
-   ASSERT_EQ_DOUBLE((double)rhs_value, 1.0, 1.0e-12);
+   ASSERT_EQ(get_test_ijvector_values(state->vec_b.handle, 1, &index, &rhs_value), 0);
+   ASSERT_EQ_DOUBLE((double)matrix_value, 2.0, TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE((double)rhs_value, 1.0, TEST_REAL_TOL);
 }
 
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
@@ -670,7 +671,7 @@ test_default_solution_creation_preserves_configured_peers(void)
       }
       HYPRE_BigInt  row         = rank;
       HYPRE_Complex guess_value = 0.0;
-      ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x0.handle, 1, &row, &guess_value), 0);
+      ASSERT_EQ(get_test_ijvector_values(obj->vec_x0.handle, 1, &row, &guess_value), 0);
       ASSERT_EQ_DOUBLE((double)guess_value, 7.0, 1e-12);
       ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
@@ -1197,8 +1198,8 @@ test_scaled_setup_preserves_local_handle_registration(void)
    ASSERT_EQ_DOUBLE(values[1], -1.0, 1e-12);
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x.handle, 1, &row, values), 0);
-   ASSERT_EQ_DOUBLE(values[0], 1.0 / 3.0, 1e-12);
+   ASSERT_EQ(get_test_ijvector_values(obj->vec_x.handle, 1, &row, values), 0);
+   ASSERT_EQ_DOUBLE(values[0], 1.0 / 3.0, TEST_REAL_TOL);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    for (int i = 0; i < 2; i++)
    {
@@ -1367,7 +1368,7 @@ test_frelax_admission_preserves_the_live_hierarchy(void)
                                (HYPRE_ParVector)x),
                 0);
       HYPRE_Complex values[3] = {0.0, 0.0, 0.0};
-      ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x.handle, 3, rows, values), 0);
+      ASSERT_EQ(get_test_ijvector_values(obj->vec_x.handle, 3, rows, values), 0);
       for (int i = 0; i < 3; i++) ASSERT_EQ_DOUBLE(values[i], 0.5, 1e-12);
    }
    args.keep_frelax[0] = 1;
@@ -1391,7 +1392,7 @@ test_frelax_admission_preserves_the_live_hierarchy(void)
                             (HYPRE_ParVector)x),
              0);
    HYPRE_Complex kept_values[3] = {0.0, 0.0, 0.0};
-   ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x.handle, 3, rows, kept_values), 0);
+   ASSERT_EQ(get_test_ijvector_values(obj->vec_x.handle, 3, rows, kept_values), 0);
    for (int i = 0; i < 3; i++) ASSERT_EQ_DOUBLE(kept_values[i], 0.5, 1e-12);
    args.keep_frelax[0] = 0;
    hypredrv_MGRDestroy(&args, &parent, 1);
@@ -1411,7 +1412,7 @@ test_frelax_admission_preserves_the_live_hierarchy(void)
                             (HYPRE_ParVector)x),
              0);
    HYPRE_Complex values[3] = {0.0, 0.0, 0.0};
-   ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x.handle, 3, rows, values), 0);
+   ASSERT_EQ(get_test_ijvector_values(obj->vec_x.handle, 3, rows, values), 0);
    for (int i = 0; i < 3; i++) ASSERT_EQ_DOUBLE(values[i], 0.5, 1e-12);
    args.num_levels          = 1;
    args.num_active_levels   = 0;
@@ -1496,7 +1497,7 @@ test_grelax_replacement_preserves_the_live_hierarchy(void)
                 0);
       HYPRE_BigInt  row   = rank;
       HYPRE_Complex value = 0.0;
-      ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x.handle, 1, &row, &value), 0);
+      ASSERT_EQ(get_test_ijvector_values(obj->vec_x.handle, 1, &row, &value), 0);
       ASSERT_EQ_DOUBLE(value, 0.5, 1e-12);
    }
    config->type = 16;
@@ -1513,7 +1514,7 @@ test_grelax_replacement_preserves_the_live_hierarchy(void)
              0);
    HYPRE_BigInt  row   = rank;
    HYPRE_Complex value = 0.0;
-   ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x.handle, 1, &row, &value), 0);
+   ASSERT_EQ(get_test_ijvector_values(obj->vec_x.handle, 1, &row, &value), 0);
    ASSERT_EQ_DOUBLE(value, 0.5, 1e-12);
    hypredrv_MGRDestroy(&args, &parent, 1);
    ASSERT_NULL(parent);
@@ -1589,7 +1590,7 @@ test_coarse_replacement_preserves_all_ranks_on_rejection(void)
                 0);
       HYPRE_BigInt  row   = rank;
       HYPRE_Complex value = 0.0;
-      ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x.handle, 1, &row, &value), 0);
+      ASSERT_EQ(get_test_ijvector_values(obj->vec_x.handle, 1, &row, &value), 0);
       ASSERT_EQ_DOUBLE(value, 0.5, 1e-12);
    }
 
@@ -1620,7 +1621,7 @@ test_coarse_replacement_preserves_all_ranks_on_rejection(void)
              0);
    HYPRE_BigInt  row   = rank;
    HYPRE_Complex value = 0.0;
-   ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x.handle, 1, &row, &value), 0);
+   ASSERT_EQ(get_test_ijvector_values(obj->vec_x.handle, 1, &row, &value), 0);
    ASSERT_EQ_DOUBLE(value, 0.5, 1e-12);
    hypredrv_MGRDestroy(&args, &parent, 1);
    ASSERT_NULL(parent);
@@ -1710,7 +1711,7 @@ test_nested_frelax_creation_is_collective(void)
                 0);
       HYPRE_BigInt  row   = rank;
       HYPRE_Complex value = 0.0;
-      ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_x.handle, 1, &row, &value), 0);
+      ASSERT_EQ(get_test_ijvector_values(obj->vec_x.handle, 1, &row, &value), 0);
       ASSERT_EQ_DOUBLE(value, 0.5, 1e-12);
       HYPRE_Solver alias = solver;
       if (path == 4) ASSERT_EQ(base->destroy(solver), 0);
@@ -2078,9 +2079,9 @@ test_scaling_preparation_rejects_rank_local_errors_collectively(void)
    HYPRE_Complex value = 0.0;
    ASSERT_EQ(HYPRE_IJMatrixGetValues(obj->mat_A.handle, 1, &ncols, &row, &row, &value),
              0);
-   ASSERT_EQ_DOUBLE(value, 2.0, 1e-12);
-   ASSERT_EQ(HYPRE_IJVectorGetValues(obj->vec_b.handle, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 1.0, 1e-12);
+   ASSERT_EQ_DOUBLE(value, 2.0, TEST_REAL_TOL);
+   ASSERT_EQ(get_test_ijvector_values(obj->vec_b.handle, 1, &row, &value), 0);
+   ASSERT_EQ_DOUBLE(value, 1.0, TEST_REAL_TOL);
    hypredrv_ScalingContextDestroy(&ctx);
    hypredrv_DoubleArrayDestroy(&values);
    hypredrv_IntArrayDestroy(&dofmap);

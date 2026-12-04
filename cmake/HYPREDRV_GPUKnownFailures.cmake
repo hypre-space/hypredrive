@@ -18,18 +18,12 @@ if(HYPRE_ENABLE_CUDA)
         hypredrive_test_alcontact1k_np4
         hypredrive_test_cmpres1k_np4
         hypredrive_test_cmpreshyb1k_np4
-        hypredrive_test_ex1_schwarz_1proc
-        hypredrive_test_ex1_schwarz_4proc
-        hypredrive_test_ex1_schwarz_ilut_1proc
-        hypredrive_test_ex1_schwarz_ilut_4proc
         hypredrive_test_lcontact1k_np4
         hypredrive_test_lcontactbs1k_np4
         hypredrive_test_mpporores1k_np4
         hypredrive_test_smef1k_np4
         hypredrive_test_spreshyb1k_np4
         hypredrive_test_tcmpres1k_np4
-        lidcavity_test_mgr_schwarz_coarsest_iluk_1proc
-        lidcavity_test_schwarz_ras_iluk_1proc
         state_vectors_mpi_4proc
     )
 endif()
@@ -53,10 +47,6 @@ if(HYPRE_ENABLE_SYCL)
         hypredrive_test_cmpres1k_np4
         hypredrive_test_cmpreshyb1k_np1
         hypredrive_test_cmpreshyb1k_np4
-        hypredrive_test_ex1_schwarz_1proc
-        hypredrive_test_ex1_schwarz_4proc
-        hypredrive_test_ex1_schwarz_ilut_1proc
-        hypredrive_test_ex1_schwarz_ilut_4proc
         hypredrive_test_ex1b_1proc
         hypredrive_test_ex1c_1proc
         hypredrive_test_ex2_4proc
@@ -127,8 +117,6 @@ if(HYPRE_ENABLE_SYCL)
         hypredrive_test_tspporores1k_np4
         hypredrive_test_tspres1k_np1
         hypredrive_test_tspres1k_np4
-        lidcavity_test_mgr_schwarz_coarsest_iluk_1proc
-        lidcavity_test_schwarz_ras_iluk_1proc
         unit_test_eigspec
         unit_test_hypredrv
         unit_test_solver

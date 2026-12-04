@@ -869,6 +869,8 @@ Preconditioner
 The ``preconditioner`` section is mandatory and it specifies the preconditioner
 configuration. Available options for the preconditioner type are:
 
+- ``none`` - run the Krylov solver without a preconditioner. Use the scalar form
+  ``preconditioner: none``.
 - ``amg`` - algebraic multigrid (BoomerAMG).
 - ``jacobi`` - one Jacobi sweep.
 - ``gauss-seidel`` - one forward hybrid Gauss-Seidel sweep.

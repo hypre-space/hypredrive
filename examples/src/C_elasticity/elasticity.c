@@ -2879,24 +2879,28 @@ main(int argc, char *argv[])
                                     : "standard CG Q1 (displacement only)";
          printf("Problem:                 Two-Material Bar (interface at y=Ly/2)\n");
          printf("Discretization:          %s\n", disc_name);
-         printf("Bottom material:         E=%.1e, nu=%.4f\n", params.E, params.nu);
-         printf("Top material:            E=%.1e, nu=%.4f\n", params.E_top,
-                params.nu_top);
+         printf("Bottom material:         E=%.1e, nu=%.4f\n", (double)params.E,
+                (double)params.nu);
+         printf("Top material:            E=%.1e, nu=%.4f\n", (double)params.E_top,
+                (double)params.nu_top);
       }
       else
       {
-         printf("Material:                E=%.1e, nu=%.3f\n", params.E, params.nu);
+         printf("Material:                E=%.1e, nu=%.3f\n", (double)params.E,
+                (double)params.nu);
       }
-      printf("Body force:              rho=%.1e, g=(%.1f, %.1f, %.1f)\n", params.rho,
-             params.g[0], params.g[1], params.g[2]);
+      printf("Body force:              rho=%.1e, g=(%.1f, %.1f, %.1f)\n",
+             (double)params.rho, (double)params.g[0], (double)params.g[1],
+             (double)params.g[2]);
       if (params.problem && params.discretization == 0)
          printf("Solver:                  FGMRES + MGR (u-p saddle point)\n");
       else if (params.yaml_file)
          printf("Solver:                  from %s\n", params.yaml_file);
       else printf("Solver preset:           %s\n", params.solver_preset);
       if (params.traction_top)
-         printf("Top traction:            t=(%.1e, %.1e, %.1e)\n", params.traction[0],
-                params.traction[1], params.traction[2]);
+         printf("Top traction:            t=(%.1e, %.1e, %.1e)\n",
+                (double)params.traction[0], (double)params.traction[1],
+                (double)params.traction[2]);
       else printf("Top traction:            none\n");
       printf("Visualization:           %s\n", params.visualize ? "true" : "false");
       printf("Verbosity level:         0x%llx\n", (long long)params.verbose);

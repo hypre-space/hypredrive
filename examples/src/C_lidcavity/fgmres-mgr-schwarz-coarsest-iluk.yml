@@ -4,6 +4,9 @@ linear_system:
     v_y: 1
     p:   2
 
+general:
+  exec_policy: host
+
 solver:
   fgmres:
     max_iter: 200

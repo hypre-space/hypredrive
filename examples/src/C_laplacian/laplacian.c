@@ -438,8 +438,8 @@ main(int argc, char *argv[])
              (int)params.N[2]);
       printf("Processor topology:   %d x %d x %d\n", (int)params.P[0], (int)params.P[1],
              (int)params.P[2]);
-      printf("Diffusion coeffs:     (%.2e, %.2e, %.2e)\n", params.c[0], params.c[1],
-             params.c[2]);
+      printf("Diffusion coeffs:     (%.2e, %.2e, %.2e)\n", (double)params.c[0],
+             (double)params.c[1], (double)params.c[2]);
       printf("Discretization:       %d-point stencil\n", (int)params.stencil);
       printf("Visualization:        %s\n", params.visualize ? "true" : "false");
       printf("Verbosity level:      0x%llx\n", (long long)params.verbose);

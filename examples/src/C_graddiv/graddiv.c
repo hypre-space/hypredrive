@@ -978,7 +978,8 @@ vtk_write_piece(const char *fname, const HYPRE_Int ext[6], const HYPRE_Real sp[3
            "  <ImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" Origin=\"0 0 0\" "
            "Spacing=\"%.17g %.17g %.17g\">\n",
            (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
-           (long long)ext[4], (long long)ext[5], sp[0], sp[1], sp[2]);
+           (long long)ext[4], (long long)ext[5], (double)sp[0], (double)sp[1],
+           (double)sp[2]);
    fprintf(fp, "    <Piece Extent=\"%lld %lld %lld %lld %lld %lld\">\n",
            (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
            (long long)ext[4], (long long)ext[5]);
@@ -1015,8 +1016,8 @@ vtk_write_master(const char *fname, const char *piece_base, const GradDivMesh *m
            "  <PImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" Origin=\"0 0 0\" "
            "Spacing=\"%.17g %.17g %.17g\" GhostLevel=\"0\">\n",
            (long long)whole[0], (long long)whole[1], (long long)whole[2],
-           (long long)whole[3], (long long)whole[4], (long long)whole[5], sp[0], sp[1],
-           sp[2]);
+           (long long)whole[3], (long long)whole[4], (long long)whole[5], (double)sp[0],
+           (double)sp[1], (double)sp[2]);
    fprintf(
       fp,
       "    <PCellData Vectors=\"solution\" Scalars=\"magnitude\">\n"
@@ -1178,8 +1179,9 @@ main(int argc, char *argv[])
       printf("  procs        : %d x %d x %d\n", (int)params.P[0], (int)params.P[1],
              (int)params.P[2]);
       printf("  global faces : %lld\n", (long long)mesh->num_faces_global);
-      printf("  frequency    : kappa = %g * pi\n", params.freq);
-      printf("  coefficients : alpha = %g, beta = %g\n\n", params.alpha, params.beta);
+      printf("  frequency    : kappa = %g * pi\n", (double)params.freq);
+      printf("  coefficients : alpha = %g, beta = %g\n\n", (double)params.alpha,
+             (double)params.beta);
    }
 
    BuildGradDivSystem(mesh, &params, comm, &A, &b, &G, &C, coord, &xref);
@@ -1225,7 +1227,8 @@ main(int argc, char *argv[])
       MPI_Allreduce(loc, glob, 2, HYPRE_MPI_REAL, MPI_SUM, comm);
       HYPRE_Real rel = (glob[1] > 0.0) ? sqrt(glob[0] / glob[1]) : sqrt(glob[0]);
       if (!myid)
-         printf("\nDiscretization error (relative l2 over face DOFs): %.6e\n", rel);
+         printf("\nDiscretization error (relative l2 over face DOFs): %.6e\n",
+                (double)rel);
 
       if (params.vtk_file)
       {

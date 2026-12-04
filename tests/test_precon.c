@@ -365,6 +365,7 @@ test_PreconGetValidTypeIntMap_contains_known_types(void)
    StrIntMapArray map = hypredrv_PreconGetValidTypeIntMap();
 
    ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "amg", NULL));
+   ASSERT_MAP_VALUE(map, "none", PRECON_NONE);
    ASSERT_MAP_VALUE(map, "amg", PRECON_BOOMERAMG);
 
    ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "jacobi", NULL));
@@ -1260,15 +1261,19 @@ test_PreconReuseShouldRebuild_adaptive_completed_level_scope(void)
 
    stats->counter             = 1;
    stats->ls_counter          = 2;
-   stats->solve[0]            = 3.0;
-   stats->solve[1]            = 4.0;
-   stats->prec[0]             = 1.0;
-   stats->prec[1]             = 1.0;
-   stats->iters[0]            = 10;
-   stats->iters[1]            = 12;
+   stats->entries[0].time[STATS_SOLVE] = 3.0;
+   stats->entries[1].time[STATS_SOLVE] = 4.0;
+   stats->entries[0].time[STATS_PREC]  = 1.0;
+   stats->entries[1].time[STATS_PREC]  = 1.0;
+   stats->entries[0].iterations        = 10;
+   stats->entries[0].solved            = true;
+   stats->entries[1].iterations        = 12;
+   stats->entries[1].solved            = true;
    stats->level_count[0]      = 2;
-   stats->level_entries[0][0] = (LevelEntry){.id = 1, .solve_start = 0, .solve_end = 1};
-   stats->level_entries[0][1] = (LevelEntry){.id = 2, .solve_start = 1, .solve_end = 2};
+   stats->level_entries[0][0] =
+      (LevelEntry){.id = 1, .system_start = 0, .solve_start = 0, .solve_end = 1};
+   stats->level_entries[0][1] =
+      (LevelEntry){.id = 2, .system_start = 1, .solve_start = 1, .solve_end = 2};
 
    ASSERT_TRUE(hypredrv_PreconReuseShouldRebuild(state, 4, &decision));
    ASSERT_TRUE(strstr(decision.summary, "completed-level") != NULL);
@@ -1322,21 +1327,27 @@ test_PreconReuseShouldRebuild_adaptive_completed_level_scope_excludes_pre_rebuil
 
    stats->counter             = 3;
    stats->ls_counter          = 4;
-   stats->solve[0]            = 100.0;
-   stats->solve[1]            = 100.0;
-   stats->solve[2]            = 1.0;
-   stats->solve[3]            = 1.0;
-   stats->prec[0]             = 1.0;
-   stats->prec[1]             = 1.0;
-   stats->prec[2]             = 1.0;
-   stats->prec[3]             = 1.0;
-   stats->iters[0]            = 10;
-   stats->iters[1]            = 10;
-   stats->iters[2]            = 10;
-   stats->iters[3]            = 10;
+   stats->entries[0].time[STATS_SOLVE] = 100.0;
+   stats->entries[1].time[STATS_SOLVE] = 100.0;
+   stats->entries[2].time[STATS_SOLVE] = 1.0;
+   stats->entries[3].time[STATS_SOLVE] = 1.0;
+   stats->entries[0].time[STATS_PREC]  = 1.0;
+   stats->entries[1].time[STATS_PREC]  = 1.0;
+   stats->entries[2].time[STATS_PREC]  = 1.0;
+   stats->entries[3].time[STATS_PREC]  = 1.0;
+   stats->entries[0].iterations        = 10;
+   stats->entries[0].solved            = true;
+   stats->entries[1].iterations        = 10;
+   stats->entries[1].solved            = true;
+   stats->entries[2].iterations        = 10;
+   stats->entries[2].solved            = true;
+   stats->entries[3].iterations        = 10;
+   stats->entries[3].solved            = true;
    stats->level_count[0]      = 2;
-   stats->level_entries[0][0] = (LevelEntry){.id = 1, .solve_start = 0, .solve_end = 2};
-   stats->level_entries[0][1] = (LevelEntry){.id = 2, .solve_start = 2, .solve_end = 4};
+   stats->level_entries[0][0] =
+      (LevelEntry){.id = 1, .system_start = 0, .solve_start = 0, .solve_end = 2};
+   stats->level_entries[0][1] =
+      (LevelEntry){.id = 2, .system_start = 2, .solve_start = 2, .solve_end = 4};
 
    ASSERT_FALSE(hypredrv_PreconReuseShouldRebuild(state, 4, &decision));
    ASSERT_EQ(decision.used_adaptive, 1);
@@ -1389,20 +1400,25 @@ test_PreconReuseShouldRebuild_adaptive_completed_level_solve_overhead_honors_mea
 
    stats->counter             = 3;
    stats->ls_counter          = 4;
-   stats->solve[0]            = 2.0;
-   stats->solve[1]            = 2.0;
-   stats->solve[2]            = 2.0;
-   stats->solve[3]            = 2.0;
-   stats->prec[0]             = 0.0;
-   stats->prec[1]             = 0.0;
-   stats->prec[2]             = 0.0;
-   stats->prec[3]             = 0.0;
-   stats->iters[0]            = 10;
-   stats->iters[1]            = 10;
-   stats->iters[2]            = 10;
-   stats->iters[3]            = 10;
+   stats->entries[0].time[STATS_SOLVE] = 2.0;
+   stats->entries[1].time[STATS_SOLVE] = 2.0;
+   stats->entries[2].time[STATS_SOLVE] = 2.0;
+   stats->entries[3].time[STATS_SOLVE] = 2.0;
+   stats->entries[0].time[STATS_PREC]  = 0.0;
+   stats->entries[1].time[STATS_PREC]  = 0.0;
+   stats->entries[2].time[STATS_PREC]  = 0.0;
+   stats->entries[3].time[STATS_PREC]  = 0.0;
+   stats->entries[0].iterations        = 10;
+   stats->entries[0].solved            = true;
+   stats->entries[1].iterations        = 10;
+   stats->entries[1].solved            = true;
+   stats->entries[2].iterations        = 10;
+   stats->entries[2].solved            = true;
+   stats->entries[3].iterations        = 10;
+   stats->entries[3].solved            = true;
    stats->level_count[0]      = 1;
-   stats->level_entries[0][0] = (LevelEntry){.id = 1, .solve_start = 0, .solve_end = 4};
+   stats->level_entries[0][0] =
+      (LevelEntry){.id = 1, .system_start = 0, .solve_start = 0, .solve_end = 4};
 
    ASSERT_FALSE(hypredrv_PreconReuseShouldRebuild(state, 4, &decision));
    ASSERT_EQ(decision.used_adaptive, 1);
@@ -3446,7 +3462,7 @@ test_PreconReuseShouldRebuild_static_per_timestep_embedded_stats(void)
    args.frequency    = 1;
 
    stats->level_active |= (1u << 0);
-   stats->level_solve_start[0] = 5;
+   stats->level_system_start[0] = 5;
    stats->level_current_id[0]  = 2;
 
    state = hypredrv_PreconReuseStateCreate(&args, NULL, stats);
@@ -3522,7 +3538,7 @@ precon_test_ij_matrix_diag(HYPRE_Int n, double diag)
       HYPRE_Int    ncols = 1;
       HYPRE_BigInt row   = (HYPRE_BigInt)i;
       HYPRE_BigInt col   = (HYPRE_BigInt)i;
-      double       value = diag;
+      HYPRE_Complex value = diag;
       ASSERT_EQ(HYPRE_IJMatrixSetValues(mat, 1, &ncols, &row, &col, &value), 0);
    }
    ASSERT_EQ(HYPRE_IJMatrixAssemble(mat), 0);
@@ -3823,7 +3839,7 @@ test_MGR_scaled_frelax_owns_failed_setup_inputs(void)
          HYPRE_BigInt  row   = 0;
          HYPRE_Complex value = 0.0;
          ASSERT_EQ(HYPRE_IJVectorGetValues(x, 1, &row, &value), 0);
-         ASSERT_EQ_DOUBLE(value, 2.0 / 9.0, 1e-12);
+         ASSERT_EQ_DOUBLE(value, 2.0 / 9.0, TEST_REAL_TOL);
       }
       ASSERT_EQ(hypredrv_MGRFRelaxEquilWrapperDestroy(wrapper), 0);
       ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
@@ -3885,7 +3901,7 @@ test_PreconSetup_mgr_scaled_frelax_repeated(void)
 /* Applies MGR with one managed AMG F sweep, with or without symmetric diagonal
  * scaling, to a 4x4 SPD system with a non-uniform diagonal; x gets the result. */
 static void
-precon_test_apply_scaled_frelax(int scaled, double x[4])
+precon_test_apply_scaled_frelax(int scaled, HYPRE_Complex x[4])
 {
    precon_args args;
    hypredrv_PreconSetDefaultArgs(&args);
@@ -3912,13 +3928,13 @@ precon_test_apply_scaled_frelax(int scaled, double x[4])
    HYPRE_Int    ncols[4]   = {4, 4, 4, 4};
    HYPRE_BigInt rows[4]    = {0, 1, 2, 3};
    HYPRE_BigInt cols[16]   = {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3};
-   double       values[16] = {4.0, 1.0, 1.0, 1.0, 1.0, 9.0, 1.0, 1.0,
-                              1.0, 1.0, 16.0, 1.0, 1.0, 1.0, 1.0, 25.0};
+   HYPRE_Complex values[16] = {4.0, 1.0, 1.0,  1.0, 1.0, 9.0, 1.0, 1.0,
+                               1.0, 1.0, 16.0, 1.0, 1.0, 1.0, 1.0, 25.0};
    ASSERT_EQ(HYPRE_IJMatrixSetValues(mat, 4, ncols, rows, cols, values), 0);
    ASSERT_EQ(HYPRE_IJMatrixAssemble(mat), 0);
 
    HYPRE_IJVector vec[2] = {NULL, NULL};
-   const double   init[2][4] = {{1.0, 2.0, 3.0, 4.0}, {0.0, 0.0, 0.0, 0.0}};
+   const HYPRE_Complex init[2][4] = {{1.0, 2.0, 3.0, 4.0}, {0.0, 0.0, 0.0, 0.0}};
    for (int v = 0; v < 2; v++)
    {
       ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 3, &vec[v]), 0);
@@ -3954,14 +3970,14 @@ test_PreconApply_mgr_scaled_frelax_matches_unscaled(void)
 {
    TEST_HYPRE_INIT();
 
-   double x_plain[4]  = {0.0, 0.0, 0.0, 0.0};
-   double x_scaled[4] = {0.0, 0.0, 0.0, 0.0};
+   HYPRE_Complex x_plain[4]  = {0.0, 0.0, 0.0, 0.0};
+   HYPRE_Complex x_scaled[4] = {0.0, 0.0, 0.0, 0.0};
    precon_test_apply_scaled_frelax(0, x_plain);
    precon_test_apply_scaled_frelax(1, x_scaled);
    for (int i = 0; i < 4; i++)
    {
       ASSERT_TRUE(x_plain[i] != 0.0);
-      ASSERT_EQ_DOUBLE(x_scaled[i], x_plain[i], 1.0e-12 * fabs(x_plain[i]));
+      ASSERT_EQ_DOUBLE(x_scaled[i], x_plain[i], TEST_REAL_TOL * fabs(x_plain[i]));
    }
 
    TEST_HYPRE_FINALIZE();
@@ -4253,7 +4269,7 @@ precon_test_ij_matrix_2x2(void)
    HYPRE_Int    ncols[2]  = {2, 2};
    HYPRE_BigInt rows[2]   = {0, 1};
    HYPRE_BigInt cols[4]   = {0, 1, 0, 1};
-   double       values[4] = {4.0, 1.0, 1.0, 3.0};
+   HYPRE_Complex values[4] = {4.0, 1.0, 1.0, 3.0};
    ASSERT_EQ(HYPRE_IJMatrixSetValues(mat, 2, ncols, rows, cols, values), 0);
    ASSERT_EQ(HYPRE_IJMatrixAssemble(mat), 0);
    return mat;
@@ -4271,10 +4287,8 @@ precon_test_ij_matrix_4x4(void)
    HYPRE_BigInt rows[4]   = {0, 1, 2, 3};
    HYPRE_BigInt cols[16]  = {0, 1, 2, 3, 0, 1, 2, 3,
                              0, 1, 2, 3, 0, 1, 2, 3};
-   double       values[16] = {4.0, 1.0, 1.0, 1.0,
-                              1.0, 4.0, 1.0, 1.0,
-                              1.0, 1.0, 4.0, 1.0,
-                              1.0, 1.0, 1.0, 4.0};
+   HYPRE_Complex values[16] = {4.0, 1.0, 1.0, 1.0, 1.0, 4.0, 1.0, 1.0,
+                               1.0, 1.0, 4.0, 1.0, 1.0, 1.0, 1.0, 4.0};
    ASSERT_EQ(HYPRE_IJMatrixSetValues(mat, 4, ncols, rows, cols, values), 0);
    ASSERT_EQ(HYPRE_IJMatrixAssemble(mat), 0);
    return mat;
@@ -4288,7 +4302,7 @@ precon_test_ij_vector_2(double value0, double value1)
    ASSERT_EQ(HYPRE_IJVectorSetObjectType(vec, HYPRE_PARCSR), 0);
    ASSERT_EQ(HYPRE_IJVectorInitialize(vec), 0);
    HYPRE_BigInt indices[2] = {0, 1};
-   double       values[2]  = {value0, value1};
+   HYPRE_Complex values[2]  = {value0, value1};
    ASSERT_EQ(HYPRE_IJVectorSetValues(vec, 2, indices, values), 0);
    ASSERT_EQ(HYPRE_IJVectorAssemble(vec), 0);
    return vec;
@@ -4304,6 +4318,12 @@ test_Precon_lifecycle_stationary_2x2(void)
       double      expected1;
    } cases[] = {{"jacobi", 0.25, 2.0 / 3.0}, {"gauss-seidel", 0.25, 7.0 / 12.0}};
 
+#ifdef HYPRE_USING_OPENMP
+   /* Test the forward sweep in row order. A threaded hybrid sweep uses the
+    * previous iterate for entries outside the current thread's block. */
+   int saved_threads = omp_get_max_threads();
+   omp_set_num_threads(1);
+#endif
    TEST_HYPRE_INIT();
 
    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
@@ -4338,10 +4358,10 @@ test_Precon_lifecycle_stationary_2x2(void)
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
       HYPRE_BigInt indices[2] = {0, 1};
-      double       values[2]  = {0.0, 0.0};
+      HYPRE_Complex values[2]  = {0.0, 0.0};
       ASSERT_EQ(HYPRE_IJVectorGetValues(vec_x, 2, indices, values), 0);
-      ASSERT_EQ_DOUBLE(values[0], cases[i].expected0, 1.0e-12);
-      ASSERT_EQ_DOUBLE(values[1], cases[i].expected1, 1.0e-12);
+      ASSERT_EQ_DOUBLE(values[0], cases[i].expected0, TEST_REAL_TOL);
+      ASSERT_EQ_DOUBLE(values[1], cases[i].expected1, TEST_REAL_TOL);
 
       hypredrv_PreconDestroy(&precon, NULL, 0);
       ASSERT_NULL(precon);
@@ -4351,6 +4371,9 @@ test_Precon_lifecycle_stationary_2x2(void)
    }
 
    TEST_HYPRE_FINALIZE();
+#ifdef HYPRE_USING_OPENMP
+   omp_set_num_threads(saved_threads);
+#endif
 }
 
 #if HYPRE_CHECK_MIN_VERSION(21900, 0)
@@ -4554,7 +4577,7 @@ test_ADSSetArgs_defaults_and_yaml(void)
    ASSERT_EQ(args.ads.amg_interp_type, 0);
 #endif
    ASSERT_EQ(args.ads.cheby_order, 2);
-   ASSERT_EQ_DOUBLE(args.ads.cheby_fraction, 0.3, 1.0e-12);
+   ASSERT_EQ(args.ads.cheby_fraction, (HYPRE_Real)0.3);
    ASSERT_EQ(args.ads.ams_cycle_type, 11);
 
    StrIntMapArray vv = hypredrv_ADSGetValidValues("cycle_type");
@@ -7789,9 +7812,9 @@ test_hypredrv_ILUSetArgsFromYAML_all_fields(void)
    ASSERT_EQ(args.upper_jac_iters, 4);
    ASSERT_EQ(args.max_row_nnz, 300);
    ASSERT_EQ(args.schur_max_iter, 5);
-   ASSERT_EQ_DOUBLE(args.droptol, 1.0e-3, 1e-12);
-   ASSERT_EQ_DOUBLE(args.nsh_droptol, 1.0e-4, 1e-12);
-   ASSERT_EQ_DOUBLE(args.tolerance, 1.0e-5, 1e-12);
+   ASSERT_EQ(args.droptol, (HYPRE_Real)1.0e-3L);
+   ASSERT_EQ(args.nsh_droptol, (HYPRE_Real)1.0e-4L);
+   ASSERT_EQ(args.tolerance, (HYPRE_Real)1.0e-5L);
 }
 
 static void
@@ -7896,9 +7919,9 @@ test_hypredrv_FSAISetArgsFromYAML_all_fields(void)
    ASSERT_EQ(args.max_nnz_row, 20);
    ASSERT_EQ(args.num_levels, 2);
    ASSERT_EQ(args.eig_max_iters, 6);
-   ASSERT_EQ_DOUBLE(args.threshold, 1.0e-4, 1e-12);
-   ASSERT_EQ_DOUBLE(args.kap_tolerance, 1.0e-4, 1e-12);
-   ASSERT_EQ_DOUBLE(args.tolerance, 1.0e-6, 1e-12);
+   ASSERT_EQ(args.threshold, (HYPRE_Real)1.0e-4L);
+   ASSERT_EQ(args.kap_tolerance, (HYPRE_Real)1.0e-4L);
+   ASSERT_EQ(args.tolerance, (HYPRE_Real)1.0e-6L);
 }
 
 static void
@@ -8001,8 +8024,8 @@ test_hypredrv_SchwarzSetArgsFromYAML_all_fields(void)
    ASSERT_EQ(args.print_level, 1);
    ASSERT_EQ(args.logging, 1);
    ASSERT_EQ_DOUBLE(args.relax_weight, 0.75, 1e-12);
-   ASSERT_EQ_DOUBLE(args.ilut_droptol, 1.0e-3, 1e-12);
-   ASSERT_EQ_DOUBLE(args.tolerance, 1.0e-8, 1e-12);
+   ASSERT_EQ(args.ilut_droptol, (HYPRE_Real)1.0e-3L);
+   ASSERT_EQ(args.tolerance, (HYPRE_Real)1.0e-8L);
 }
 
 static void
@@ -8061,7 +8084,7 @@ test_hypredrv_AMGSetArgsFromYAML_all_fields(void)
 
    ASSERT_EQ(args.max_iter, 5);
    ASSERT_EQ(args.print_level, 2);
-   ASSERT_EQ_DOUBLE(args.tolerance, 1.0e-6, 1e-12);
+   ASSERT_EQ(args.tolerance, (HYPRE_Real)1.0e-6L);
 }
 
 static void
@@ -8273,8 +8296,8 @@ test_hypredrv_AMGintSetArgsFromYAML_all_fields(void)
    ASSERT_EQ(args.restriction_type, 1);
    ASSERT_EQ(args.max_nnz_row, 6);
    ASSERT_EQ_DOUBLE(args.trunc_factor, 0.5, 1e-12);
-   ASSERT_EQ_DOUBLE(args.restrict_strong_th, 0.1, 1e-12);
-   ASSERT_EQ_DOUBLE(args.restrict_filter_th, 0.01, 1e-12);
+   ASSERT_EQ(args.restrict_strong_th, (HYPRE_Real)0.1L);
+   ASSERT_EQ(args.restrict_filter_th, (HYPRE_Real)0.01L);
 }
 
 static void
@@ -8322,8 +8345,8 @@ test_hypredrv_AMGrlxSetArgsFromYAML_all_fields(void)
    ASSERT_EQ(args.num_sweeps, 2);
    ASSERT_EQ(args.order, 1);
    ASSERT_EQ(args.points, 1);
-   ASSERT_EQ_DOUBLE(args.weight, 0.8, 1e-12);
-   ASSERT_EQ_DOUBLE(args.outer_weight, 0.9, 1e-12);
+   ASSERT_EQ(args.weight, (HYPRE_Real)0.8L);
+   ASSERT_EQ(args.outer_weight, (HYPRE_Real)0.9L);
 }
 
 static void
@@ -8372,8 +8395,8 @@ test_hypredrv_AMGcsnSetArgsFromYAML_all_fields(void)
    ASSERT_EQ(args.min_coarse_size, 10);
    ASSERT_EQ(args.max_coarse_size, 100);
    ASSERT_EQ(args.max_levels, 15);
-   ASSERT_EQ_DOUBLE(args.max_row_sum, 0.8, 1e-12);
-   ASSERT_EQ_DOUBLE(args.strong_th, 0.3, 1e-12);
+   ASSERT_EQ(args.max_row_sum, (HYPRE_Real)0.8L);
+   ASSERT_EQ(args.strong_th, (HYPRE_Real)0.3L);
 }
 
 int

@@ -49,7 +49,7 @@ test_Stats_annotations_and_levels(void)
    hypredrv_StatsAnnotate(s, HYPREDRV_ANNOTATE_BEGIN, "solve");
    hypredrv_StatsAnnotate(s, HYPREDRV_ANNOTATE_END, "solve");
 
-   /* Hypre init/finalize timer pair (EnsureCapacity + scalar timers) */
+   /* Hypre init/finalize timer pair */
    hypredrv_StatsAnnotate(s, HYPREDRV_ANNOTATE_BEGIN, "initialize");
    hypredrv_StatsAnnotate(s, HYPREDRV_ANNOTATE_END, "initialize");
    hypredrv_StatsAnnotate(s, HYPREDRV_ANNOTATE_BEGIN, "finalize");
@@ -93,17 +93,18 @@ test_HYPREDRV_StatsLevelGetEntry_wrapper_branches(void)
    ASSERT_NOT_NULL(s);
 
    /* Build one synthetic level entry spanning 2 solves */
+   s->entries[0].solved = s->entries[1].solved = true;
    s->level_count[0]                  = 1;
    s->level_entries[0][0].id          = 7;
    s->level_entries[0][0].solve_start = 0;
    s->level_entries[0][0].solve_end   = 2;
 
-   s->iters[0] = 3;
-   s->iters[1] = 5;
-   s->prec[0]  = 1.0;
-   s->prec[1]  = 2.0;
-   s->solve[0] = 4.0;
-   s->solve[1] = 6.0;
+   s->entries[0].iterations        = 3;
+   s->entries[1].iterations        = 5;
+   s->entries[0].time[STATS_PREC]  = 1.0;
+   s->entries[1].time[STATS_PREC]  = 2.0;
+   s->entries[0].time[STATS_SOLVE] = 4.0;
+   s->entries[1].time[STATS_SOLVE] = 6.0;
 
    int    entry_id = 0, num_solves = 0, linear_iters = 0;
    double setup_time = 0.0, solve_time = 0.0;
@@ -465,14 +466,53 @@ test_Stats_ensure_capacity_growth(void)
    Stats *s = hypredrv_StatsCreate();
    ASSERT_NOT_NULL(s);
 
-   /* Initial REALLOC_EXPAND_FACTOR is 16: grow main timing arrays */
-   for (int i = 0; i < 16; i++)
+   /* Cross the initial capacity and two growth boundaries. */
+   for (int i = 0; i < 65; i++)
    {
       hypredrv_StatsAnnotate(s, HYPREDRV_ANNOTATE_BEGIN, "matrix");
       hypredrv_StatsAnnotate(s, HYPREDRV_ANNOTATE_END, "matrix");
    }
 
    hypredrv_StatsDestroy(&s);
+}
+
+static void
+test_Stats_level_counts_repetitions(void)
+{
+   Stats *stats = hypredrv_StatsCreate();
+   ASSERT_NOT_NULL(stats);
+   for (int level_entry = 0; level_entry < 2; level_entry++)
+   {
+      hypredrv_StatsAnnotateLevelWithId(stats, HYPREDRV_ANNOTATE_BEGIN, 0, "step", -1);
+      /* A build without a solve must not add to the level's totals. */
+      for (int build = 0; build < 2; build++)
+      {
+         hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "matrix");
+         hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "matrix");
+      }
+      for (int rep = 0; rep < 3; rep++)
+      {
+         hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "reset_x0");
+         hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "reset_x0");
+         hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "solve");
+         hypredrv_StatsIterSet(stats, level_entry + rep + 1);
+         hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "solve");
+      }
+      hypredrv_StatsAnnotateLevelWithId(stats, HYPREDRV_ANNOTATE_END, 0, "step", -1);
+      int solves = 0, iterations = 0;
+      ASSERT_EQ(hypredrv_StatsLevelGetEntrySummary(stats, 0, level_entry, NULL, &solves,
+                                                   &iterations, NULL, NULL),
+                ERROR_NONE);
+      ASSERT_EQ(solves, 3);
+      ASSERT_EQ(iterations, 6 + 3 * level_entry);
+   }
+   hypredrv_StatsIterSet(stats, INT_MAX);
+   int iterations = 0;
+   ASSERT_EQ(hypredrv_StatsLevelGetEntrySummary(stats, 0, 1, NULL, NULL, &iterations,
+                                                NULL, NULL),
+             ERROR_OUT_OF_BOUNDS);
+   hypredrv_ErrorStateReset();
+   hypredrv_StatsDestroy(&stats);
 }
 
 static void
@@ -514,30 +554,31 @@ test_Stats_print_impl_and_stream_branches(void)
    s->counter        = 2;
    s->matrix_counter = 0;
    s->ls_counter     = 1;
-   s->iters[0]       = 2;
-   s->iters[1]       = 0;
-   s->iters[2]       = 4;
-   s->prec[0]        = 0.1;
-   s->prec[1]        = 0.0;
-   s->prec[2]        = 0.2;
-   s->solve[0]       = 0.3;
-   s->solve[1]       = 0.0;
-   s->solve[2]       = 0.4;
-   s->r0norms[0]     = 1.0;
-   s->r0norms[1]     = 0.0;
-   s->r0norms[2]     = 2.0;
-   s->rrnorms[0]     = 0.1;
-   s->rrnorms[1]     = 0.0;
-   s->rrnorms[2]     = 0.2;
+   s->entries[0].iterations        = 2;
+   s->entries[1].iterations        = 0;
+   s->entries[2].iterations        = 4;
+   s->entries[0].time[STATS_PREC]  = 0.1;
+   s->entries[1].time[STATS_PREC]  = 0.0;
+   s->entries[2].time[STATS_PREC]  = 0.2;
+   s->entries[0].time[STATS_SOLVE] = 0.3;
+   s->entries[1].time[STATS_SOLVE] = 0.0;
+   s->entries[2].time[STATS_SOLVE] = 0.4;
+   s->entries[0].initial_residual  = 1.0;
+   s->entries[1].initial_residual  = 0.0;
+   s->entries[2].initial_residual  = 2.0;
+   s->entries[0].relative_residual = 0.1;
+   s->entries[1].relative_residual = 0.0;
+   s->entries[2].relative_residual = 0.2;
    /* Entry 0: smaller LS build time than entry 2 (exercises aggregate min/max branches) */
-   s->dofmap[0] = 0.01;
-   s->rhs[0]    = 0.02;
-   s->matrix[0] = 0.03;
+   s->entries[0].time[STATS_DOFMAP] = 0.01;
+   s->entries[0].time[STATS_RHS]    = 0.02;
+   s->entries[0].time[STATS_MATRIX] = 0.03;
    /* Row 1: no solve (skipped in table and aggregate inner loop) */
-   s->dofmap[1] = s->rhs[1] = s->matrix[1] = 0.0;
-   s->dofmap[2] = 0.5;
-   s->rhs[2]    = 0.5;
-   s->matrix[2] = 0.5;
+   s->entries[1].time[STATS_DOFMAP]    = s->entries[1].time[STATS_RHS] =
+      s->entries[1].time[STATS_MATRIX] = 0.0;
+   s->entries[2].time[STATS_DOFMAP]    = 0.5;
+   s->entries[2].time[STATS_RHS]       = 0.5;
+   s->entries[2].time[STATS_MATRIX]    = 0.5;
 
    hypredrv_StatsPrintToStream(s, 1, stdout);
    hypredrv_StatsPrintToStream(s, 2, stdout);
@@ -549,9 +590,9 @@ test_Stats_print_impl_and_stream_branches(void)
    hypredrv_StatsPrint(s, 2);
 
    /* Contextual Path column: long path tail truncation (> STATS_ENTRY_WIDTH) */
-   memset(s->entry_paths, 0, (size_t)s->capacity * STATS_PATH_LABEL_LENGTH);
+   for (int i = 0; i < s->capacity; i++) s->entries[i].path[0] = '\0';
    {
-      char *slot0 = s->entry_paths;
+      char *slot0 = s->entries[0].path;
       memset(slot0, 'a', (size_t)(STATS_PATH_LABEL_LENGTH - 1));
       slot0[STATS_PATH_LABEL_LENGTH - 1] = '\0';
    }
@@ -654,6 +695,7 @@ main(int argc, char **argv)
    RUN_TEST(test_Stats_pending_timestep_and_level_path);
    RUN_TEST(test_Stats_pending_timestep_empty_path_early_return);
    RUN_TEST(test_Stats_ensure_capacity_growth);
+   RUN_TEST(test_Stats_level_counts_repetitions);
    RUN_TEST(test_Stats_ensure_level_capacity_growth);
    RUN_TEST(test_Stats_print_impl_and_stream_branches);
    RUN_TEST(test_Stats_null_pointer_guards);

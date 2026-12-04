@@ -451,8 +451,8 @@ test_configured_rhs_and_reference_storage(void)
          for (int i = 0; i < 2; i++)
          {
             if (modes[m] == 4)
-               ASSERT_EQ_DOUBLE((double)data[i], diagonal[i] * (double)reference[i],
-                                1e-12);
+               ASSERT_EQ_DOUBLE((double)data[i], (HYPRE_Real)(diagonal[i] * reference[i]),
+                                0.0);
             else if (modes[m] == 3)
                ASSERT_TRUE(isfinite((double)data[i]) && fabs((double)data[i]) <= 1.0);
             else ASSERT_EQ_DOUBLE((double)data[i], modes[m] == 0 ? 0.0 : 1.0, 0.0);

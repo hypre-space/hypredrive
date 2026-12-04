@@ -275,9 +275,9 @@ SetPendingSolvePathContext(hypredrv_t *hypredrv)
          return;
       }
    }
-   else if (!(hypredrv->stats->level_active & (1 << 0)) ||      /* GCOVR_EXCL_BR_LINE */
-            hypredrv->stats->level_solve_start[0] < 0 ||        /* GCOVR_EXCL_BR_LINE */
-            hypredrv->stats->level_solve_start[0] > next_ls_id) /* GCOVR_EXCL_BR_LINE */
+   else if (!(hypredrv->stats->level_active & (1 << 0)) ||       /* GCOVR_EXCL_BR_LINE */
+            hypredrv->stats->level_system_start[0] < 0 ||        /* GCOVR_EXCL_BR_LINE */
+            hypredrv->stats->level_system_start[0] > next_ls_id) /* GCOVR_EXCL_BR_LINE */
    {
       return;
    }
@@ -815,19 +815,6 @@ RestoreSystemAndFail(hypredrv_t *hypredrv)
    return hypredrv_ErrorCodeGet();
 }
 
-/* State arithmetic is local. Report native failures without introducing a
- * communicator-wide diagnostic collective into GetValues/Copy/correction. */
-static bool
-StateVectorCallSucceeded(HYPRE_Int code, const char *operation)
-{
-   if (!code) return true;
-   char message[HYPRE_MAX_MSG_LEN];
-   HYPRE_DescribeError(code, message);
-   hypredrv_ErrorCodeSet(ERROR_HYPRE_INTERNAL);
-   hypredrv_ErrorMsgAdd("%s: HYPRE call failed: %s", operation, message);
-   return false;
-}
-
 /* Validate a newly supplied IJ handle once before using its native storage.
  * Empty ranks legitimately have no coefficient allocation. */
 static hypre_ParVector *
@@ -835,7 +822,7 @@ StateVectorReadInput(HYPRE_IJVector vector, const char *operation)
 {
    HYPRE_Int type   = -1;
    void     *object = NULL;
-   if (!StateVectorCallSucceeded(HYPRE_IJVectorGetObjectType(vector, &type), operation))
+   if (hypredrv_RecordHypreError(operation, HYPRE_IJVectorGetObjectType(vector, &type)))
    {
       return NULL;
    }
@@ -845,7 +832,7 @@ StateVectorReadInput(HYPRE_IJVector vector, const char *operation)
       hypredrv_ErrorMsgAdd("%s: state/solution must be a ParCSR vector", operation);
       return NULL;
    }
-   if (!StateVectorCallSucceeded(HYPRE_IJVectorGetObject(vector, &object), operation))
+   if (hypredrv_RecordHypreError(operation, HYPRE_IJVectorGetObject(vector, &object)))
    {
       return NULL;
    }
@@ -867,11 +854,10 @@ StateVectorLayoutsMatch(HYPRE_IJVector source_ij, HYPRE_IJVector target_ij,
                         const char *operation)
 {
    HYPRE_BigInt source_first = 0, source_last = -1, target_first = 0, target_last = -1;
-   if (!StateVectorCallSucceeded(
-          HYPRE_IJVectorGetLocalRange(source_ij, &source_first, &source_last),
-          operation) ||
-       !StateVectorCallSucceeded(
-          HYPRE_IJVectorGetLocalRange(target_ij, &target_first, &target_last), operation))
+   if (hypredrv_RecordHypreError(operation, HYPRE_IJVectorGetLocalRange(
+                                               source_ij, &source_first, &source_last)) ||
+       hypredrv_RecordHypreError(
+          operation, HYPRE_IJVectorGetLocalRange(target_ij, &target_first, &target_last)))
    {
       return false;
    }
@@ -940,12 +926,12 @@ hypredrv_ObjectCopyStateVectors(hypredrv_t *hypredrv, int source, int target)
       return hypredrv_ErrorCodeGet();
    }
    void *source_object = NULL, *target_object = NULL;
-   if (!StateVectorCallSucceeded(
-          HYPRE_IJVectorGetObject(hypredrv->vec_s[source], &source_object),
-          "StateVectorCopy") ||
-       !StateVectorCallSucceeded(
-          HYPRE_IJVectorGetObject(hypredrv->vec_s[target], &target_object),
-          "StateVectorCopy"))
+   if (hypredrv_RecordHypreError(
+          "StateVectorCopy",
+          HYPRE_IJVectorGetObject(hypredrv->vec_s[source], &source_object)) ||
+       hypredrv_RecordHypreError(
+          "StateVectorCopy",
+          HYPRE_IJVectorGetObject(hypredrv->vec_s[target], &target_object)))
    {
       return hypredrv_ErrorCodeGet();
    }
@@ -955,9 +941,9 @@ hypredrv_ObjectCopyStateVectors(hypredrv_t *hypredrv, int source, int target)
                                "StateVectorCopy"))
    {
       /* Native Copy supports distinct source and destination memory locations. */
-      StateVectorCallSucceeded(
-         HYPRE_ParVectorCopy((HYPRE_ParVector)from, (HYPRE_ParVector)to),
-         "StateVectorCopy");
+      hypredrv_RecordHypreError(
+         "StateVectorCopy",
+         HYPRE_ParVectorCopy((HYPRE_ParVector)from, (HYPRE_ParVector)to));
    }
    return hypredrv_ErrorCodeGet();
 }
@@ -968,9 +954,9 @@ hypredrv_ObjectApplyStateCorrection(hypredrv_t *hypredrv, int index)
    hypre_ParVector *correction =
       StateVectorReadInput(hypredrv->vec_x.handle, "StateVectorApplyCorrection");
    void *state_object = NULL;
-   if (!correction || !StateVectorCallSucceeded(
-                         HYPRE_IJVectorGetObject(hypredrv->vec_s[index], &state_object),
-                         "StateVectorApplyCorrection"))
+   if (!correction || hypredrv_RecordHypreError(
+                         "StateVectorApplyCorrection",
+                         HYPRE_IJVectorGetObject(hypredrv->vec_s[index], &state_object)))
    {
       return hypredrv_ErrorCodeGet();
    }
@@ -983,18 +969,18 @@ hypredrv_ObjectApplyStateCorrection(hypredrv_t *hypredrv, int index)
 #ifdef HYPRE_USING_GPU
    /* Match the state to the correction's actual storage without moving the
     * correction or invalidating its pointers. */
-   if (!StateVectorCallSucceeded(
+   if (hypredrv_RecordHypreError(
+          "StateVectorApplyCorrection",
           hypredrv_IJVectorMigrate(hypredrv->vec_s[index],
-                                   hypre_ParVectorMemoryLocation(correction)),
-          "StateVectorApplyCorrection"))
+                                   hypre_ParVectorMemoryLocation(correction))))
    {
       return hypredrv_ErrorCodeGet();
    }
 #endif
-   StateVectorCallSucceeded(HYPRE_ParVectorAxpy((HYPRE_Complex)1.0,
-                                                (HYPRE_ParVector)correction,
-                                                (HYPRE_ParVector)state),
-                            "StateVectorApplyCorrection");
+   hypredrv_RecordHypreError("StateVectorApplyCorrection",
+                             HYPRE_ParVectorAxpy((HYPRE_Complex)1.0,
+                                                 (HYPRE_ParVector)correction,
+                                                 (HYPRE_ParVector)state));
    return hypredrv_ErrorCodeGet();
 }
 

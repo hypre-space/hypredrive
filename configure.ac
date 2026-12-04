@@ -71,15 +71,15 @@ dnl Check for --with-hypre-dir first
 AC_ARG_WITH([hypre-dir],
             [AS_HELP_STRING([--with-hypre-dir=DIR], [Optional: Path to HYPRE directory. Specifies both include and library dirs.])],
             [
-             CFLAGS+=" -I$withval/include"
-             LDFLAGS+=" -L$withval/lib -Wl,-rpath,$withval/lib"
+             AS_VAR_APPEND([CPPFLAGS], [" -I$withval/include"])
+             AS_VAR_APPEND([LDFLAGS], [" -L$withval/lib -Wl,-rpath,$withval/lib"])
             ])
 
 dnl Specify hypre include directory only if hypre-dir is not specified
 AS_IF([test -z "$with_hypre_dir"], [
   AC_ARG_WITH([hypre-include],
               [AS_HELP_STRING([--with-hypre-include=DIR], [Required if --with-hypre-dir is not specified: Path to HYPRE include dir.])],
-              [CFLAGS+=" -I$withval"],
+              [AS_VAR_APPEND([CPPFLAGS], [" -I$withval"])],
               [AC_MSG_ERROR([--with-hypre-include=DIR or --with-hypre-dir=DIR is required. Please specify the path to the HYPRE include directory.])])
 ])
 
@@ -87,15 +87,31 @@ dnl Specify hypre lib directory only if hypre-dir is not specified
 AS_IF([test -z "$with_hypre_dir"], [
   AC_ARG_WITH([hypre-lib],
               [AS_HELP_STRING([--with-hypre-lib=DIR], [Required if --with-hypre-dir is not specified: Path to HYPRE library dir.])],
-              [LDFLAGS+=" -L$withval -Wl,-rpath,$withval"],
+              [AS_VAR_APPEND([LDFLAGS], [" -L$withval -Wl,-rpath,$withval"])],
               [AC_MSG_ERROR([--with-hypre-lib=DIR or --with-hypre-dir=DIR is required. Please specify the path to the HYPRE library directory.])])
+])
+
+dnl AC_CHECK_LIB prepends each detected library to LIBS for the HYPRE link probe.
+AC_DEFUN([HYPREDRV_REQUIRE_TOOLKIT_LIB], [
+  AC_CHECK_LIB([$1], [$2], [], [AC_MSG_ERROR([could not link $2 with -l$1. Check $3.])])
 ])
 
 dnl Check for CUDA support
 AC_ARG_WITH([cuda],
             [AS_HELP_STRING([--with-cuda], [Enable CUDA support])],
-            [with_cuda=yes],
+            [with_cuda=$withval],
             [with_cuda=no])
+
+dnl Check for HIP support
+AC_ARG_WITH([hip],
+            [AS_HELP_STRING([--with-hip], [Enable HIP support])],
+            [with_hip=$withval],
+            [with_hip=no])
+
+dnl Avoid using CUDA and HIP
+AS_IF([test "x$with_cuda" = "xyes" -a "x$with_hip" = "xyes"], [
+    AC_MSG_ERROR([--with-cuda and --with-hip options are mutually exclusive. Please choose one.])
+])
 
 dnl Allow specifying CUDA home directory
 AC_ARG_WITH([cuda-home],
@@ -111,45 +127,15 @@ AS_IF([test "x$with_cuda" = "xyes"], [
     ])
 
     dnl Update LDFLAGS and LIBS
-    LDFLAGS+=" -L$cuda_home/lib64 -Wl,-rpath,$cuda_home/lib64"
-    LIBS+=" -lcudart -lcusparse -lcublas -lcurand -lcusolver -lstdc++"
-
-    dnl Check for libcudart
-    AC_CHECK_LIB([cudart],
-                 [cudaMalloc],
-                 [AC_MSG_NOTICE([libcudart found.])],
-                 [AC_MSG_ERROR([libcudart not found. Please ensure CUDA is installed correctly.])])
-
-    dnl Check for libcudart
-    AC_CHECK_LIB([cusparse],
-                 [cusparseCreate],
-                 [AC_MSG_NOTICE([libcusparse found.])],
-                 [AC_MSG_ERROR([libcusparse not found. Please ensure CUDA is installed correctly.])])
-
-    dnl Check for libcublas
-    AC_CHECK_LIB([cublas],
-                 [cublasInit],
-                 [AC_MSG_NOTICE([libcublas found.])],
-                 [AC_MSG_ERROR([libcublas not found. Please ensure CUDA is installed correctly.])])
-
-    dnl Check for libcusolver
-    AC_CHECK_LIB([cusolver],
-                 [cusolverDnCreate],
-                 [AC_MSG_NOTICE([libcusolver found.])],
-                 [AC_MSG_ERROR([libcusolver not found. Please ensure CUDA is installed correctly.])])
-
-    dnl Check for libcurand
-    AC_CHECK_LIB([curand],
-                 [curandCreateGenerator],
-                 [AC_MSG_NOTICE([libcurand found.])],
-                 [AC_MSG_ERROR([libcurand not found. Please ensure CUDA is installed correctly.])])
+    AS_VAR_APPEND([CPPFLAGS], [" -I$cuda_home/include"])
+    AS_VAR_APPEND([LDFLAGS], [" -L$cuda_home/lib64 -Wl,-rpath,$cuda_home/lib64"])
+    AS_VAR_APPEND([LIBS], [" -lstdc++"])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([cudart], [cudaMalloc], [--with-cuda-home])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([cusparse], [cusparseCreate], [--with-cuda-home])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([cublas], [cublasCreate_v2], [--with-cuda-home])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([cusolver], [cusolverDnCreate], [--with-cuda-home])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([curand], [curandCreateGenerator], [--with-cuda-home])
 ])
-
-dnl Check for HIP support
-AC_ARG_WITH([hip],
-            [AS_HELP_STRING([--with-hip], [Enable HIP support])],
-            [with_hip=yes],
-            [with_hip=no])
 
 dnl Allow specifying ROCM home directory
 AC_ARG_WITH([rocm-path],
@@ -165,44 +151,14 @@ AS_IF([test "x$with_hip" = "xyes"], [
     ])
 
     dnl Update LDFLAGS and LIBS
-    LDFLAGS+=" -L$rocm_path/lib -Wl,-rpath,$rocm_path/lib"
-    LIBS+=" -lamdhip64 -lrocsparse -lrocblas -lrocrand -lrocsolver -lstdc++"
-
-
-    dnl Check for libamdhip64
-    AC_CHECK_LIB([amdhip64],
-                 [hipMalloc],
-                 [AC_MSG_NOTICE([libamdhip64 found.])],
-                 [AC_MSG_ERROR([libamdhip64 not found. Please ensure ROCm is installed correctly.])])
-
-    dnl Check for librocsparse
-    AC_CHECK_LIB([rocsparse],
-                 [rocsparse_create_handle],
-                 [AC_MSG_NOTICE([librocsparse found.])],
-                 [AC_MSG_ERROR([librocsparse not found. Please ensure ROCm is installed correctly.])])
-
-    dnl Check for librocblas
-    AC_CHECK_LIB([rocblas],
-                 [rocblas_create_handle],
-                 [AC_MSG_NOTICE([librocblas found.])],
-                 [AC_MSG_ERROR([librocblas not found. Please ensure ROCm is installed correctly.])])
-
-    dnl Check for librocrand
-    AC_CHECK_LIB([rocrand],
-                 [rocrand_create_generator],
-                 [AC_MSG_NOTICE([librocrand found.])],
-                 [AC_MSG_ERROR([librocrand not found. Please ensure ROCm is installed correctly.])])
-
-    dnl Check for librocsolver
-    AC_CHECK_LIB([rocsolver],
-                 [rocsolver_create_handle],
-                 [AC_MSG_NOTICE([librocsolver found.])],
-                 [AC_MSG_ERROR([librocsolver not found. Please ensure ROCm is installed correctly.])])
-])
-
-dnl Avoid using CUDA and HIP
-AS_IF([test "x$with_cuda" = "xyes" -a "x$with_hip" = "xyes"], [
-    AC_MSG_ERROR([--with-cuda and --with-hip options are mutually exclusive. Please choose one.])
+    AS_VAR_APPEND([CPPFLAGS], [" -I$rocm_path/include -D__HIP_PLATFORM_AMD__"])
+    AS_VAR_APPEND([LDFLAGS], [" -L$rocm_path/lib -Wl,-rpath,$rocm_path/lib"])
+    AS_VAR_APPEND([LIBS], [" -lstdc++"])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([amdhip64], [hipMalloc], [--with-rocm-path])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([rocsparse], [rocsparse_create_handle], [--with-rocm-path])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([rocblas], [rocblas_create_handle], [--with-rocm-path])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([rocrand], [rocrand_create_generator], [--with-rocm-path])
+    HYPREDRV_REQUIRE_TOOLKIT_LIB([rocsolver], [rocsolver_create_handle], [--with-rocm-path])
 ])
 
 dnl Check for libm
@@ -219,6 +175,13 @@ AC_CHECK_HEADER([HYPRE_config.h], [],
 
 dnl Check for minimum HYPRE version
 AC_LANG_PUSH([C])
+AC_MSG_CHECKING([for MPI-enabled HYPRE])
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[#include <HYPRE_config.h>
+#ifdef HYPRE_SEQUENTIAL
+#error HYPRE was built without MPI
+#endif]], [[]])],
+                  [AC_MSG_RESULT([yes])],
+                  [AC_MSG_ERROR([hypredrive requires an MPI-enabled HYPRE])])
 AC_MSG_CHECKING([for HYPRE version])
 AC_COMPILE_IFELSE([AC_LANG_PROGRAM([#include <HYPRE_config.h>],
                                    [#if HYPRE_RELEASE_NUMBER < 22000

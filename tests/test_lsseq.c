@@ -303,124 +303,150 @@ write_test_container_with_info(const char *filename)
    fclose(fp);
 }
 
-/* nnz>0 but rows_blob_size==0: LSSeqReadBlob sees empty blob with non-zero expected size. */
+typedef enum
+{
+   EMPTY_ROW_BLOB_MISMATCH,
+   PATTERN_ID_OOB,
+   PATTERN_PART_MISMATCH,
+   VALUES_SLICE_ZERO_CSIZE_NONZERO_DECOMP,
+   VALUES_SLICE_OUT_OF_BOUNDS,
+   ROWS_BLOB_DECODED_SIZE_MISMATCH,
+   INFO_NO_DOFMAP_TIMESTEPS,
+   TIMESTEPS_FLAG_ZERO_COUNT,
+   HAS_DOFMAP_ZERO_DOF_ENTRIES,
+   ZERO_PATTERN_NNZ,
+   ZERO_NROWS_RHS,
+} SinglePartFixture;
+
+/* Write a two-row diagonal system, changing only the fields or payload that
+ * distinguish the requested case. Physical blob lengths are independent of
+ * the decoded sizes declared by the system metadata. */
 static void
-write_lsseq_empty_row_blob_mismatch(const char *filename)
+write_single_part_fixture(const char *filename, SinglePartFixture fixture)
 {
    const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              vals0[2] = {10.0, 20.0};
-   double              rhs0[2]  = {1.0, 2.0};
-   int32_t             dof0[2]  = {0, 1};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
+   const HYPRE_BigInt  indices[] = {0, 1};
+   const double        values[] = {10.0, 20.0}, rhs[] = {1.0, 2.0};
+   const int32_t       labels[]                       = {0, 1};
+   LSSeqHeader         header                         = {0};
+   LSSeqInfoHeader     info                           = {0};
+   LSSeqPartMeta       part                           = {0};
+   LSSeqPatternMeta    pattern                        = {0};
+   LSSeqSystemPartMeta system                         = {0};
+   LSSeqTimestepEntry  timestep                       = {0};
+   uint64_t            blobs[LSSEQ_PART_BLOB_ENTRIES] = {0};
+   size_t              rows_bytes = sizeof(indices), cols_bytes = sizeof(indices);
+   size_t              values_bytes = sizeof(values), rhs_bytes = sizeof(rhs),
+                       dof_bytes = sizeof(labels);
 
-   ASSERT_NOT_NULL(fp);
-
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_DOFMAP | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
+   header.flags = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_TIMESTEPS | LSSEQ_FLAG_HAS_DOFMAP;
    header.num_timesteps = 1;
+   part.row_upper       = 1;
+   part.nrows           = 2;
+   pattern.nnz          = 2;
+   switch (fixture)
+   {
+      case EMPTY_ROW_BLOB_MISMATCH:
+         rows_bytes = 0;
+         break;
+      case ROWS_BLOB_DECODED_SIZE_MISMATCH:
+         rows_bytes = sizeof(indices[0]);
+         break;
+      case PATTERN_ID_OOB:
+         system.pattern_id = 5;
+         break;
+      case PATTERN_PART_MISMATCH:
+         pattern.part_id = 1;
+         break;
+      case VALUES_SLICE_ZERO_CSIZE_NONZERO_DECOMP:
+         values_bytes = 0;
+         break;
+      case VALUES_SLICE_OUT_OF_BOUNDS:
+         values_bytes = sizeof(values[0]);
+         break;
+      case HAS_DOFMAP_ZERO_DOF_ENTRIES:
+         dof_bytes = 0;
+         break;
+      case TIMESTEPS_FLAG_ZERO_COUNT:
+         header.num_timesteps = 0;
+         dof_bytes            = 0;
+         break;
+      case INFO_NO_DOFMAP_TIMESTEPS:
+         dof_bytes = 0;
+         break;
+      case ZERO_PATTERN_NNZ:
+         pattern.nnz = 0;
+         rows_bytes = cols_bytes = values_bytes = rhs_bytes = dof_bytes = 0;
+         break;
+      case ZERO_NROWS_RHS:
+         part.nrows = part.row_upper = 0;
+         rhs_bytes = dof_bytes = 0;
+         break;
+   }
+   if (!dof_bytes && fixture != HAS_DOFMAP_ZERO_DOF_ENTRIES)
+      header.flags &= ~(uint32_t)LSSEQ_FLAG_HAS_DOFMAP;
 
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
+   header.magic       = LSSEQ_MAGIC;
+   header.version     = LSSEQ_VERSION;
+   header.codec       = COMP_NONE;
+   header.num_systems = header.num_parts = header.num_patterns = 1;
+   header.offset_part_meta       = sizeof(header) + sizeof(info) + sizeof(payload) - 1;
+   header.offset_pattern_meta    = header.offset_part_meta + sizeof(part);
+   header.offset_sys_part_meta   = header.offset_pattern_meta + sizeof(pattern);
+   header.offset_part_blob_table = header.offset_sys_part_meta + sizeof(system);
+   header.offset_timestep_meta   = header.offset_part_blob_table + sizeof(blobs);
+   header.offset_blob_data =
+      header.offset_timestep_meta + header.num_timesteps * sizeof(timestep);
+
+   part.row_index_size      = sizeof(indices[0]);
+   part.value_size          = sizeof(values[0]);
+   pattern.rows_blob_offset = header.offset_blob_data;
+   pattern.rows_blob_size   = rows_bytes;
+   pattern.cols_blob_offset = pattern.rows_blob_offset + rows_bytes;
+   pattern.cols_blob_size   = cols_bytes;
+
+   blobs[0] = rows_bytes + cols_bytes;
+   blobs[1] = values_bytes;
+   blobs[2] = blobs[0] + values_bytes;
+   blobs[3] = rhs_bytes;
+   blobs[4] = blobs[2] + rhs_bytes;
+   blobs[5] = dof_bytes;
+
+   system.nnz              = pattern.nnz;
+   system.values_blob_size = pattern.nnz * sizeof(values[0]);
+   system.rhs_blob_size    = rhs_bytes;
+   system.dof_blob_size    = dof_bytes;
+   system.dof_num_entries  = dof_bytes / sizeof(labels[0]);
 
    info.magic                = LSSEQ_INFO_MAGIC;
    info.version              = LSSEQ_INFO_VERSION;
    info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
    info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
+   info.payload_size         = sizeof(payload) - 1;
+   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1);
+   info.blob_bytes           = blobs[4] + dof_bytes;
 
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = 0;
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = sizeof(vals0);
-   part_blob_table[2] = pat_end + sizeof(vals0);
-   part_blob_table[3] = sizeof(rhs0);
-   part_blob_table[4] = pat_end + sizeof(vals0) + sizeof(rhs0);
-   part_blob_table[5] = sizeof(dof0);
-
-   sys_meta[0].pattern_id       = 0;
-   sys_meta[0].nnz              = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = sizeof(vals0);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = sizeof(dof0);
-   sys_meta[0].dof_num_entries    = 2;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(vals0) + sizeof(rhs0) + sizeof(dof0);
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
+   FILE *fp = fopen(filename, "wb");
+   ASSERT_NOT_NULL(fp);
    ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
    ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals0, sizeof(vals0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(dof0, sizeof(dof0), 1, fp), 1);
-
-   fclose(fp);
+   ASSERT_EQ_SIZE(fwrite(payload, 1, sizeof(payload) - 1, fp), sizeof(payload) - 1);
+   ASSERT_EQ_SIZE(fwrite(&part, sizeof(part), 1, fp), 1);
+   ASSERT_EQ_SIZE(fwrite(&pattern, sizeof(pattern), 1, fp), 1);
+   ASSERT_EQ_SIZE(fwrite(&system, sizeof(system), 1, fp), 1);
+   ASSERT_EQ_SIZE(fwrite(blobs, sizeof(blobs), 1, fp), 1);
+   ASSERT_EQ_SIZE(fwrite(&timestep, sizeof(timestep), header.num_timesteps, fp),
+                  header.num_timesteps);
+   ASSERT_EQ_SIZE(fwrite(indices, 1, rows_bytes, fp), rows_bytes);
+   ASSERT_EQ_SIZE(fwrite(indices, 1, cols_bytes, fp), cols_bytes);
+   ASSERT_EQ_SIZE(fwrite(values, 1, values_bytes, fp), values_bytes);
+   ASSERT_EQ_SIZE(fwrite(rhs, 1, rhs_bytes, fp), rhs_bytes);
+   ASSERT_EQ_SIZE(fwrite(labels, 1, dof_bytes, fp), dof_bytes);
+   ASSERT_EQ(fclose(fp), 0);
 }
 
 /* One linear system, two parts: part metadata order has high row range before low so
- * LSSeqBuildPartOrder must reorder (exercises insertion sort in lsseq.c). */
+ * the reader must reorder the parts before building the linear system. */
 static void
 write_two_part_container_with_info(const char *filename)
 {
@@ -1201,599 +1227,6 @@ write_lsseq_blob_table_offset_eof(const char *filename)
    fclose(fp);
 }
 
-/* Valid v2 layout except system references pattern id out of range. */
-static void
-write_lsseq_pattern_id_oob(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        rows0[2] = {0, 1};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              vals0[2] = {10.0, 20.0};
-   double              rhs0[2]  = {1.0, 2.0};
-   int32_t             dof0[2]  = {0, 1};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_DOFMAP | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 1;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = sizeof(vals0);
-   part_blob_table[2] = pat_end + sizeof(vals0);
-   part_blob_table[3] = sizeof(rhs0);
-   part_blob_table[4] = pat_end + sizeof(vals0) + sizeof(rhs0);
-   part_blob_table[5] = sizeof(dof0);
-
-   sys_meta[0].pattern_id         = 5;
-   sys_meta[0].nnz                = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = sizeof(vals0);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = sizeof(dof0);
-   sys_meta[0].dof_num_entries    = 2;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(vals0) + sizeof(rhs0) + sizeof(dof0);
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals0, sizeof(vals0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(dof0, sizeof(dof0), 1, fp), 1);
-
-   fclose(fp);
-}
-
-static void
-write_lsseq_pattern_part_mismatch(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        rows0[2] = {0, 1};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              vals0[2] = {10.0, 20.0};
-   double              rhs0[2]  = {1.0, 2.0};
-   int32_t             dof0[2]  = {0, 1};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_DOFMAP | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 1;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 1;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = sizeof(vals0);
-   part_blob_table[2] = pat_end + sizeof(vals0);
-   part_blob_table[3] = sizeof(rhs0);
-   part_blob_table[4] = pat_end + sizeof(vals0) + sizeof(rhs0);
-   part_blob_table[5] = sizeof(dof0);
-
-   sys_meta[0].pattern_id         = 0;
-   sys_meta[0].nnz                = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = sizeof(vals0);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = sizeof(dof0);
-   sys_meta[0].dof_num_entries    = 2;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(vals0) + sizeof(rhs0) + sizeof(dof0);
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals0, sizeof(vals0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(dof0, sizeof(dof0), 1, fp), 1);
-
-   fclose(fp);
-}
-
-/* Batched values slice has c_size==0 but system requests non-zero decoded bytes. */
-static void
-write_lsseq_values_slice_zero_csize_nonzero_decomp(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        rows0[2] = {0, 1};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              vals0[2] = {10.0, 20.0};
-   double              rhs0[2]  = {1.0, 2.0};
-   int32_t             dof0[2]  = {0, 1};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_DOFMAP | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 1;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   /* Values slot: zero-sized compressed chunk, but sys requests sizeof(vals0) decoded bytes. */
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = 0;
-   part_blob_table[2] = pat_end;
-   part_blob_table[3] = sizeof(rhs0);
-   part_blob_table[4] = pat_end + sizeof(rhs0);
-   part_blob_table[5] = sizeof(dof0);
-
-   sys_meta[0].pattern_id         = 0;
-   sys_meta[0].nnz                = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = sizeof(vals0);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = sizeof(dof0);
-   sys_meta[0].dof_num_entries    = 2;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(rhs0) + sizeof(dof0);
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   /* No values payload: rhs/dof follow pattern blobs immediately. */
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(dof0, sizeof(dof0), 1, fp), 1);
-
-   fclose(fp);
-}
-
-/* Decoded batched blob is shorter than requested slice (bounds check in LSSeqReadPartBlobSlice). */
-static void
-write_lsseq_values_slice_out_of_bounds(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        rows0[2] = {0, 1};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              rhs0[2]  = {1.0, 2.0};
-   int32_t             dof0[2]  = {0, 1};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_DOFMAP | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 1;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   /* Only one double in values batch, but sys requests two (slice out of decoded buffer). */
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = sizeof(double);
-   part_blob_table[2] = pat_end + sizeof(double);
-   part_blob_table[3] = sizeof(rhs0);
-   part_blob_table[4] = pat_end + sizeof(double) + sizeof(rhs0);
-   part_blob_table[5] = sizeof(dof0);
-
-   sys_meta[0].pattern_id         = 0;
-   sys_meta[0].nnz                = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = 2u * sizeof(double);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = sizeof(dof0);
-   sys_meta[0].dof_num_entries    = 2;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(double) + sizeof(rhs0) + sizeof(dof0);
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   {
-      double one = 10.0;
-      ASSERT_EQ_SIZE(fwrite(&one, sizeof(one), 1, fp), 1);
-   }
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(dof0, sizeof(dof0), 1, fp), 1);
-
-   fclose(fp);
-}
-
-/* Pattern rows blob decodes to wrong size vs nnz*row_index_size (COMP_NONE path). */
-static void
-write_lsseq_rows_blob_decoded_size_mismatch(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        rows0[1] = {0};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              vals0[2] = {10.0, 20.0};
-   double              rhs0[2]  = {1.0, 2.0};
-   int32_t             dof0[2]  = {0, 1};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_DOFMAP | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 1;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = sizeof(vals0);
-   part_blob_table[2] = pat_end + sizeof(vals0);
-   part_blob_table[3] = sizeof(rhs0);
-   part_blob_table[4] = pat_end + sizeof(vals0) + sizeof(rhs0);
-   part_blob_table[5] = sizeof(dof0);
-
-   sys_meta[0].pattern_id         = 0;
-   sys_meta[0].nnz                = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = sizeof(vals0);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = sizeof(dof0);
-   sys_meta[0].dof_num_entries    = 2;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(vals0) + sizeof(rhs0) + sizeof(dof0);
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals0, sizeof(vals0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(dof0, sizeof(dof0), 1, fp), 1);
-
-   fclose(fp);
-}
-
 #if defined(HYPREDRV_USING_ZLIB) || defined(HYPREDRV_USING_LZ4)
 /* rows_declared != 0 overwrites the decoded size stored in the rows blob's
  * header, to model a corrupt container. */
@@ -1915,8 +1348,8 @@ write_lsseq_compressed_parts(const char *filename, comp_alg_t codec,
    sys_meta[0].dof_blob_size      = sizeof(dof0);
    sys_meta[0].dof_num_entries    = 2;
 
-   blob_offset = header.offset_blob_data + pat_end + (uint64_t)zvals_sz + (uint64_t)zrhs_sz +
-                 (uint64_t)zdof_sz;
+   blob_offset = header.offset_blob_data + pat_end + (uint64_t)zvals_sz +
+                 (uint64_t)zrhs_sz + (uint64_t)zdof_sz;
 
    timesteps[0].timestep = 0;
    timesteps[0].ls_start = 0;
@@ -1952,566 +1385,7 @@ write_lsseq_zlib_pattern_rows_cols(const char *filename, uint64_t rows_declared)
    write_lsseq_compressed_parts(filename, COMP_ZLIB, rows_declared, 1.0);
 }
 #endif
-#endif /* HYPREDRV_USING_ZLIB */
-
-static void
-write_lsseq_info_no_dofmap_timesteps(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        rows0[2] = {0, 1};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              vals0[2] = {10.0, 20.0};
-   double              rhs0[2]  = {1.0, 2.0};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 1;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = sizeof(vals0);
-   part_blob_table[2] = pat_end + sizeof(vals0);
-   part_blob_table[3] = sizeof(rhs0);
-   part_blob_table[4] = pat_end + sizeof(vals0) + sizeof(rhs0);
-   part_blob_table[5] = 0;
-
-   sys_meta[0].pattern_id         = 0;
-   sys_meta[0].nnz                = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = sizeof(vals0);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = 0;
-   sys_meta[0].dof_num_entries    = 0;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(vals0) + sizeof(rhs0);
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals0, sizeof(vals0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-
-   fclose(fp);
-}
-
-static void
-write_lsseq_timesteps_flag_zero_count(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        rows0[2] = {0, 1};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              vals0[2] = {10.0, 20.0};
-   double              rhs0[2]  = {1.0, 2.0};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 0;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta;
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = sizeof(vals0);
-   part_blob_table[2] = pat_end + sizeof(vals0);
-   part_blob_table[3] = sizeof(rhs0);
-   part_blob_table[4] = pat_end + sizeof(vals0) + sizeof(rhs0);
-   part_blob_table[5] = 0;
-
-   sys_meta[0].pattern_id         = 0;
-   sys_meta[0].nnz                = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = sizeof(vals0);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = 0;
-   sys_meta[0].dof_num_entries    = 0;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(vals0) + sizeof(rhs0);
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals0, sizeof(vals0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-
-   fclose(fp);
-}
-
-/* HAS_DOFMAP with dof_num_entries==0 (exercises dof_data==NULL branch in ReadDofmap). */
-static void
-write_lsseq_has_dofmap_zero_dof_entries(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        rows0[2] = {0, 1};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              vals0[2] = {10.0, 20.0};
-   double              rhs0[2]  = {1.0, 2.0};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_DOFMAP | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 1;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = sizeof(vals0);
-   part_blob_table[2] = pat_end + sizeof(vals0);
-   part_blob_table[3] = sizeof(rhs0);
-   part_blob_table[4] = pat_end + sizeof(vals0) + sizeof(rhs0);
-   part_blob_table[5] = 0;
-
-   sys_meta[0].pattern_id         = 0;
-   sys_meta[0].nnz                = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = sizeof(vals0);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = 0;
-   sys_meta[0].dof_num_entries    = 0;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(vals0) + sizeof(rhs0);
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals0, sizeof(vals0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-
-   fclose(fp);
-}
-
-/* pattern->nnz==0 and empty matrix blobs (COMP_NONE raw path for rows/cols/vals). */
-static void
-write_lsseq_zero_pattern_nnz(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 1;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 0;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = 0;
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = 0;
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = 0;
-   part_blob_table[2] = pat_end;
-   part_blob_table[3] = 0;
-   part_blob_table[4] = pat_end;
-   part_blob_table[5] = 0;
-
-   sys_meta[0].pattern_id         = 0;
-   sys_meta[0].nnz                = 0;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = 0;
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = 0;
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = 0;
-   sys_meta[0].dof_num_entries    = 0;
-
-   blob_offset = header.offset_blob_data + pat_end;
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   fclose(fp);
-}
-
-/* part->nrows==0 and empty RHS blob (LSSeqWriteRHSPartFile skips value write). */
-static void
-write_lsseq_zero_nrows_rhs(const char *filename)
-{
-   const char          payload[] = "k=v\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[1];
-   LSSeqSystemPartMeta sys_meta[1];
-   LSSeqTimestepEntry  timesteps[1];
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   HYPRE_BigInt        rows0[2] = {0, 1};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   double              vals0[2] = {10.0, 20.0};
-   uint64_t            blob_offset;
-   uint64_t            pat_end;
-   FILE               *fp = fopen(filename, "wb");
-
-   ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
-   memset(part_blob_table, 0, sizeof(part_blob_table));
-
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
-   header.flags         = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
-   header.num_systems   = 1;
-   header.num_parts     = 1;
-   header.num_patterns  = 1;
-   header.num_timesteps = 1;
-
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta  = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table =
-      header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table +
-                                 (uint64_t)(LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
-
-   part_meta[0].row_lower      = 0;
-   part_meta[0].row_upper      = 0;
-   part_meta[0].nrows          = 0;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pat_end = blob_offset - header.offset_blob_data;
-
-   part_blob_table[0] = pat_end;
-   part_blob_table[1] = sizeof(vals0);
-   part_blob_table[2] = pat_end + sizeof(vals0);
-   part_blob_table[3] = 0;
-   part_blob_table[4] = pat_end + sizeof(vals0);
-   part_blob_table[5] = 0;
-
-   sys_meta[0].pattern_id         = 0;
-   sys_meta[0].nnz                = 2;
-   sys_meta[0].values_blob_offset = 0;
-   sys_meta[0].values_blob_size   = sizeof(vals0);
-   sys_meta[0].rhs_blob_offset    = 0;
-   sys_meta[0].rhs_blob_size      = 0;
-   sys_meta[0].dof_blob_offset    = 0;
-   sys_meta[0].dof_blob_size      = 0;
-   sys_meta[0].dof_num_entries    = 0;
-
-   blob_offset = header.offset_blob_data + pat_end + sizeof(vals0);
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals0, sizeof(vals0), 1, fp), 1);
-
-   fclose(fp);
-}
+#endif
 
 static void
 test_lsseq_summary_and_timesteps(void)
@@ -2681,7 +1555,7 @@ test_lsseq_matrix_read_fails_empty_row_blob_expected_nonempty(void)
    const char    *filename = "test_lsseq_empty_row_blob.bin";
    HYPRE_IJMatrix mat       = NULL;
 
-   write_lsseq_empty_row_blob_mismatch(filename);
+   write_single_part_fixture(filename, EMPTY_ROW_BLOB_MISMATCH);
    add_temp_file(filename);
 
    hypredrv_ErrorCodeResetAll();
@@ -3044,31 +1918,31 @@ test_lsseq_matrix_pattern_and_blob_errors(void)
    const char *rowsz = "test_lsseq_rowsz.bin";
    HYPRE_IJMatrix mat = NULL;
 
-   write_lsseq_pattern_id_oob(oob);
+   write_single_part_fixture(oob, PATTERN_ID_OOB);
    add_temp_file(oob);
    hypredrv_ErrorCodeResetAll();
    ASSERT_FALSE(hypredrv_LSSeqReadMatrix(MPI_COMM_SELF, oob, 0, HYPRE_MEMORY_HOST, &mat));
    ASSERT_NULL(mat);
 
-   write_lsseq_pattern_part_mismatch(mismatch);
+   write_single_part_fixture(mismatch, PATTERN_PART_MISMATCH);
    add_temp_file(mismatch);
    hypredrv_ErrorCodeResetAll();
    ASSERT_FALSE(hypredrv_LSSeqReadMatrix(MPI_COMM_SELF, mismatch, 0, HYPRE_MEMORY_HOST, &mat));
    ASSERT_NULL(mat);
 
-   write_lsseq_values_slice_zero_csize_nonzero_decomp(z0);
+   write_single_part_fixture(z0, VALUES_SLICE_ZERO_CSIZE_NONZERO_DECOMP);
    add_temp_file(z0);
    hypredrv_ErrorCodeResetAll();
    ASSERT_FALSE(hypredrv_LSSeqReadMatrix(MPI_COMM_SELF, z0, 0, HYPRE_MEMORY_HOST, &mat));
    ASSERT_NULL(mat);
 
-   write_lsseq_values_slice_out_of_bounds(bounds);
+   write_single_part_fixture(bounds, VALUES_SLICE_OUT_OF_BOUNDS);
    add_temp_file(bounds);
    hypredrv_ErrorCodeResetAll();
    ASSERT_FALSE(hypredrv_LSSeqReadMatrix(MPI_COMM_SELF, bounds, 0, HYPRE_MEMORY_HOST, &mat));
    ASSERT_NULL(mat);
 
-   write_lsseq_rows_blob_decoded_size_mismatch(rowsz);
+   write_single_part_fixture(rowsz, ROWS_BLOB_DECODED_SIZE_MISMATCH);
    add_temp_file(rowsz);
    hypredrv_ErrorCodeResetAll();
    ASSERT_FALSE(hypredrv_LSSeqReadMatrix(MPI_COMM_SELF, rowsz, 0, HYPRE_MEMORY_HOST, &mat));
@@ -3169,7 +2043,7 @@ test_lsseq_inverted_part_row_range_rejected(void)
    HYPRE_IJMatrix mat = NULL;
    FILE          *fp  = NULL;
 
-   write_lsseq_info_no_dofmap_timesteps(filename);
+   write_single_part_fixture(filename, INFO_NO_DOFMAP_TIMESTEPS);
    add_temp_file(filename);
 
    fp = fopen(filename, "r+b");
@@ -3202,7 +2076,7 @@ test_lsseq_dofmap_no_flag_and_timestep_modes(void)
    IntArray      *dofmap = NULL;
    HYPRE_IJMatrix mat    = NULL;
 
-   write_lsseq_info_no_dofmap_timesteps(fn_nd);
+   write_single_part_fixture(fn_nd, INFO_NO_DOFMAP_TIMESTEPS);
    add_temp_file(fn_nd);
 
    hypredrv_ErrorCodeResetAll();
@@ -3217,7 +2091,7 @@ test_lsseq_dofmap_no_flag_and_timestep_modes(void)
    HYPRE_IJMatrixDestroy(mat);
    mat = NULL;
 
-   write_lsseq_timesteps_flag_zero_count(fn_zt);
+   write_single_part_fixture(fn_zt, TIMESTEPS_FLAG_ZERO_COUNT);
    add_temp_file(fn_zt);
    hypredrv_ErrorCodeResetAll();
    ASSERT_FALSE(hypredrv_LSSeqReadTimestepsWithIds(fn_zt, &ids, &starts));
@@ -3330,7 +2204,7 @@ test_lsseq_dofmap_zero_entries_with_flag(void)
    const char    *filename = "test_lsseq_dof_zero_entries.bin";
    IntArray        *dofmap = NULL;
 
-   write_lsseq_has_dofmap_zero_dof_entries(filename);
+   write_single_part_fixture(filename, HAS_DOFMAP_ZERO_DOF_ENTRIES);
    add_temp_file(filename);
 
    hypredrv_ErrorCodeResetAll();
@@ -3341,6 +2215,32 @@ test_lsseq_dofmap_zero_entries_with_flag(void)
 }
 
 static void
+test_lsseq_dofmap_slice_size(void)
+{
+   const char *path   = "test_lsseq_short_dofmap.bin";
+   IntArray   *dofmap = NULL;
+   write_test_container_with_info(path);
+   add_temp_file(path);
+   FILE *fp = fopen(path, "r+b");
+   ASSERT_NOT_NULL(fp);
+   LSSeqHeader header;
+   ASSERT_EQ_SIZE(fread(&header, sizeof(header), 1, fp), 1);
+   ASSERT_EQ(fseek(fp,
+                   (long)header.offset_sys_part_meta +
+                      (long)offsetof(LSSeqSystemPartMeta, dof_blob_size),
+                   SEEK_SET),
+             0);
+   uint64_t size = 1;
+   ASSERT_EQ_SIZE(fwrite(&size, sizeof(size), 1, fp), 1);
+   ASSERT_EQ(fclose(fp), 0);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_LSSeqReadDofmap(MPI_COMM_SELF, path, 0, &dofmap));
+   ASSERT_NULL(dofmap);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+   hypredrv_ErrorStateReset();
+}
+
+static void
 test_lsseq_read_matrix_zero_nnz_and_rhs_zero_nrows(void)
 {
    const char    *fn_z = "test_lsseq_zero_nnz.bin";
@@ -3348,7 +2248,7 @@ test_lsseq_read_matrix_zero_nnz_and_rhs_zero_nrows(void)
    HYPRE_IJMatrix mat  = NULL;
    HYPRE_IJVector rhs  = NULL;
 
-   write_lsseq_zero_pattern_nnz(fn_z);
+   write_single_part_fixture(fn_z, ZERO_PATTERN_NNZ);
    add_temp_file(fn_z);
    hypredrv_ErrorCodeResetAll();
    ASSERT_TRUE(hypredrv_LSSeqReadMatrix(MPI_COMM_SELF, fn_z, 0, HYPRE_MEMORY_HOST, &mat));
@@ -3358,7 +2258,7 @@ test_lsseq_read_matrix_zero_nnz_and_rhs_zero_nrows(void)
 
    /* A part claiming zero rows over the row range [0, 0] is inconsistent (the
     * packer always writes nrows = row_upper - row_lower + 1) and is rejected. */
-   write_lsseq_zero_nrows_rhs(fn_r);
+   write_single_part_fixture(fn_r, ZERO_NROWS_RHS);
    add_temp_file(fn_r);
    hypredrv_ErrorCodeResetAll();
    ASSERT_FALSE(hypredrv_LSSeqReadRHS(MPI_COMM_SELF, fn_r, 0, HYPRE_MEMORY_HOST, &rhs));
@@ -3675,6 +2575,7 @@ main(int argc, char **argv)
    RUN_TEST(test_lsseq_read_missing_file_paths);
    RUN_TEST(test_lsseq_timesteps_replace_existing_arrays);
    RUN_TEST(test_lsseq_dofmap_zero_entries_with_flag);
+   RUN_TEST(test_lsseq_dofmap_slice_size);
    RUN_TEST(test_lsseq_read_matrix_zero_nnz_and_rhs_zero_nrows);
 
    RUN_TEST(test_lsseq_rejects_wrapped_blob_offsets);

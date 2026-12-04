@@ -95,10 +95,31 @@ typedef struct
 
 typedef struct
 {
-   int id;          /* 1-based entry ID within this level */
-   int solve_start; /* First solve index for this entry */
-   int solve_end;   /* One past last solve index */
+   int id;           /* 1-based entry ID within this level */
+   int solve_start;  /* First solve index for this entry */
+   int system_start; /* Linear system ID at begin, used by reuse histories */
+   int solve_end;    /* One past last solve index */
 } LevelEntry;
+
+/* A solve's timing, residuals and display path grow together. */
+typedef enum
+{
+   STATS_MATRIX,
+   STATS_RHS,
+   STATS_DOFMAP,
+   STATS_PREC,
+   STATS_SOLVE,
+   STATS_NUM_PHASES
+} StatsPhase;
+
+typedef struct
+{
+   double time[STATS_NUM_PHASES];
+   double relative_residual, initial_residual;
+   int    iterations;
+   bool   solved;
+   char   path[STATS_PATH_LABEL_LENGTH];
+} StatsEntry;
 
 /*--------------------------------------------------------------------------
  * Stats struct
@@ -111,6 +132,7 @@ typedef struct Stats_struct
    int counter;        /* Current entry index */
    int reps;           /* Current repetition counter */
    int ls_counter;     /* Linear system counter (increments on "matrix" annotation) */
+   int solve_end;      /* One past the last entry with a solve annotation */
    int matrix_counter; /* Counter value when last "matrix" annotation was called */
    int num_reps;       /* Number of repetitions per linear system */
    int num_systems;    /* Number of linear systems (-1 if unknown) */
@@ -119,18 +141,7 @@ typedef struct Stats_struct
    AnnotationContext level_stack[STATS_MAX_LEVELS];
    int               level_depth; /* Current depth in hierarchy (0 = no active levels) */
 
-   /* Timing arrays (indexed by counter) */
-   double *matrix;      /* Matrix assembly time */
-   double *rhs;         /* RHS assembly time */
-   double *dofmap;      /* DOF map setup time */
-   double *prec;        /* Preconditioner setup time */
-   double *solve;       /* Linear solver time */
-   double *rrnorms;     /* Relative residual norms */
-   double *r0norms;     /* Initial residual norms (absolute) */
-   int    *iters;       /* Iteration counts */
-   int    *entry_ls_id; /* Linear system id per entry (for build-time printing) */
-   char *
-      entry_paths; /* Packed per-entry path labels (capacity * STATS_PATH_LABEL_LENGTH) */
+   StatsEntry *entries;
 
    /* Global timers */
    double initialize;
@@ -149,8 +160,9 @@ typedef struct Stats_struct
    LevelEntry *level_entries[STATS_MAX_LEVELS];  /* Array of entries per level */
 
    /* Current state per level */
-   int level_active;                        /* Bitmask: which levels are active */
-   int level_current_id[STATS_MAX_LEVELS];  /* Current entry ID per level */
+   int level_active;                       /* Bitmask: which levels are active */
+   int level_current_id[STATS_MAX_LEVELS]; /* Current entry ID per level */
+   int level_system_start[STATS_MAX_LEVELS];
    int level_solve_start[STATS_MAX_LEVELS]; /* Solve index when level began */
 
    /* Solve-entry context injected by orchestrating code before solve begin */

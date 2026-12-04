@@ -16,8 +16,9 @@ Prerequisites
 -------------
 
 - `CMake <https://cmake.org/>`_ 3.23 or newer.
-- `hypre <https://github.com/hypre-space/hypre>`_ 2.20.0 or newer. Alternatively, CMake
-  can fetch and build HYPRE.
+- An MPI implementation and an MPI-enabled build of
+  `hypre <https://github.com/hypre-space/hypre>`_ 2.20.0 or newer. CMake can also
+  fetch and build HYPRE against the selected MPI implementation.
 
 Windows builds support MSVC, clang-cl, and MinGW-w64 with Microsoft MPI. Install
 the Microsoft MPI SDK and runtime, CMake, and the chosen compiler toolchain.

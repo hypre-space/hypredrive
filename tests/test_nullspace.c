@@ -11,6 +11,9 @@
 #include "internal/linsys.h"
 #include "object.h"
 #include "test_helpers.h"
+#ifdef HYPRE_COMPLEX
+#include <complex.h>
+#endif
 
 static HYPREDRV_t
 create_mode_object(MPI_Comm comm, int device, HYPRE_BigInt first, int count)
@@ -34,7 +37,7 @@ create_mode_object(MPI_Comm comm, int device, HYPRE_BigInt first, int count)
    {
       HYPRE_BigInt row = first + i;
       HYPRE_Int    one = 1;
-      HYPRE_Real   val = 1.0;
+      HYPRE_Complex val = 1.0;
       ASSERT_EQ(HYPRE_IJMatrixSetValues(matrix, 1, &one, &row, &row, &val), 0);
    }
    ASSERT_EQ(HYPRE_IJMatrixAssemble(matrix), 0);
@@ -86,8 +89,8 @@ test_failed_replacement_preserves_modes(void)
    ASSERT_PTR_EQ(obj->vec_nn, near_modes);
 
    HYPRE_Complex *orthogonal = hypredrv_IJVectorData(exact, HYPRE_MEMORY_HOST);
-   ASSERT_EQ_DOUBLE((double)orthogonal[0], 1.0 / sqrt(5.0), 1e-12);
-   ASSERT_EQ_DOUBLE((double)orthogonal[1], 2.0 / sqrt(5.0), 1e-12);
+   ASSERT_EQ_DOUBLE((double)orthogonal[0], 1.0 / sqrt(5.0), TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE((double)orthogonal[1], 2.0 / sqrt(5.0), TEST_REAL_TOL);
    /* Replacement may read from the object's currently installed storage. */
    ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, orthogonal), ERROR_NONE);
    HYPRE_Complex *existing = hypredrv_IJVectorData(near_modes, HYPRE_MEMORY_HOST);
@@ -95,6 +98,14 @@ test_failed_replacement_preserves_modes(void)
    existing = hypredrv_IJVectorData(obj->vec_nn, HYPRE_MEMORY_HOST);
    ASSERT_EQ_DOUBLE((double)existing[0], 1.0, 0.0);
    ASSERT_EQ_DOUBLE((double)existing[1], 2.0, 0.0);
+   const HYPRE_Complex scales[] = {1e-30, 1e30};
+   for (size_t i = 0; i < sizeof(scales) / sizeof(scales[0]); i++)
+   {
+      HYPRE_Complex scaled[] = {scales[i], 3 * scales[i]};
+      ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, scaled), ERROR_NONE);
+      orthogonal = hypredrv_IJVectorData(obj->vec_ns, HYPRE_MEMORY_HOST);
+      ASSERT_EQ_DOUBLE(orthogonal[1], 3.0 / sqrt(10.0), TEST_REAL_TOL);
+   }
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 }
 
@@ -168,9 +179,24 @@ test_storage_copy_and_projection(void)
       hypredrv_LinearSystemProjectOutNullSpace(obj->vec_ns, components, vector);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       HYPRE_Complex *projected = hypredrv_IJVectorData(vector, HYPRE_MEMORY_HOST);
-      ASSERT_EQ_DOUBLE((double)(projected[0] + 2.0 * projected[1]), 0.0, 1e-12);
+      ASSERT_EQ_DOUBLE((double)(projected[0] + 2.0 * projected[1]), 0.0, TEST_REAL_TOL);
       if (components == 2)
-         ASSERT_EQ_DOUBLE((double)(3.0 * projected[0] + projected[1]), 0.0, 1e-12);
+         ASSERT_EQ_DOUBLE((double)(3.0 * projected[0] + projected[1]), 0.0,
+                          TEST_REAL_TOL);
+#ifdef HYPRE_COMPLEX
+      const HYPRE_Complex complex_mode[] = {I, 1.0};
+      ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, complex_mode), ERROR_NONE);
+      ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)native, 1.0), 0);
+      hypredrv_LinearSystemProjectOutNullSpace(obj->vec_ns, 1, vector);
+      projected = hypredrv_IJVectorData(vector, HYPRE_MEMORY_HOST);
+      ASSERT_EQ_DOUBLE(cabs(projected[0] - (0.5 - 0.5 * I)), 0.0, TEST_REAL_TOL);
+      ASSERT_EQ_DOUBLE(cabs(projected[1] - (0.5 + 0.5 * I)), 0.0, TEST_REAL_TOL);
+      double norm;
+      hypredrv_LinearSystemComputeVectorNorm(vector, "L1", &norm);
+      ASSERT_EQ_DOUBLE(norm, sqrt(2.0), TEST_REAL_TOL);
+      hypredrv_LinearSystemComputeVectorNorm(vector, "Linf", &norm);
+      ASSERT_EQ_DOUBLE(norm, sqrt(0.5), TEST_REAL_TOL);
+#endif
       ASSERT_EQ(HYPRE_IJVectorDestroy(vector), 0);
 
       ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 1, NULL), ERROR_NONE);
@@ -285,7 +311,7 @@ test_distributed_validation_and_empty_rank(void)
       double local_dot  = count ? (double)(projected[0] + 2.0 * projected[1]) : 0.0;
       double global_dot = 0.0;
       MPI_Allreduce(&local_dot, &global_dot, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-      ASSERT_EQ_DOUBLE(global_dot, 0.0, 1e-12);
+      ASSERT_EQ_DOUBLE(global_dot, 0.0, TEST_REAL_TOL);
       ASSERT_EQ(HYPRE_IJVectorDestroy(vector), 0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 0, 0, NULL), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);

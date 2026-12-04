@@ -614,7 +614,7 @@ test_failed_array_updates_preserve_borrowed_handles(void)
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    HYPRE_Complex actual = 0.0;
    ASSERT_EQ(HYPRE_IJVectorGetValues(rhs, 1, &col, &actual), 0);
-   ASSERT_EQ_DOUBLE(actual, value, 1e-12);
+   ASSERT_EQ(actual, (HYPRE_Complex)value);
    HYPRE_IJVectorDestroy(rhs);
    HYPRE_IJMatrixDestroy(matrix);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);

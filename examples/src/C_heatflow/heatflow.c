@@ -133,16 +133,16 @@ typedef struct
 typedef struct
 {
    int         n[3];       /* owned nodes per direction */
-   double     *ext;        /* (n[0]+2) x (n[1]+2) x (n[2]+2) values, x fastest */
+   HYPRE_Real *ext;        /* (n[0]+2) x (n[1]+2) x (n[2]+2) values, x fastest */
    int         nbrs[27];   /* neighbor rank, or MPI_PROC_NULL */
    int         counts[27]; /* values exchanged with each neighbor */
-   double     *send_bufs[27];
-   double     *recv_bufs[27];
+   HYPRE_Real *send_bufs[27];
+   HYPRE_Real *recv_bufs[27];
    MPI_Request reqs[52];
 } GhostData3D;
 
 /* Ghosted value at local node (i,j,k); each index may be -1 or n (halo) */
-static inline double
+static inline HYPRE_Real
 GhostAt(const GhostData3D *g, int i, int j, int k)
 {
    return g->ext[((k + 1) * (g->n[1] + 2) + (j + 1)) * (g->n[0] + 2) + (i + 1)];
@@ -178,7 +178,7 @@ int  CreateDistMesh(MPI_Comm, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_
 int  DestroyDistMesh(DistMesh **);
 int  CreateGhostData3D(DistMesh *, GhostData3D **);
 int  DestroyGhostData3D(GhostData3D **);
-int  ExchangeScalarGhosts(DistMesh *, double *, GhostData3D *);
+int  ExchangeScalarGhosts(DistMesh *, HYPRE_Real *, GhostData3D *);
 int  BuildNonlinearSystem_Heat(HYPREDRV_t, DistMesh *, HeatParams *, HYPRE_IJMatrix *,
                                HYPRE_IJVector *, double *, double, GhostData3D *,
                                GhostData3D *);
@@ -647,7 +647,7 @@ SlabRange(int d, int n, int is_send, int *lo, int *hi)
 
 /* Pack (is_send) or unpack the slab for neighbor direction q */
 static void
-SlabCopy(GhostData3D *g, int q, int is_send, double *buf)
+SlabCopy(GhostData3D *g, int q, int is_send, HYPRE_Real *buf)
 {
    int d[3] = {q % 3 - 1, (q / 3) % 3 - 1, q / 9 - 1};
    int lo[3], hi[3], m = 0;
@@ -656,7 +656,7 @@ SlabCopy(GhostData3D *g, int q, int is_send, double *buf)
       for (int j = lo[1]; j < hi[1]; j++)
          for (int i = lo[0]; i < hi[0]; i++)
          {
-            double *v =
+            HYPRE_Real *v =
                &g->ext[((k + 1) * (g->n[1] + 2) + (j + 1)) * (g->n[0] + 2) + (i + 1)];
             if (is_send) buf[m++] = *v;
             else *v = buf[m++];
@@ -668,9 +668,9 @@ CreateGhostData3D(DistMesh *mesh, GhostData3D **ghost_ptr)
 {
    GhostData3D *g = (GhostData3D *)calloc(1, sizeof(GhostData3D));
    for (int t = 0; t < 3; t++) g->n[t] = (int)mesh->nlocal[t];
-   g->ext = (double *)calloc((size_t)(g->n[0] + 2) * (size_t)(g->n[1] + 2) *
-                                (size_t)(g->n[2] + 2),
-                             sizeof(double));
+   g->ext = (HYPRE_Real *)calloc((size_t)(g->n[0] + 2) * (size_t)(g->n[1] + 2) *
+                                    (size_t)(g->n[2] + 2),
+                                 sizeof(HYPRE_Real));
 
    for (int q = 0; q < 27; q++)
    {
@@ -690,8 +690,8 @@ CreateGhostData3D(DistMesh *mesh, GhostData3D **ghost_ptr)
       {
          if (d[t] == 0) g->counts[q] *= g->n[t];
       }
-      g->send_bufs[q] = (double *)malloc((size_t)g->counts[q] * sizeof(double));
-      g->recv_bufs[q] = (double *)malloc((size_t)g->counts[q] * sizeof(double));
+      g->send_bufs[q] = (HYPRE_Real *)malloc((size_t)g->counts[q] * sizeof(HYPRE_Real));
+      g->recv_bufs[q] = (HYPRE_Real *)malloc((size_t)g->counts[q] * sizeof(HYPRE_Real));
    }
 
    *ghost_ptr = g;
@@ -716,7 +716,7 @@ DestroyGhostData3D(GhostData3D **ghost_ptr)
 
 /* Load vec (this rank's nodes, x fastest) into g and fill the halo */
 int
-ExchangeScalarGhosts(DistMesh *mesh, double *vec, GhostData3D *g)
+ExchangeScalarGhosts(DistMesh *mesh, HYPRE_Real *vec, GhostData3D *g)
 {
    int nx = g->n[0], ny = g->n[1], nz = g->n[2];
    int reqc = 0;
@@ -724,21 +724,21 @@ ExchangeScalarGhosts(DistMesh *mesh, double *vec, GhostData3D *g)
    for (int k = 0; k < nz; k++)
       for (int j = 0; j < ny; j++)
          memcpy(&g->ext[((k + 1) * (ny + 2) + (j + 1)) * (nx + 2) + 1],
-                &vec[(k * ny + j) * nx], (size_t)nx * sizeof(double));
+                &vec[(k * ny + j) * nx], (size_t)nx * sizeof(HYPRE_Real));
 
    /* The neighbor in direction q sends with tag 26 - q (its direction to us) */
    for (int q = 0; q < 27; q++)
    {
       if (g->nbrs[q] == MPI_PROC_NULL) continue;
-      MPI_Irecv(g->recv_bufs[q], g->counts[q], MPI_DOUBLE, g->nbrs[q], 26 - q,
+      MPI_Irecv(g->recv_bufs[q], g->counts[q], HYPRE_MPI_REAL, g->nbrs[q], 26 - q,
                 mesh->cart_comm, &g->reqs[reqc++]);
    }
    for (int q = 0; q < 27; q++)
    {
       if (g->nbrs[q] == MPI_PROC_NULL) continue;
       SlabCopy(g, q, 1, g->send_bufs[q]);
-      MPI_Isend(g->send_bufs[q], g->counts[q], MPI_DOUBLE, g->nbrs[q], q, mesh->cart_comm,
-                &g->reqs[reqc++]);
+      MPI_Isend(g->send_bufs[q], g->counts[q], HYPRE_MPI_REAL, g->nbrs[q], q,
+                mesh->cart_comm, &g->reqs[reqc++]);
    }
    MPI_Waitall(reqc, g->reqs, MPI_STATUSES_IGNORE);
 
@@ -1662,7 +1662,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                "format=\"ascii\">\n          ");
    for (int i = 0; i < nxg; i++)
    {
-      fprintf(fp, "%.15g ", (ix0 - ofi + i) * p->L[0] * gs[0]);
+      fprintf(fp, "%.15g ", (double)((ix0 - ofi + i) * p->L[0] * gs[0]));
       if ((i + 1) % 8 == 0) fprintf(fp, "\n          ");
    }
    fprintf(fp, "\n        </DataArray>\n");
@@ -1671,7 +1671,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                "format=\"ascii\">\n          ");
    for (int j = 0; j < nyg; j++)
    {
-      fprintf(fp, "%.15g ", (iy0 - ofj + j) * p->L[1] * gs[1]);
+      fprintf(fp, "%.15g ", (double)((iy0 - ofj + j) * p->L[1] * gs[1]));
       if ((j + 1) % 8 == 0) fprintf(fp, "\n          ");
    }
    fprintf(fp, "\n        </DataArray>\n");
@@ -1680,7 +1680,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                "format=\"ascii\">\n          ");
    for (int k = 0; k < nzg; k++)
    {
-      fprintf(fp, "%.15g ", (iz0 - ofk + k) * p->L[2] * gs[2]);
+      fprintf(fp, "%.15g ", (double)((iz0 - ofk + k) * p->L[2] * gs[2]));
       if ((k + 1) % 8 == 0) fprintf(fp, "\n          ");
    }
    fprintf(fp, "\n        </DataArray>\n");
@@ -1698,7 +1698,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
             for (int i = 0; i < nxg; i++)
             {
                int idx = k * nyg * nxg + j * nxg + i;
-               fprintf(fp, "%.15g ", ext_T[idx]);
+               fprintf(fp, "%.15g ", (double)ext_T[idx]);
                if ((++cnt) % 8 == 0) fprintf(fp, "\n          ");
             }
       fprintf(fp, "\n        </DataArray>\n");
@@ -1727,7 +1727,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                for (int i = 0; i < nxg; i++)
                {
                   int idx = k * nyg * nxg + j * nxg + i;
-                  fprintf(fp, "%.15g ", T_exact[idx]);
+                  fprintf(fp, "%.15g ", (double)T_exact[idx]);
                   if ((++cnt) % 8 == 0) fprintf(fp, "\n          ");
                }
          fprintf(fp, "\n        </DataArray>\n");
@@ -1743,7 +1743,8 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                for (int i = 0; i < nxg; i++)
                {
                   int idx = k * nyg * nxg + j * nxg + i;
-                  fprintf(fp, "%.15g %.15g %.15g ", qx[idx], qy[idx], qz[idx]);
+                  fprintf(fp, "%.15g %.15g %.15g ", (double)qx[idx], (double)qy[idx],
+                          (double)qz[idx]);
                   if ((++cnt) % 3 == 0) fprintf(fp, "\n          ");
                }
          fprintf(fp, "\n        </DataArray>\n");
@@ -1797,46 +1798,34 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
       fprintf(fp, "  <AppendedData encoding=\"raw\">\n   _");
 
       fwrite(&bytes_T, sizeof(bytes_T), 1, fp);
-      for (int k = 0; k < nzg; k++)
-         for (int j = 0; j < nyg; j++)
-            for (int i = 0; i < nxg; i++)
-            {
-               int    idx = k * nyg * nxg + j * nxg + i;
-               double tv  = ext_T[idx];
-               fwrite(&tv, sizeof(double), 1, fp);
-            }
+      for (int i = 0; i < npts; i++)
+      {
+         double temperature = (double)ext_T[i];
+         fwrite(&temperature, sizeof(temperature), 1, fp);
+      }
       fwrite(&bytes_k, sizeof(bytes_k), 1, fp);
-      for (int k = 0; k < nzg; k++)
-         for (int j = 0; j < nyg; j++)
-            for (int i = 0; i < nxg; i++)
-            {
-               int    idx = k * nyg * nxg + j * nxg + i;
-               double kv  = p->k0 * safe_exp(p->beta * ext_T[idx]);
-               fwrite(&kv, sizeof(double), 1, fp);
-            }
+      for (int i = 0; i < npts; i++)
+      {
+         double conductivity = (double)(p->k0 * safe_exp(p->beta * ext_T[i]));
+         fwrite(&conductivity, sizeof(conductivity), 1, fp);
+      }
       if (include_exact)
       {
          fwrite(&bytes_exact, sizeof(bytes_exact), 1, fp);
-         for (int k = 0; k < nzg; k++)
-            for (int j = 0; j < nyg; j++)
-               for (int i = 0; i < nxg; i++)
-               {
-                  int idx = k * nyg * nxg + j * nxg + i;
-                  fwrite(&T_exact[idx], sizeof(double), 1, fp);
-               }
+         for (int i = 0; i < npts; i++)
+         {
+            double exact = (double)T_exact[i];
+            fwrite(&exact, sizeof(exact), 1, fp);
+         }
       }
       if (include_flux)
       {
          fwrite(&bytes_q, sizeof(bytes_q), 1, fp);
-         for (int k = 0; k < nzg; k++)
-            for (int j = 0; j < nyg; j++)
-               for (int i = 0; i < nxg; i++)
-               {
-                  int idx = k * nyg * nxg + j * nxg + i;
-                  fwrite(&qx[idx], sizeof(double), 1, fp);
-                  fwrite(&qy[idx], sizeof(double), 1, fp);
-                  fwrite(&qz[idx], sizeof(double), 1, fp);
-               }
+         for (int i = 0; i < npts; i++)
+         {
+            double flux[3] = {(double)qx[i], (double)qy[i], (double)qz[i]};
+            fwrite(flux, sizeof(*flux), 3, fp);
+         }
       }
       fprintf(fp, "\n  </AppendedData>\n");
       fprintf(fp, "</VTKFile>\n");
@@ -1895,26 +1884,28 @@ main(int argc, char *argv[])
       printf("=====================================================\n");
       printf("       3D Nonlinear Heat Flow Problem Setup\n");
       printf("=====================================================\n");
-      printf("Domain dimensions:       %.2f x %.2f x %.2f\n", params.L[0], params.L[1],
-             params.L[2]);
+      printf("Domain dimensions:       %.2f x %.2f x %.2f\n", (double)params.L[0],
+             (double)params.L[1], (double)params.L[2]);
       printf("Grid dimensions (nodes): %d x %d x %d\n", (int)params.N[0],
              (int)params.N[1], (int)params.N[2]);
       printf("Processor topology:      %d x %d x %d\n", (int)params.P[0],
              (int)params.P[1], (int)params.P[2]);
-      printf("Material (rho, cp):      (%.2e, %.2e)\n", params.rho, params.cp);
-      printf("Material (k0, beta):     (%.2e, %.2e)\n", params.k0, params.beta);
+      printf("Material (rho, cp):      (%.2e, %.2e)\n", (double)params.rho,
+             (double)params.cp);
+      printf("Material (k0, beta):     (%.2e, %.2e)\n", (double)params.k0,
+             (double)params.beta);
       /* Characteristic Fourier number (based on k0) using precomputed h_min */
       {
          HYPRE_Real Fo = params.alpha0 * params.dt / (params.hmin * params.hmin);
-         printf("Fourier number (Fo):     %.2e\n", Fo);
+         printf("Fourier number (Fo):     %.2e\n", (double)Fo);
       }
       printf("Boundary conditions:     T=0 at y=0, insulated elsewhere\n");
-      printf("Time step:               %.2e\n", params.dt);
-      printf("Final time:              %.2e\n", params.tf);
+      printf("Time step:               %.2e\n", (double)params.dt);
+      printf("Final time:              %.2e\n", (double)params.tf);
       printf("Adaptive time stepping:  %s\n", params.adaptive_dt ? "true" : "false");
       if (params.max_cfl > 0.0)
       {
-         printf("Maximum CFL:             %.1f\n", params.max_cfl);
+         printf("Maximum CFL:             %.1f\n", (double)params.max_cfl);
       }
       if (params.visualize)
       {
@@ -2115,8 +2106,8 @@ main(int argc, char *argv[])
             {
                printf("Time step: %3d | Time: %.4e [s] | Fo=%.2e | NL: %2d | Lin: %3d | "
                       "Linf(dT)=%.2e  L2(R)=%.2e  L2(Err)=%.6e | E=%.6e dE=%10.3e\n",
-                      t_step + 1, current_time, Fo, newton_iter + 1, num_iterations,
-                      delta_inf, rnorm, L2_err_inline, energy_now, dE);
+                      t_step + 1, current_time, (double)Fo, newton_iter + 1,
+                      num_iterations, delta_inf, rnorm, L2_err_inline, energy_now, dE);
             }
             energy_prev = energy_now;
          }

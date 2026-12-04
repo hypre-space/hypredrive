@@ -946,7 +946,8 @@ vtk_write_piece(const char *fname, const HYPRE_Int ext[6], const HYPRE_Real sp[3
            "  <ImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" Origin=\"0 0 0\" "
            "Spacing=\"%.17g %.17g %.17g\">\n",
            (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
-           (long long)ext[4], (long long)ext[5], sp[0], sp[1], sp[2]);
+           (long long)ext[4], (long long)ext[5], (double)sp[0], (double)sp[1],
+           (double)sp[2]);
    fprintf(fp, "    <Piece Extent=\"%lld %lld %lld %lld %lld %lld\">\n",
            (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
            (long long)ext[4], (long long)ext[5]);
@@ -983,8 +984,8 @@ vtk_write_master(const char *fname, const char *piece_base, const MaxwellMesh *m
            "  <PImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" Origin=\"0 0 0\" "
            "Spacing=\"%.17g %.17g %.17g\" GhostLevel=\"0\">\n",
            (long long)whole[0], (long long)whole[1], (long long)whole[2],
-           (long long)whole[3], (long long)whole[4], (long long)whole[5], sp[0], sp[1],
-           sp[2]);
+           (long long)whole[3], (long long)whole[4], (long long)whole[5], (double)sp[0],
+           (double)sp[1], (double)sp[2]);
    fprintf(
       fp,
       "    <PCellData Vectors=\"solution\" Scalars=\"magnitude\">\n"
@@ -1147,8 +1148,9 @@ main(int argc, char *argv[])
       printf("  procs        : %d x %d x %d\n", (int)params.P[0], (int)params.P[1],
              (int)params.P[2]);
       printf("  global edges : %lld\n", (long long)mesh->num_edges_global);
-      printf("  frequency    : kappa = %g * pi\n", params.freq);
-      printf("  coefficients : muinv = %g, sigma = %g\n\n", params.muinv, params.sigma);
+      printf("  frequency    : kappa = %g * pi\n", (double)params.freq);
+      printf("  coefficients : muinv = %g, sigma = %g\n\n", (double)params.muinv,
+             (double)params.sigma);
    }
 
    BuildMaxwellSystem(mesh, &params, comm, &A, &b, &G, coord, &xref);
@@ -1196,7 +1198,8 @@ main(int argc, char *argv[])
       HYPRE_Real rel = (glob[1] > 0.0) ? sqrt(glob[0] / glob[1]) : sqrt(glob[0]);
       if (!myid)
       {
-         printf("\nDiscretization error (relative l2 over edge DOFs): %.6e\n", rel);
+         printf("\nDiscretization error (relative l2 over edge DOFs): %.6e\n",
+                (double)rel);
       }
 
       if (params.vtk_file)

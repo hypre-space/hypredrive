@@ -923,7 +923,7 @@ hypredrv_SolverApply(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b
    }
 
    HYPRE_Int      iters  = 0;
-   HYPRE_Complex  b_norm = NAN, r_norm = NAN, r0_norm = NAN;
+   double         b_norm = NAN, r_norm = NAN, r0_norm = NAN;
    HYPRE_IJVector vec_r = NULL; /* residual work vector shared by both norms */
 
    /* Compute initial residual norm (absolute L2) before timing the solve */

@@ -1023,12 +1023,16 @@ jobs:
   build-and-test-mixedint:
     needs: select
     if: needs.select.outputs.expanded == 'true'
-    name: ubuntu-latest | gcc | mixedint
+    name: ubuntu-latest | gcc | ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [mixedint, bigint, single, long-double]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      HYPRE_VERSION: master
-      BUILD_DIR: build-mixedint
+      HYPRE_VERSION: ${{ matrix.mode == 'mixedint' && 'master' || 'v3.2.1' }}
+      BUILD_DIR: build-${{ matrix.mode }}
     steps:
       - uses: actions/checkout@v6
 
@@ -1051,10 +1055,10 @@ jobs:
           # PR runs restore master's cache but do not add per-run entries to the
           # repository cache quota.
           save: ${{ github.ref == 'refs/heads/master' }}
-          key: ${{ runner.os }}-mixedint-${{ github.sha }}
+          key: ${{ runner.os }}-${{ matrix.mode }}-${{ github.sha }}
           # ccache-action appends '-' to each restore key itself.
           restore-keys: |
-            ${{ runner.os }}-mixedint
+            ${{ runner.os }}-${{ matrix.mode }}
 
       - name: Cache datasets
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -1062,7 +1066,7 @@ jobs:
           path: data
           key: datasets-v3-full-${{ hashFiles('cmake/HYPREDRV_Data.cmake') }}
 
-      - name: Build HYPRE (mixedint)
+      - name: Build HYPRE (${{ matrix.mode }})
         id: build-hypre
         uses: ./.github/actions/build-hypre
         with:
@@ -1070,10 +1074,13 @@ jobs:
           compiler: gcc
           build_type: 'Debug'
           hypre_shared_libs: 'ON'
-          hypre_mixedint: 'ON'
+          hypre_mixedint: ${{ matrix.mode == 'mixedint' && 'ON' || 'OFF' }}
+          hypre_bigint: ${{ matrix.mode == 'bigint' && 'ON' || 'OFF' }}
+          hypre_single: ${{ matrix.mode == 'single' && 'ON' || 'OFF' }}
+          hypre_long_double: ${{ matrix.mode == 'long-double' && 'ON' || 'OFF' }}
           os: ubuntu-latest
 
-      - name: Configure hypredrive (mixedint)
+      - name: Configure hypredrive (${{ matrix.mode }})
         run: |
           set -euxo pipefail
           cmake -S . -B $BUILD_DIR -G Ninja \
