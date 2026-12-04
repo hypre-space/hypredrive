@@ -779,6 +779,29 @@ hypredrv_PathIsUnderRoot(const char *path, const char *root)
            ) != 0;
 }
 
+static size_t
+ConvertDoubleCoefficients(const double *in, HYPRE_Complex *out, size_t count)
+{
+   size_t i = 0;
+   if ((const void *)in == (const void *)out)
+   {
+      while (i < count && hypredrv_DoubleIsFinite(in[i]))
+      {
+         i++;
+      }
+      return i;
+   }
+
+   for (; i < count && hypredrv_DoubleIsFinite(in[i]); i++)
+   {
+#ifdef HYPRE_SINGLE
+      if (in[i] > HYPRE_REAL_MAX || in[i] < -HYPRE_REAL_MAX) break;
+#endif
+      out[i] = (HYPRE_Complex)in[i];
+   }
+   return i;
+}
+
 /* Validate stored coefficients and replace the owned buffer only when the
  * native representation differs. On failure the caller still owns *data. */
 bool
@@ -814,24 +837,7 @@ hypredrv_ConvertCoefficients(void **data, uint64_t vsize, uint64_t count,
 #endif
    else
    {
-      const double *in = (const double *)src;
-      if (src == (const void *)out)
-      {
-         while (i < (size_t)count && hypredrv_DoubleIsFinite(in[i]))
-         {
-            i++;
-         }
-      }
-      else
-      {
-         for (; i < (size_t)count && hypredrv_DoubleIsFinite(in[i]); i++)
-         {
-#ifdef HYPRE_SINGLE
-            if (in[i] > HYPRE_REAL_MAX || in[i] < -HYPRE_REAL_MAX) break;
-#endif
-            out[i] = (HYPRE_Complex)in[i];
-         }
-      }
+      i = ConvertDoubleCoefficients(src, out, (size_t)count);
    }
    if (i < (size_t)count)
    {
