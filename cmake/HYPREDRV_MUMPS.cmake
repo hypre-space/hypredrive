@@ -47,6 +47,24 @@ if(HYPREDRV_BUILD_MUMPS)
     set(MUMPS_matlab OFF CACHE BOOL "Build MUMPS Matlab interface" FORCE)
     set(MUMPS_gpu OFF CACHE BOOL "Build MUMPS GPU support" FORCE)
     set(MUMPS_xkblas OFF CACHE BOOL "Build MUMPS xKBLAS" FORCE)
+    if(MUMPS_gpu)
+        # MUMPS 5.9.2 wraps the pthread init and join calls of its GPU pinning
+        # thread in assert(). NDEBUG builds skip them, free the request queue
+        # while the thread still runs and crash at exit. Keep these asserts.
+        set(_mumps_register_c "${mumps_upstream_SOURCE_DIR}/src/mumps_register_thread.c")
+        if(EXISTS "${_mumps_register_c}")
+            file(READ "${_mumps_register_c}" _mumps_register_text)
+            if(NOT _mumps_register_text MATCHES "hypredrive: keep pthread asserts")
+                string(REPLACE "#include <assert.h>"
+                    "#undef NDEBUG /* hypredrive: keep pthread asserts */\n#include <assert.h>"
+                    _mumps_register_patched "${_mumps_register_text}")
+                if(_mumps_register_patched STREQUAL _mumps_register_text)
+                    message(FATAL_ERROR "Could not patch ${_mumps_register_c}")
+                endif()
+                file(WRITE "${_mumps_register_c}" "${_mumps_register_patched}")
+            endif()
+        endif()
+    endif()
     _hypredrv_set_cache_bool_default(MUMPS_pord ON "Build bundled PORD ordering")
     _hypredrv_set_cache_bool_default(MUMPS_metis OFF "Enable externally installed METIS")
     _hypredrv_set_cache_bool_default(MUMPS_parmetis OFF "Enable externally installed ParMETIS")
