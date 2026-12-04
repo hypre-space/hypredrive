@@ -10,6 +10,7 @@
 #include <fenv.h>
 #include "_hypre_parcsr_mv.h"
 #include "internal/stats.h"
+#include "internal/utils.h"
 #include "logging.h"
 
 typedef struct
@@ -22,7 +23,7 @@ typedef struct
    DirectMatrix         key;
    double              *rhs, *solution;
    unsigned long        analyses, factorizations, applies, hits, fallbacks;
-   bool                 factors_valid, ready;
+   bool                 factors_valid, ready, device;
 } DirectContext;
 
 bool
@@ -73,6 +74,21 @@ hypredrv_DirectParseCommon(DirectOptions *options, YAMLnode *node, bool allow_or
    hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
    hypredrv_ErrorMsgAdd("Invalid direct solver %s: '%s'", node->key, node->val);
    return false;
+}
+
+/* Report hypre's current execution policy. Nested solvers have no driver
+ * object, so the global policy that hypredrive applies before every solver
+ * operation is the shared source for top-level and nested direct solvers. */
+static bool
+DirectDevicePolicy(void)
+{
+#if defined(HYPRE_USING_GPU) && HYPRE_CHECK_MIN_VERSION(22100, 0)
+   HYPRE_ExecutionPolicy policy = HYPRE_EXEC_HOST;
+   HYPRE_GetExecutionPolicy(&policy);
+   return policy == HYPRE_EXEC_DEVICE;
+#else
+   return false;
+#endif
 }
 
 /* Native factorization may encounter a zero pivot before returning its status.
@@ -329,9 +345,16 @@ DirectPack(hypre_ParCSRMatrix *A, DirectMatrix *out)
 }
 
 static DirectAction
-DirectChooseAction(DirectContext *ctx, const DirectMatrix *candidate, const char **reason)
+DirectChooseAction(DirectContext *ctx, const DirectMatrix *candidate, bool device,
+                   const char **reason)
 {
    if (ctx->reuse == DIRECT_REUSE_NONE || !ctx->factors_valid) return DIRECT_FRESH;
+   /* Accelerator offload is fixed at analysis (MUMPS ICNTL(51)). */
+   if (!hypredrv_DirectCollectiveOK(ctx->comm, ctx->device == device))
+   {
+      *reason = "execution policy changed";
+      return DIRECT_FRESH;
+   }
 
    const DirectMatrix *key = &ctx->key;
    bool                same_graph =
@@ -450,7 +473,8 @@ hypredrv_DirectSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
 
    static const char *actions[] = {"fresh analysis and factorization", "ordering reuse",
                                    "symbolic reuse", "factor reuse"};
-   DirectAction       action    = DirectChooseAction(ctx, &packed, &reason);
+   bool               device    = DirectDevicePolicy();
+   DirectAction       action    = DirectChooseAction(ctx, &packed, device, &reason);
    if (reason) ctx->fallbacks++;
    if (action != DIRECT_FRESH) ctx->hits++;
    if (action != DIRECT_KEEP)
@@ -469,12 +493,13 @@ hypredrv_DirectSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
       if (!DirectHoldExceptions(ctx->comm, &env)) goto fail;
       HYPREDRV_ANNOTATE_REGION_BEGIN("%s %s", ctx->backend->name, actions[action]);
       bool native_ok =
-         ctx->backend->setup(&ctx->native, ctx->comm, ctx->args, &packed, action);
+         ctx->backend->setup(&ctx->native, ctx->comm, ctx->args, &packed, action, device);
       HYPREDRV_ANNOTATE_REGION_END("%s %s", ctx->backend->name, actions[action]);
       fesetenv(&env);
       if (!hypredrv_DirectCollectiveOK(comm, native_ok)) goto fail;
       if (action == DIRECT_FRESH) ctx->analyses++;
       ctx->factorizations++;
+      ctx->device = device;
       DirectMatrixFree(&ctx->key);
       ctx->key = packed;
       packed   = (DirectMatrix){0};

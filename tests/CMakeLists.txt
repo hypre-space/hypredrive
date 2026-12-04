@@ -255,5 +255,12 @@ if(HYPREDRV_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_MUMPS)
         add_executable_test(direct_mpi_${_ranks}proc test_direct_mpi ${_ranks} RUN_SERIAL)
         set_tests_properties(direct_mpi_${_ranks}proc PROPERTIES TIMEOUT 90)
         set_property(TEST direct_mpi_${_ranks}proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+        if(_hypredrv_gpu_enabled)
+            add_executable_test(direct_device_mpi_${_ranks}proc test_direct_mpi ${_ranks}
+                RUN_SERIAL ARGS --device)
+            set_tests_properties(direct_device_mpi_${_ranks}proc PROPERTIES TIMEOUT 90)
+            set_property(TEST direct_device_mpi_${_ranks}proc APPEND PROPERTY
+                FAIL_REGULAR_EXPRESSION "FAIL:")
+        endif()
     endforeach()
 endif()

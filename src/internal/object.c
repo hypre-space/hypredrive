@@ -781,10 +781,12 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation operation,
 #ifdef HYPRE_USING_GPU
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
 #endif
-   if (direct)
-      return !hypredrv_SolverValidateDirectSystem(hypredrv->solver, matrix, rhs, solution,
-                                                  apply);
+   if (direct && !hypredrv_SolverValidateDirectSystem(hypredrv->solver, matrix, rhs,
+                                                      solution, apply))
+      return true;
 #ifdef HYPRE_USING_GPU
+   /* Direct solvers stage their own host copies, but the residual check and
+    * deferred scaling run hypre kernels on A, b and x after the solve. */
    HYPRE_MemoryLocation location =
       hypredrv->iargs->general.exec_policy ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST;
    if (matrix) hypredrv_IJMatrixMigrate(matrix, location);

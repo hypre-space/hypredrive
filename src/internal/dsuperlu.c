@@ -328,7 +328,7 @@ DSuperLUGrid(MPI_Comm comm, const DSuperLU_args *args, int *nprow, int *npcol)
 }
 
 static void
-DSuperLUOptions(DSuperLUState *state, const DSuperLU_args *args)
+DSuperLUOptions(DSuperLUState *state, const DSuperLU_args *args, bool device)
 {
    static const colperm_t columns[] = {NATURAL, MMD_ATA,         MMD_AT_PLUS_A,
                                        COLAMD,  METIS_AT_PLUS_A, PARMETIS};
@@ -355,9 +355,11 @@ DSuperLUOptions(DSuperLUState *state, const DSuperLU_args *args)
       state->options.IterRefine = args->iterative_refinement ? SLU_DOUBLE : NOREFINE;
    state->print_statistics = state->options.PrintStat == YES;
    /* The native driver prints directly to stdout. Report its statistics through
-    * hypredrive logging and keep accelerator offload disabled for this adapter. */
-   state->options.PrintStat           = NO;
-   state->options.superlu_acc_offload = 0;
+    * hypredrive logging instead. */
+   state->options.PrintStat = NO;
+   /* GPU builds offload Schur-complement updates under a device execution policy.
+    * The SUPERLU_ACC_OFFLOAD environment variable still overrides this choice. */
+   state->options.superlu_acc_offload = device ? 1 : 0;
 }
 
 static bool
@@ -393,7 +395,7 @@ DSuperLUStatistics(DSuperLUState *state, MPI_Comm comm, const char *phase)
 
 static bool
 DSuperLUSetup(void **state_ptr, MPI_Comm comm, const void *options,
-              const DirectMatrix *matrix, DirectAction action)
+              const DirectMatrix *matrix, DirectAction action, bool device)
 {
    const DSuperLU_args *args  = options;
    int                  nprow = 0, npcol = 0;
@@ -416,13 +418,27 @@ DSuperLUSetup(void **state_ptr, MPI_Comm comm, const void *options,
       state      = hypredrv_Calloc(1, sizeof(*state), "SuperLU_DIST state");
       *state_ptr = state;
       if (!hypredrv_DirectCollectiveOK(comm, state != NULL)) return false;
-      DSuperLUOptions(state, args);
+      DSuperLUOptions(state, args, device);
 #ifdef GPU_ACC
-      valid = get_acc_offload(&state->options) == 0 && get_acc_solve() == 0;
+      /* The GPU triangular solve (SUPERLU_ACC_SOLVE) keeps device solve buffers
+       * that pdgssvx releases alongside its own solve finalization. This adapter
+       * finalizes the solve itself, so the triangular solve stays on the host. */
+      valid = !get_acc_solve();
       if (!valid)
-         DSuperLUInvalid("native GPU execution is unsupported by this adapter; "
-                         "SUPERLU_ACC_OFFLOAD and SUPERLU_ACC_SOLVE must be zero");
+         DSuperLUInvalid("SUPERLU_ACC_SOLVE is unsupported; the triangular solve "
+                         "runs on the host");
       if (!hypredrv_DirectCollectiveOK(comm, valid)) return false;
+      if (device || get_acc_offload(&state->options))
+         HYPREDRV_LOG_COMMF(1, comm, "dsuperlu", -1, "GPU offload factorization=%d%s",
+                            get_acc_offload(&state->options),
+                            getenv("SUPERLU_ACC_OFFLOAD")
+                               ? " (SUPERLU_ACC_OFFLOAD overrides the execution policy)"
+                               : "");
+#else
+      if (device)
+         HYPREDRV_LOG_COMMF(1, comm, "dsuperlu", -1,
+                            "GPU offload unavailable: SuperLU_DIST was built without "
+                            "CUDA or HIP; factoring on the host");
 #endif
       int maxsup = sp_ienv_dist(3, &state->options);
       int relax  = sp_ienv_dist(2, &state->options);

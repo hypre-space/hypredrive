@@ -891,8 +891,8 @@ the corresponding CMake option in :doc:`installation`.
          49: 1
 
 The adapters use real double precision, square ParCSR operators with matching
-row and column partitions, and one RHS per apply. They accept device-resident
-input through host staging and perform the factorization and solve on the host.
+row and column partitions, and one RHS per apply. Both libraries take host
+arrays, so the adapters stage device-resident operands through host memory.
 MUMPS ``matrix_type: spd`` and ``matrix_type: symmetric`` use the lower triangle
 of the supplied operator. These choices require a matrix with the specified
 properties. The residual check always uses the full operator.
@@ -953,6 +953,26 @@ Explicit orderings must be available in the installed library. Out-of-core
 paths and prefixes preserve case. For complete null-pivot diagnostics, use
 key ``13: 1`` inside the ``icntl`` mapping to disable the ScaLAPACK root.
 MUMPS distributed RHS mode does not offer native iterative refinement.
+
+With ``general.exec_policy: device``, each adapter enables the native GPU
+offload of a library built with GPU support, and logs the effective setting at
+``HYPREDRV_LOG_LEVEL=1``. A library built without GPU support factors on the
+host. Changing the execution policy discards retained factors.
+
+- SuperLU_DIST offloads Schur-complement updates of the factorization
+  (``superlu_acc_offload``). The native ``SUPERLU_ACC_OFFLOAD`` environment
+  variable overrides the execution policy. The triangular solve runs on the
+  host, and setup rejects ``SUPERLU_ACC_SOLVE=1``. SuperLU_DIST uses the GPU
+  that hypre selected, unless ``SUPERLU_BIND_MPI_GPU`` is set.
+- MUMPS 5.9.0 or later offloads dense factorization kernels to one GPU per MPI
+  process (key ``51: 1`` in ``icntl``). The analysis and solve phases
+  stay on the host. An explicit ``icntl`` value for key ``51`` takes precedence
+  over the execution policy, and ``0`` keeps the factorization on the host. The
+  log reports GPU flops and seconds after each factorization. Both are zero when
+  no front is large enough to offload or MUMPS was built without GPU support. MUMPS 5.9.2 GPU builds compiled with
+  ``NDEBUG`` skip the setup and shutdown of their memory-pinning thread and can
+  crash at exit. The bundled build corrects this. With an external build, use
+  ``51: 0`` until it carries the same correction.
 
 MGR accepts these same method blocks under ``coarsest_level``. Per-level
 ``f_relaxation`` is available with the version of hypre that provides external

@@ -5,6 +5,8 @@
 
 #include "HYPREDRV.h"
 #include "HYPREDRV_config.h"
+#include "_hypre_IJ_mv.h"
+#include "_hypre_parcsr_mv.h"
 #include "object.h"
 
 #include <math.h>
@@ -28,18 +30,77 @@ ExactSolution(HYPRE_BigInt row, int rhs_id)
    return 1.0 + 0.125 * (double)row + rhs_id;
 }
 
+/* Device-located IJ objects read their input arrays on the device. */
+static void *
+StageInput(const void *host, size_t bytes, HYPRE_MemoryLocation location)
+{
+   if (location != HYPRE_MEMORY_DEVICE || !bytes) return (void *)host;
+   void *copy = hypre_TAlloc(char, bytes, HYPRE_MEMORY_DEVICE);
+   hypre_TMemcpy(copy, host, char, bytes, HYPRE_MEMORY_DEVICE, HYPRE_MEMORY_HOST);
+   return copy;
+}
+
+static void
+ReleaseInput(void *staged, const void *host)
+{
+   if (staged != host) hypre_TFree(staged, HYPRE_MEMORY_DEVICE);
+}
+
+static void
+SetMatrixRow(HYPRE_IJMatrix matrix, HYPRE_Int count, HYPRE_BigInt row,
+             const HYPRE_BigInt *columns, const HYPRE_Complex *values)
+{
+   HYPRE_MemoryLocation location = hypre_IJMatrixMemoryLocation((hypre_IJMatrix *)matrix);
+   void                *counts   = StageInput(&count, sizeof(count), location);
+   void                *rows     = StageInput(&row, sizeof(row), location);
+   void *cols = StageInput(columns, (size_t)count * sizeof(*columns), location);
+   void *vals = StageInput(values, (size_t)count * sizeof(*values), location);
+   REQUIRE(!HYPRE_IJMatrixSetValues(matrix, 1, counts, rows, cols, vals));
+   ReleaseInput(counts, &count);
+   ReleaseInput(rows, &row);
+   ReleaseInput(cols, columns);
+   ReleaseInput(vals, values);
+}
+
+static void
+SetVectorValue(HYPRE_IJVector vector, HYPRE_BigInt row, HYPRE_Complex value)
+{
+   HYPRE_MemoryLocation location = hypre_IJVectorMemoryLocation((hypre_IJVector *)vector);
+   void                *index    = StageInput(&row, sizeof(row), location);
+   void                *entry    = StageInput(&value, sizeof(value), location);
+   REQUIRE(!HYPRE_IJVectorSetValues(vector, 1, index, entry));
+   ReleaseInput(index, &row);
+   ReleaseInput(entry, &value);
+}
+
+/* Device execution keeps the system vectors in device memory. */
+static void
+CopyToHost(HYPRE_IJVector vector, HYPRE_Int rows, HYPRE_Complex *host)
+{
+   void *object = NULL;
+   REQUIRE(!HYPRE_IJVectorGetObject(vector, &object) && object);
+   hypre_ParVector *par = (hypre_ParVector *)object;
+   if (rows)
+      hypre_TMemcpy(host, hypre_VectorData(hypre_ParVectorLocalVector(par)),
+                    HYPRE_Complex, rows, HYPRE_MEMORY_HOST,
+                    hypre_ParVectorMemoryLocation(par));
+}
+
 static void
 CheckSolve(HYPREDRV_t obj, HYPRE_BigInt first, HYPRE_Int rows, const HYPRE_Real *expected,
            int rhs_id, bool scaling)
 {
-   HYPRE_Complex       *x, *b;
+   HYPRE_Complex       *x_data, *b_data, x[2], b[2];
    HYPRE_MemoryLocation location;
    int                  iterations = -1, converged = 0;
    double               residual = -1.0, setup_time = -1.0;
 
    REQUIRE(!HYPREDRV_LinearSolverApply(obj));
-   REQUIRE(!HYPREDRV_LinearSystemGetSolutionValues(obj, &x, &location));
-   REQUIRE(!HYPREDRV_LinearSystemGetRHSValues(obj, &b));
+   REQUIRE(!HYPREDRV_LinearSystemGetSolutionValues(obj, &x_data, &location));
+   REQUIRE(!HYPREDRV_LinearSystemGetRHSValues(obj, &b_data));
+   REQUIRE(rows <= 2 && (!rows || (x_data && b_data)));
+   CopyToHost(obj->vec_x.handle, rows, x);
+   CopyToHost(obj->vec_b.handle, rows, b);
    REQUIRE(!HYPREDRV_LinearSolverGetNumIter(obj, &iterations));
    REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged));
    REQUIRE(!HYPREDRV_LinearSolverGetFinalRelativeResidualNorm(obj, &residual));
@@ -52,6 +113,10 @@ CheckSolve(HYPREDRV_t obj, HYPRE_BigInt first, HYPRE_Int rows, const HYPRE_Real 
       REQUIRE(fabs((double)b[i] - expected[i]) <= (scaling ? 1e-12 : 0.0));
    }
 }
+
+/* Execution policy for every cycle. Device runs exercise native accelerator
+ * offload where the dependency supports it and host staging of operands. */
+static const char *exec_policy = "host";
 
 static void
 RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
@@ -71,9 +136,9 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
       options = "    matrix_type: spd\n  scaling:\n    enabled: yes\n    type: rhs_l2\n";
    else if (!strcmp(method, "dsuperlu")) options = "    iterative_refinement: double\n";
    snprintf(yaml, sizeof(yaml),
-            "general:\n  exec_policy: host\nsolver:\n  %s:\n"
+            "general:\n  exec_policy: %s\nsolver:\n  %s:\n"
             "    reuse: %s\n%s",
-            method, reuse, options);
+            exec_policy, method, reuse, options);
    char *argv[] = {yaml};
    REQUIRE(!HYPREDRV_Create(comm, &obj));
    REQUIRE(!HYPREDRV_SetLibraryMode(obj));
@@ -86,9 +151,8 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
    REQUIRE(!HYPRE_IJMatrixInitialize(M));
    for (HYPRE_BigInt row = first; row <= last; row++)
    {
-      HYPRE_Int     one   = 1;
       HYPRE_Complex value = 100.0;
-      REQUIRE(!HYPRE_IJMatrixSetValues(M, 1, &one, &row, &row, &value));
+      SetMatrixRow(M, 1, row, &row, &value);
    }
    REQUIRE(!HYPRE_IJMatrixAssemble(M));
    for (int cycle = 0; cycle < (symmetric || empty_partition ? 4 : 6); cycle++)
@@ -132,7 +196,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
             values[i][0] = values[i][1] = 1.0;
          }
          widths[i] = count;
-         REQUIRE(!HYPRE_IJMatrixSetValues(A, 1, &count, &row, columns[i], values[i]));
+         SetMatrixRow(A, count, row, columns[i], values[i]);
       }
       REQUIRE(!HYPRE_IJMatrixAssemble(A));
       REQUIRE(!HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)A));
@@ -145,7 +209,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
          for (HYPRE_BigInt row = first; row <= last; row++)
          {
             HYPRE_Complex value = 1.0;
-            REQUIRE(!HYPRE_IJVectorSetValues(b, 1, &row, &value));
+            SetVectorValue(b, row, value);
          }
       }
       REQUIRE(!HYPRE_IJVectorAssemble(b));
@@ -226,14 +290,18 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
       for (int rhs = 0; !singular && rhs < 2; rhs++)
       {
          HYPRE_Real expected[2] = {0};
+         /* Every rank re-initializes, sets and assembles: device IJ vectors apply
+          * set values only at a collective assembly. */
+         REQUIRE(!HYPRE_IJVectorInitialize(b));
          for (HYPRE_Int i = 0; i < rows; i++)
          {
             HYPRE_BigInt row = first + i;
             for (HYPRE_Int j = 0; j < widths[i]; j++)
                expected[i] += values[i][j] * ExactSolution(columns[i][j], rhs);
             HYPRE_Complex value = expected[i];
-            REQUIRE(!HYPRE_IJVectorSetValues(b, 1, &row, &value));
+            SetVectorValue(b, row, value);
          }
+         REQUIRE(!HYPRE_IJVectorAssemble(b));
          CheckSolve(obj, first, rows, expected, rhs, symmetric);
       }
       if (cycle == 0)
@@ -266,6 +334,8 @@ int
 main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
+   for (int i = 1; i < argc; i++)
+      if (!strcmp(argv[i], "--device")) exec_policy = "device";
    REQUIRE(!HYPREDRV_Initialize());
    int rank, size;
    MPI_Comm_rank(MPI_COMM_WORLD, &rank);

@@ -182,7 +182,10 @@ are propagated by HYPRE to nested dependencies such as Umpire. When
 SuperLU_DIST is built with ``HYPREDRV_BUILD_DSUPERLU=ON``, CUDA also
 enables ``TPL_ENABLE_CUDALIB`` and HIP enables ``TPL_ENABLE_HIPLIB``.
 SuperLU_DIST 9.2.1 has no SYCL backend, so a SYCL-enabled HYPRE build uses its
-CPU implementation. CUDA, HIP, and SYCL are mutually exclusive.
+CPU implementation. When MUMPS is built with ``HYPREDRV_BUILD_MUMPS=ON``, CUDA
+also enables its cuBLAS GPU layer (``MUMPS_gpu``). MUMPS reaches AMD GPUs only
+through XKBlas, which the bundled build does not provide, so HIP and SYCL builds
+use its CPU implementation. CUDA, HIP, and SYCL are mutually exclusive.
 
 Examples:
 

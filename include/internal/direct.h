@@ -46,13 +46,16 @@ typedef struct
 } DirectMatrix;
 
 /* Backends own their native representations. The packed arrays remain owned
- * by the caller and are valid only for the duration of setup. */
+ * by the caller and are valid only for the duration of setup. The device flag
+ * reports hypre's execution policy; backends with accelerator support enable
+ * their native offload for it. Native inputs and outputs remain host arrays. */
 typedef struct
 {
    const char *name;
    const char *enable_option;
    bool        available;
-   bool (*setup)(void **, MPI_Comm, const void *, const DirectMatrix *, DirectAction);
+   bool (*setup)(void **, MPI_Comm, const void *, const DirectMatrix *, DirectAction,
+                 bool device);
    bool (*solve)(void *, MPI_Comm, const double *, double *);
    void (*destroy)(void **);
    bool (*refresh)(const void *);

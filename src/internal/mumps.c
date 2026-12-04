@@ -56,6 +56,7 @@ static const MUMPSControl controls[] = {
    {39, false, 0, 1000, 50300, NULL},
    {48, false, 0, INT_MAX, 50700, NULL},
    {49, false, 0, 2, 50600, NULL},
+   {51, false, 0, INT_MAX, 50900, NULL},
    {56, false, 0, 2, 50700, NULL},
    {58, false, 1, 2, 50500, NULL},
    {1, true, -1, 1, 50300, "pivot_threshold"},
@@ -246,6 +247,16 @@ MUMPSAssignControl(MUMPS_args *args, YAMLnode *node, const MUMPSControl *control
    return true;
 }
 
+#if defined(HYPREDRV_ENABLE_MUMPS) && HYPREDRV_ENABLE_MUMPS
+static int
+MUMPSVersion(void)
+{
+   int major = 0, minor = 0, patch = 0;
+   sscanf(MUMPS_VERSION, "%d.%d.%d", &major, &minor, &patch);
+   return 10000 * major + 100 * minor + patch;
+}
+#endif
+
 bool
 hypredrv_MUMPSValidate(const void *vargs)
 {
@@ -273,9 +284,7 @@ hypredrv_MUMPSValidate(const void *vargs)
                            MUMPS_VERSION);
       return false;
    }
-   int major = 0, minor = 0, patch = 0;
-   sscanf(MUMPS_VERSION, "%d.%d.%d", &major, &minor, &patch);
-   int version = 10000 * major + 100 * minor + patch;
+   int version = MUMPSVersion();
    for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); i++)
    {
       const MUMPSControl *control = controls + i;
@@ -504,7 +513,7 @@ MUMPSIntMaximum(void)
 
 static bool
 MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
-                const DirectMatrix *matrix)
+                const DirectMatrix *matrix, bool device)
 {
    MUMPSState *state = hypredrv_Calloc(1, sizeof(*state), "MUMPS context");
    if (!hypredrv_DirectCollectiveOK(comm, state != NULL))
@@ -549,6 +558,19 @@ MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
    state->id.icntl[8]  = 1;
    state->id.icntl[9]  = 0;
    state->id.icntl[10] = 0;
+   /* A device execution policy offloads factorization BLAS to one GPU per rank
+    * (ICNTL(51), MUMPS 5.9.0+). Explicit ICNTL(51) values take precedence. MUMPS
+    * builds without USE_GPU ignore the control and factor on the host. */
+   bool gpu_provided = (args->icntl_provided & (UINT64_C(1) << 50)) != 0;
+   if (device && !gpu_provided && MUMPSVersion() >= 50900) state->id.icntl[50] = 1;
+   if (device || gpu_provided)
+   {
+      HYPREDRV_LOG_COMMF(1, comm, "mumps", -1, "GPU offload ICNTL(51)=%lld (%s)",
+                         MUMPSVersion() >= 50900 ? (long long)state->id.icntl[50] : 0LL,
+                         gpu_provided             ? "user setting"
+                         : MUMPSVersion() < 50900 ? "requires MUMPS 5.9.0"
+                                                  : "device execution policy");
+   }
    /* Native diagnostic streams stay quiet unless verbosity is requested. */
    int verbosity      = args->icntl_provided & (UINT64_C(1) << 3) ? args->icntl[3] : 0;
    state->id.icntl[0] = verbosity ? 6 : -1;
@@ -603,7 +625,7 @@ MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
 
 static bool
 MUMPSSetup(void **vstate, MPI_Comm comm, const void *vargs, const DirectMatrix *matrix,
-           DirectAction action)
+           DirectAction action, bool device)
 {
    const MUMPS_args *args = vargs;
    bool ok = matrix->n <= MUMPSIntMaximum() && matrix->first <= MUMPSIntMaximum() &&
@@ -611,7 +633,7 @@ MUMPSSetup(void **vstate, MPI_Comm comm, const void *vargs, const DirectMatrix *
    if (!ok) MUMPSError("matrix index conversion", -1);
    if (!hypredrv_DirectCollectiveOK(comm, ok)) return false;
    if (action == DIRECT_FRESH) MUMPSDestroy(vstate);
-   if (!*vstate && !MUMPSInitialize(vstate, comm, args, matrix)) return false;
+   if (!*vstate && !MUMPSInitialize(vstate, comm, args, matrix, device)) return false;
    MUMPSState *state = *vstate;
    if (action == DIRECT_KEEP) return true;
    size_t nnz = 0;
@@ -671,6 +693,17 @@ MUMPSSetup(void **vstate, MPI_Comm comm, const void *vargs, const DirectMatrix *
       if (!hypredrv_DirectCollectiveOK(comm, ok && rc == MPI_SUCCESS)) return false;
    }
    if (!MUMPSCall(state, 2, "factorization")) return false;
+   if (MUMPSVersion() >= 50900 && state->id.icntl[50] > 0)
+   {
+      /* RINFOG(22)/RINFOG(23): factorization flops and seconds on GPUs. Both stay
+       * zero for small fronts and for MUMPS builds without USE_GPU. */
+      HYPREDRV_LOG_COMMF(1, comm, "mumps", -1, "GPU factorization flops=%g seconds=%g%s",
+                         (double)state->id.rinfog[21], (double)state->id.rinfog[22],
+                         state->id.rinfog[21] > 0
+                            ? ""
+                            : " (no work offloaded: fronts below the GPU threshold or "
+                              "a MUMPS build without USE_GPU)");
+   }
    MUMPSClearRoute(state);
    free(state->id.isol_loc);
    free(state->id.sol_loc);
