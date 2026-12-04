@@ -625,7 +625,14 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
    PreconLayout layout          = {.method = PRECON_NONE};
    YAMLnode    *parent          = InputArgsFindUniqueRootSection(tree, "preconditioner");
 
+   bool direct = hypredrv_SolverIsDirect(iargs->solver_method);
    hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
+   if (!parent && direct && !hypredrv_ErrorCodeActive())
+   {
+      iargs->precon_method = PRECON_NONE;
+      hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, &iargs->precon);
+      goto cleanup;
+   }
    if (!parent)
    {
       if (!hypredrv_ErrorCodeActive())
@@ -647,6 +654,12 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
 
    if (!PreconLayoutClassify(&layout, parent, reuse_node)) goto cleanup;
    if (!PreconLayoutResolveMethod(&layout)) goto cleanup;
+   if (direct && layout.sequence)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("Direct solvers do not support preconditioner variants");
+      goto cleanup;
+   }
    if (!PreconVariantsAllocate(layout.num_variants, &methods, &variants)) goto cleanup;
 
    YAMLnode *sequence = layout.sequence;
@@ -658,6 +671,12 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
          goto cleanup;
    }
 
+   if (direct && methods[0] != PRECON_NONE)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("A direct solver requires preconditioner: none");
+      goto cleanup;
+   }
    iargs->num_precon_variants   = (int)layout.num_variants;
    iargs->active_precon_variant = 0;
    iargs->precon_methods        = methods;
@@ -1087,6 +1106,7 @@ hypredrv_InputArgsSetPreconVariant(hypredrv_t *hypredrv, int variant_idx)
                               "solver");
       }
       hypredrv_SolverDestroy(&hypredrv->solver);
+      hypredrv_SolverDestroy(&hypredrv->kept_solver);
 
       if (hypredrv->precon)
       {
@@ -1170,11 +1190,23 @@ PresetPrepareReplacement(hypredrv_t *hypredrv, input_args *iargs,
    if (kind == HYPREDRV_PRESET_PRECON)
    {
       PresetPreparePrecon(hypredrv, iargs, preset, repl);
+      if (hypredrv_SolverIsDirect(iargs->solver_method) && repl->method != PRECON_NONE)
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+         hypredrv_ErrorMsgAdd("A direct solver requires preconditioner: none");
+      }
    }
    else if (kind == HYPREDRV_PRESET_SOLVER)
    {
       solver_t solver_method = SOLVER_PCG;
-      hypredrv_SolverArgsFromPreset(preset, &solver_method, &repl->solver);
+      if (hypredrv_SolverArgsFromPreset(preset, &solver_method, &repl->solver) &&
+          hypredrv_SolverValidateAvailable(solver_method) &&
+          hypredrv_SolverIsDirect(solver_method) && hypredrv->iargs &&
+          (iargs->precon_method != PRECON_NONE || iargs->num_precon_variants != 1))
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+         hypredrv_ErrorMsgAdd("A direct solver preset requires preconditioner: none");
+      }
       repl->method = (int)solver_method;
    }
    else
@@ -1200,6 +1232,7 @@ PresetPublish(hypredrv_t *hypredrv, input_args *iargs, input_args *created,
    }
    hypredrv_VectorTagsClear(hypredrv);
    hypredrv_SolverDestroy(&hypredrv->solver);
+   hypredrv_SolverDestroy(&hypredrv->kept_solver);
    if (kind == HYPREDRV_PRESET_PRECON)
    {
       DropActivePrecon(
@@ -1220,6 +1253,11 @@ PresetPublish(hypredrv_t *hypredrv, input_args *iargs, input_args *created,
    {
       iargs->solver_method = (solver_t)repl->method;
       iargs->solver        = repl->solver;
+      if (created && hypredrv_SolverIsDirect(iargs->solver_method))
+      {
+         iargs->precon_method = PRECON_NONE;
+         hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, &iargs->precon);
+      }
    }
    if (created) InputArgsLogExecutionPolicy(hypredrv);
 }

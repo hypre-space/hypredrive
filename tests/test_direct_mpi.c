@@ -1,0 +1,231 @@
+/******************************************************************************
+ * Copyright (c) 2026 Lawrence Livermore National Security, LLC and other
+ * HYPRE Project Developers. SPDX-License-Identifier: MIT
+ ******************************************************************************/
+
+#include "HYPREDRV.h"
+#include "HYPREDRV_config.h"
+#include "object.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#define REQUIRE(condition)                                                     \
+   do                                                                          \
+   {                                                                           \
+      if (!(condition))                                                        \
+      {                                                                        \
+         fprintf(stderr, "FAIL: %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+         hypredrv_ErrorMsgPrint();                                             \
+         MPI_Abort(MPI_COMM_WORLD, 1);                                         \
+      }                                                                        \
+   } while (0)
+
+static double
+ExactSolution(HYPRE_BigInt row, int rhs_id)
+{
+   return 1.0 + 0.125 * (double)row + rhs_id;
+}
+
+static void
+CheckSolve(HYPREDRV_t obj, HYPRE_BigInt first, HYPRE_Int rows, const HYPRE_Real *expected,
+           int rhs_id, bool scaling)
+{
+   HYPRE_Complex       *x, *b;
+   HYPRE_MemoryLocation location;
+   int                  iterations = -1, converged = 0;
+   double               residual = -1.0, setup_time = -1.0;
+
+   REQUIRE(!HYPREDRV_LinearSolverApply(obj));
+   REQUIRE(!HYPREDRV_LinearSystemGetSolutionValues(obj, &x, &location));
+   REQUIRE(!HYPREDRV_LinearSystemGetRHSValues(obj, &b));
+   REQUIRE(!HYPREDRV_LinearSolverGetNumIter(obj, &iterations));
+   REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged));
+   REQUIRE(!HYPREDRV_LinearSolverGetFinalRelativeResidualNorm(obj, &residual));
+   REQUIRE(!HYPREDRV_LinearSolverGetSetupTime(obj, &setup_time));
+   REQUIRE(converged == 1 && iterations == 0);
+   REQUIRE(residual >= 0.0 && residual < 1e-12 && setup_time > 0.0);
+   for (HYPRE_Int i = 0; i < rows; i++)
+   {
+      REQUIRE(fabs((double)x[i] - ExactSolution(first + i, rhs_id)) < 1e-12);
+      REQUIRE(fabs((double)b[i] - expected[i]) <= (scaling ? 1e-12 : 0.0));
+   }
+}
+
+static void
+RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
+          bool empty_partition)
+{
+   int rank, size;
+   MPI_Comm_rank(comm, &rank);
+   MPI_Comm_size(comm, &size);
+   HYPRE_BigInt n     = empty_partition ? 2 : 2 * size;
+   HYPRE_BigInt first = empty_partition && rank > 0 ? n : 2 * rank;
+   HYPRE_Int    rows  = empty_partition && rank > 0 ? 0 : 2;
+   HYPRE_BigInt last  = first + rows - 1;
+   HYPREDRV_t   obj   = NULL;
+   char         yaml[512];
+   const char  *options = "";
+   if (symmetric)
+      options = "    matrix_type: spd\n  scaling:\n    enabled: yes\n    type: rhs_l2\n";
+   else if (!strcmp(method, "dsuperlu")) options = "    iterative_refinement: double\n";
+   snprintf(yaml, sizeof(yaml),
+            "general:\n  exec_policy: host\nsolver:\n  %s:\n"
+            "    reuse: %s\n%s",
+            method, reuse, options);
+   char *argv[] = {yaml};
+   REQUIRE(!HYPREDRV_Create(comm, &obj));
+   REQUIRE(!HYPREDRV_SetLibraryMode(obj));
+   REQUIRE(!HYPREDRV_InputArgsParse(1, argv, obj));
+   REQUIRE(obj->iargs->precon_method == PRECON_NONE);
+
+   HYPRE_IJMatrix M;
+   REQUIRE(!HYPRE_IJMatrixCreate(comm, first, last, first, last, &M));
+   REQUIRE(!HYPRE_IJMatrixSetObjectType(M, HYPRE_PARCSR));
+   REQUIRE(!HYPRE_IJMatrixInitialize(M));
+   for (HYPRE_BigInt row = first; row <= last; row++)
+   {
+      HYPRE_Int     one   = 1;
+      HYPRE_Complex value = 100.0;
+      REQUIRE(!HYPRE_IJMatrixSetValues(M, 1, &one, &row, &row, &value));
+   }
+   REQUIRE(!HYPRE_IJMatrixAssemble(M));
+   for (int cycle = 0; cycle < (symmetric || empty_partition ? 4 : 6); cycle++)
+   {
+      const bool     singular = cycle == 4;
+      HYPRE_IJMatrix A;
+      HYPRE_IJVector b;
+      HYPRE_BigInt   columns[2][4] = {{0}};
+      HYPRE_Complex  values[2][4]  = {{0}};
+      HYPRE_Int      widths[2]     = {0};
+      REQUIRE(!HYPRE_IJMatrixCreate(comm, first, last, first, last, &A));
+      REQUIRE(!HYPRE_IJMatrixSetObjectType(A, HYPRE_PARCSR));
+      REQUIRE(!HYPRE_IJMatrixInitialize(A));
+      for (HYPRE_Int i = 0; i < rows; i++)
+      {
+         HYPRE_BigInt row   = first + i;
+         HYPRE_Int    count = 0;
+         if (row > 0)
+         {
+            columns[i][count]  = row - 1;
+            values[i][count++] = -0.5;
+         }
+         columns[i][count]  = row;
+         values[i][count++] = cycle < 2 ? 4.0 : 5.0;
+         if (row < n - 1)
+         {
+            columns[i][count]  = row + 1;
+            values[i][count++] = symmetric ? -0.5 : -1.0;
+         }
+         /* Change the graph on one rank only after changing numeric values. */
+         if (cycle == 3 && !symmetric && row == 0 && n > 2)
+         {
+            columns[i][count]  = n - 1;
+            values[i][count++] = 0.125;
+         }
+         if (singular)
+         {
+            count         = 2;
+            columns[i][0] = first;
+            columns[i][1] = first + 1;
+            values[i][0] = values[i][1] = 1.0;
+         }
+         widths[i] = count;
+         REQUIRE(!HYPRE_IJMatrixSetValues(A, 1, &count, &row, columns[i], values[i]));
+      }
+      REQUIRE(!HYPRE_IJMatrixAssemble(A));
+      REQUIRE(!HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)A));
+      REQUIRE(!HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
+      REQUIRE(!HYPRE_IJVectorCreate(comm, first, last, &b));
+      REQUIRE(!HYPRE_IJVectorSetObjectType(b, HYPRE_PARCSR));
+      REQUIRE(!HYPRE_IJVectorInitialize(b));
+      if (symmetric)
+      {
+         for (HYPRE_BigInt row = first; row <= last; row++)
+         {
+            HYPRE_Complex value = 1.0;
+            REQUIRE(!HYPRE_IJVectorSetValues(b, 1, &row, &value));
+         }
+      }
+      REQUIRE(!HYPRE_IJVectorAssemble(b));
+      REQUIRE(!HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)b));
+      REQUIRE(!HYPREDRV_LinearSystemSetInitialGuess(obj, NULL));
+
+      hypredrv_Solver *kept = obj->kept_solver;
+      REQUIRE(!HYPREDRV_LinearSolverCreate(obj));
+      REQUIRE(!kept || obj->solver == kept);
+      if (cycle > 0) REQUIRE(HYPREDRV_LinearSolverApply(obj) & ERROR_INVALID_SOLVER);
+      uint32_t setup = HYPREDRV_LinearSolverSetup(obj);
+      if (singular)
+      {
+         int converged = 1;
+         REQUIRE(setup & ERROR_INVALID_SOLVER);
+         REQUIRE(HYPREDRV_LinearSolverApply(obj) & ERROR_INVALID_SOLVER);
+         REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged) && converged == 0);
+      }
+      else REQUIRE(!setup);
+      for (int rhs = 0; !singular && rhs < 2; rhs++)
+      {
+         HYPRE_Real expected[2] = {0};
+         for (HYPRE_Int i = 0; i < rows; i++)
+         {
+            HYPRE_BigInt row = first + i;
+            for (HYPRE_Int j = 0; j < widths[i]; j++)
+               expected[i] += values[i][j] * ExactSolution(columns[i][j], rhs);
+            HYPRE_Complex value = expected[i];
+            REQUIRE(!HYPRE_IJVectorSetValues(b, 1, &row, &value));
+         }
+         CheckSolve(obj, first, rows, expected, rhs, symmetric);
+      }
+      if (cycle == 0)
+      {
+         REQUIRE(!HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)b));
+         REQUIRE(HYPREDRV_LinearSolverApply(obj) & ERROR_INVALID_VAL);
+         REQUIRE(!HYPREDRV_LinearSystemSetSolution(obj, NULL));
+      }
+      REQUIRE(!HYPREDRV_LinearSolverDestroy(obj));
+      REQUIRE(!obj->solver);
+      REQUIRE((obj->kept_solver != NULL) == (strcmp(reuse, "none") != 0));
+      if (cycle == 0)
+      {
+         kept = obj->kept_solver;
+         REQUIRE(HYPREDRV_InputArgsSetPreconPreset(obj, "poisson") &
+                 ERROR_INVALID_PRECON);
+         REQUIRE(obj->kept_solver == kept);
+      }
+      REQUIRE(!HYPREDRV_LinearSystemSetMatrix(obj, NULL));
+      REQUIRE(!HYPRE_IJMatrixDestroy(A));
+      REQUIRE(!HYPRE_IJVectorDestroy(b));
+   }
+   REQUIRE(!HYPREDRV_InputArgsParse(1, argv, obj));
+   REQUIRE(!obj->kept_solver);
+   REQUIRE(!HYPREDRV_Destroy(&obj));
+   REQUIRE(!HYPRE_IJMatrixDestroy(M));
+}
+
+int
+main(int argc, char **argv)
+{
+   MPI_Init(&argc, &argv);
+   REQUIRE(!HYPREDRV_Initialize());
+   int rank, size;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   MPI_Comm_size(MPI_COMM_WORLD, &size);
+   MPI_Comm split;
+   MPI_Comm_split(MPI_COMM_WORLD, rank % 2, rank, &split);
+#if HYPREDRV_ENABLE_DSUPERLU
+   RunCycles(MPI_COMM_WORLD, "dsuperlu", "factors", false, false);
+   RunCycles(split, "dsuperlu", "ordering", false, false);
+   if (size > 1) RunCycles(MPI_COMM_WORLD, "dsuperlu", "symbolic", false, true);
+#endif
+#if HYPREDRV_ENABLE_MUMPS
+   RunCycles(MPI_COMM_WORLD, "mumps", "factors", false, false);
+   RunCycles(split, "mumps", "none", true, false);
+   if (size > 1) RunCycles(MPI_COMM_WORLD, "mumps", "symbolic", false, true);
+#endif
+   MPI_Comm_free(&split);
+   REQUIRE(!HYPREDRV_Finalize());
+   MPI_Finalize();
+   return 0;
+}

@@ -1264,6 +1264,124 @@ test_nested_krylov_rejected_precon_preserves_owned_mgr_config(void)
    hypredrv_YAMLnodeDestroy(replacement);
 }
 
+static void
+test_direct_solver_control_validation(void)
+{
+   solver_t    method = SOLVER_PCG;
+   solver_args args;
+   YAMLnode   *mumps = hypredrv_YAMLnodeCreate("mumps", "", 0);
+   add_child(mumps, "ooc_directory", "/tmp/Case Sensitive", 1);
+   add_child(mumps, "ooc_prefix", "MyFactors", 1);
+   add_child(mumps, "workspace_growth_percent", "30", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL));
+   ASSERT_EQ(method, SOLVER_MUMPS);
+   ASSERT_STREQ(args.mumps.ooc_directory, "/tmp/Case Sensitive");
+   ASSERT_STREQ(args.mumps.ooc_prefix, "MyFactors");
+   ASSERT_EQ(args.mumps.icntl[13], 30);
+
+   YAMLnode *raw = add_child(mumps, "icntl", "", 1);
+   add_child(raw, "14", "40", 2);
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL));
+   ASSERT_EQ(args.mumps.icntl[13], 30);
+   hypredrv_YAMLnodeDestroy(mumps);
+
+   mumps = hypredrv_YAMLnodeCreate("mumps", "", 0);
+   raw   = add_child(mumps, "icntl", "", 1);
+   add_child(raw, "18", "0", 2);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL));
+   hypredrv_YAMLnodeDestroy(mumps);
+
+   mumps = hypredrv_YAMLnodeCreate("mumps", "", 0);
+   add_child(mumps, "reuse", "ordering", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL));
+   hypredrv_YAMLnodeDestroy(mumps);
+
+   YAMLnode *superlu = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
+   add_child(superlu, "relative_tol", "1e999", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, superlu, NULL));
+   ASSERT_EQ(method, SOLVER_MUMPS);
+   hypredrv_YAMLnodeDestroy(superlu);
+   hypredrv_ErrorStateReset();
+}
+
+static void
+test_nested_direct_preconditioner_replacement_is_transactional(void)
+{
+   const char *methods[] = {"dsuperlu", "mumps"};
+   for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
+   {
+      NestedKrylov_args args;
+      hypredrv_NestedKrylovSetDefaultArgs(&args);
+      YAMLnode *initial = hypredrv_YAMLnodeCreate("gmres", "", 0);
+      add_child(initial, "max_iter", "17", 1);
+      add_child(initial, "preconditioner", "amg", 1);
+      hypredrv_ErrorStateReset();
+      hypredrv_NestedKrylovSetArgsFromYAML(&args, initial);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+
+      YAMLnode *replacement = hypredrv_YAMLnodeCreate(methods[i], "", 0);
+      hypredrv_NestedKrylovSetArgsFromYAML(&args, replacement);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
+      ASSERT_EQ(args.solver_method, SOLVER_GMRES);
+      ASSERT_EQ(args.solver.gmres.max_iter, 17);
+      ASSERT_EQ(args.precon_method, PRECON_BOOMERAMG);
+
+      add_child(replacement, "preconditioner", "none", 1);
+      hypredrv_ErrorStateReset();
+      hypredrv_NestedKrylovSetArgsFromYAML(&args, replacement);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE(hypredrv_SolverIsDirect(args.solver_method));
+      ASSERT_EQ(args.precon_method, PRECON_NONE);
+      hypredrv_NestedKrylovDestroy(&args);
+      hypredrv_YAMLnodeDestroy(initial);
+      hypredrv_YAMLnodeDestroy(replacement);
+   }
+}
+
+static void
+test_mgr_direct_solver_component_paths(void)
+{
+   const char *methods[] = {"dsuperlu", "mumps"};
+   for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
+   {
+      MGR_args args;
+      hypredrv_MGRSetDefaultArgs(&args);
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("coarsest_level", "", 0);
+      add_child(parent, methods[i], "", 1);
+      hypredrv_ErrorStateReset();
+      hypredrv_MGRclsSetArgsFromYAML(&args.coarsest_level, parent);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE(args.coarsest_level.use_krylov);
+      ASSERT_NOT_NULL(args.coarsest_level.krylov);
+      ASSERT_TRUE(hypredrv_SolverIsDirect(args.coarsest_level.krylov->solver_method));
+      hypredrv_YAMLnodeDestroy(parent);
+
+      parent = hypredrv_YAMLnodeCreate("f_relaxation", "", 0);
+      add_child(parent, methods[i], "", 1);
+      hypredrv_MGRfrlxSetArgsFromYAML(&args.level[0].f_relaxation, parent);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE(args.level[0].f_relaxation.use_krylov);
+      ASSERT_NOT_NULL(args.level[0].f_relaxation.krylov);
+      ASSERT_TRUE(
+         hypredrv_SolverIsDirect(args.level[0].f_relaxation.krylov->solver_method));
+      hypredrv_YAMLnodeDestroy(parent);
+
+      parent = hypredrv_YAMLnodeCreate("g_relaxation", "", 0);
+      add_child(parent, methods[i], "", 1);
+      hypredrv_MGRgrlxSetArgsFromYAML(&args.level[0].g_relaxation, parent);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
+      ASSERT_FALSE(args.level[0].g_relaxation.use_krylov);
+      ASSERT_NULL(args.level[0].g_relaxation.krylov);
+      hypredrv_YAMLnodeDestroy(parent);
+      hypredrv_MGRDestroyNestedSolverArgs(&args);
+      hypredrv_ErrorStateReset();
+   }
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1296,6 +1414,9 @@ main(int argc, char **argv)
    RUN_TEST(test_nested_krylov_parser_preserves_rejected_solver_replacement);
    RUN_TEST(test_nested_krylov_rejected_precon_preserves_owned_mgr_config);
    RUN_TEST(test_nested_krylov_solver_switch_pc_fgmres_bicgstab);
+   RUN_TEST(test_direct_solver_control_validation);
+   RUN_TEST(test_nested_direct_preconditioner_replacement_is_transactional);
+   RUN_TEST(test_mgr_direct_solver_component_paths);
    RUN_TEST(test_mgr_nested_krylov_accepts_mgr_precon);
    RUN_TEST(test_relaxation_values_use_canonical_l1_jacobi_spelling);
    RUN_TEST(test_mgr_air_restriction_values_require_hypre_232);

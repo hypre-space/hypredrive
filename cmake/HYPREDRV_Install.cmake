@@ -161,6 +161,8 @@ set(_hypredrv_build_caliper_dir "")
 set(HYPREDRV_CONFIG_NEEDS_ZLIB OFF)
 set(HYPREDRV_CONFIG_NEEDS_MPI OFF)
 set(HYPREDRV_CONFIG_ENABLE_FORTRAN ${HYPREDRV_ENABLE_FORTRAN})
+set(HYPREDRV_CONFIG_DSUPERLU_LIBRARIES "${HYPREDRV_DSUPERLU_INSTALL_LIBRARIES}")
+set(HYPREDRV_CONFIG_MUMPS_LIBRARIES "${HYPREDRV_MUMPS_INSTALL_LIBRARIES}")
 
 function(_hypredrv_make_package_relative_list out_var)
     set(_result "")
@@ -257,9 +259,12 @@ if(TARGET caliper AND caliper_DIR)
 endif()
 _hypredrv_target_links_mpi(_hypredrv_hypredrv_links_mpi HYPREDRV)
 _hypredrv_target_links_mpi(_hypredrv_hypre_links_mpi HYPRE::HYPRE)
-if(_hypredrv_hypredrv_links_mpi OR _hypredrv_hypre_links_mpi)
+if(_hypredrv_hypredrv_links_mpi OR _hypredrv_hypre_links_mpi OR HYPREDRV_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_MUMPS)
     set(HYPREDRV_CONFIG_NEEDS_MPI ON)
 endif()
+
+_hypredrv_make_package_relative_list(HYPREDRV_CONFIG_DSUPERLU_LIBRARIES ${HYPREDRV_CONFIG_DSUPERLU_LIBRARIES})
+_hypredrv_make_package_relative_list(HYPREDRV_CONFIG_MUMPS_LIBRARIES ${HYPREDRV_CONFIG_MUMPS_LIBRARIES})
 
 set(_hypredrv_install_config_file
     "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/install-config/HYPREDRVConfig.cmake")
@@ -268,6 +273,52 @@ configure_package_config_file(
     "${_hypredrv_install_config_file}"
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/HYPREDRV
 )
+
+# Provide a complete static link line to non-CMake C consumers as well.
+_hypredrv_direct_external_links(_hypredrv_pc_hypre_links HYPRE::HYPRE)
+set(_hypredrv_pc_links ${_hypredrv_pc_hypre_links}
+    ${HYPREDRV_DSUPERLU_INSTALL_LIBRARIES} ${HYPREDRV_MUMPS_INSTALL_LIBRARIES})
+set(HYPREDRV_PC_PRIVATE_LIBRARIES "")
+foreach(_item IN LISTS _hypredrv_pc_links)
+    if(_item STREQUAL "MPI::MPI_C")
+        if(MPI_C_LIBRARIES)
+            set(_pc_items ${MPI_C_LIBRARIES})
+        else()
+            # With mpicc as CMAKE_C_COMPILER, FindMPI reports an empty link
+            # interface because MPI is already implicit in the compiler.
+            set(_pc_items mpi)
+        endif()
+    else()
+        set(_pc_items "${_item}")
+    endif()
+    foreach(_pc_item IN LISTS _pc_items)
+        string(REPLACE "\${PACKAGE_PREFIX_DIR}" "\${prefix}" _pc_item "${_pc_item}")
+        if(_pc_item MATCHES "^\\$<" OR _pc_item MATCHES "::")
+            continue()
+        elseif(IS_ABSOLUTE "${_pc_item}" OR _pc_item MATCHES "^\\$\\{prefix\\}/" OR _pc_item MATCHES "^-")
+            string(APPEND HYPREDRV_PC_PRIVATE_LIBRARIES " ${_pc_item}")
+        elseif(_pc_item)
+            string(APPEND HYPREDRV_PC_PRIVATE_LIBRARIES " -l${_pc_item}")
+        endif()
+    endforeach()
+endforeach()
+if(NOT WIN32)
+    string(APPEND HYPREDRV_PC_PRIVATE_LIBRARIES " -lm")
+endif()
+file(RELATIVE_PATH HYPREDRV_PC_PREFIX_RELATIVE
+    "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "${CMAKE_INSTALL_PREFIX}")
+set(HYPREDRV_PC_HYPRE_INCLUDES "")
+_hypredrv_make_package_relative_list(_hypredrv_pc_include_dirs ${HYPRE_INCLUDE_DIRS})
+foreach(_include IN LISTS _hypredrv_pc_include_dirs)
+    if(NOT _include MATCHES "^\\$<")
+        string(REPLACE "\${PACKAGE_PREFIX_DIR}" "\${prefix}" _include "${_include}")
+        string(APPEND HYPREDRV_PC_HYPRE_INCLUDES " -I${_include}")
+    endif()
+endforeach()
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/HYPREDRV.pc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/hypredrive.pc" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/hypredrive.pc"
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 # Export the targets
 install(EXPORT HYPREDRVTargets
@@ -288,6 +339,8 @@ install(FILES
 set(HYPREDRV_CONFIG_HYPRE_INCLUDE_DIRS "${_hypredrv_build_hypre_include_dirs}")
 set(HYPREDRV_CONFIG_HYPRE_LINK_LIBRARIES "${_hypredrv_build_hypre_link_libraries}")
 set(HYPREDRV_CONFIG_CALIPER_DIR "${_hypredrv_build_caliper_dir}")
+set(HYPREDRV_CONFIG_DSUPERLU_LIBRARIES "${TPL_DSUPERLU_LIBRARIES}")
+set(HYPREDRV_CONFIG_MUMPS_LIBRARIES "${MUMPS_LIBRARIES}")
 configure_package_config_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/HYPREDRVConfig.cmake.in"
     "${CMAKE_CURRENT_BINARY_DIR}/HYPREDRVConfig.cmake"

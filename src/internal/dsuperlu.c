@@ -1,0 +1,537 @@
+/******************************************************************************
+ * Copyright (c) 2026 Lawrence Livermore National Security, LLC and other
+ * HYPRE Project Developers. See the top-level COPYRIGHT file for details.
+ * SPDX-License-Identifier: MIT
+ ******************************************************************************/
+
+#include "internal/dsuperlu.h"
+#include "HYPREDRV_config.h"
+
+#include <limits.h>
+#include <math.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include "internal/error.h"
+#include "internal/utils.h"
+#include "logging.h"
+
+#if HYPREDRV_ENABLE_DSUPERLU
+#include "superlu_ddefs.h"
+#endif
+
+/* These values are adapter configuration values, independent of vendor enums. */
+enum
+{
+   COL_NATURAL,
+   COL_MMD_ATA,
+   COL_MMD_AT_PLUS_A,
+   COL_COLAMD,
+   COL_METIS_AT_PLUS_A,
+   COL_PARMETIS
+};
+enum
+{
+   ROW_NONE,
+   ROW_MC64,
+   ROW_HWPM
+};
+
+typedef struct
+{
+   const char *key;
+   size_t      offset;
+   int         minimum, maximum;
+} DSuperLUField;
+
+#define SLU_FIELD(key, minimum, maximum) \
+   {#key, offsetof(DSuperLU_args, key), minimum, maximum}
+static const DSuperLUField fields[] = {
+   SLU_FIELD(nprow, 0, INT_MAX),
+   SLU_FIELD(npcol, 0, INT_MAX),
+   SLU_FIELD(column_permutation, COL_NATURAL, COL_PARMETIS),
+   SLU_FIELD(row_permutation, ROW_NONE, ROW_HWPM),
+   SLU_FIELD(equilibration, 0, 1),
+   SLU_FIELD(replace_tiny_pivots, 0, 1),
+   SLU_FIELD(iterative_refinement, 0, 1),
+   SLU_FIELD(parallel_symbolic, 0, 1),
+   SLU_FIELD(diagonal_inverse, 0, 1),
+   SLU_FIELD(num_lookaheads, 0, 49),
+   SLU_FIELD(lookahead_etree, 0, 1),
+   SLU_FIELD(symmetric_pattern, 0, 1),
+   SLU_FIELD(relaxed_supernode_size, 1, 512),
+   SLU_FIELD(max_supernode_size, 1, 512),
+   SLU_FIELD(print_statistics, 0, 1),
+};
+#undef SLU_FIELD
+
+static bool
+DSuperLUProvided(const DSuperLU_args *args, const char *key)
+{
+   for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
+      if (!strcmp(fields[i].key, key)) return (args->provided & (1u << i)) != 0;
+   return false;
+}
+
+static bool
+DSuperLUInvalid(const char *message)
+{
+   hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+   hypredrv_ErrorMsgAdd("SuperLU_DIST: %s", message);
+   return false;
+}
+
+void
+hypredrv_DSuperLUDefaults(void *options)
+{
+   DSuperLU_args *args = options;
+   memset(args, 0, sizeof(*args));
+   args->common = DIRECT_DEFAULT_OPTIONS;
+}
+
+StrArray
+hypredrv_DSuperLUGetValidKeys(void)
+{
+   static const char *keys[] = {"reuse",
+                                "relative_tol",
+                                "nprow",
+                                "npcol",
+                                "column_permutation",
+                                "row_permutation",
+                                "equilibration",
+                                "replace_tiny_pivots",
+                                "iterative_refinement",
+                                "parallel_symbolic",
+                                "diagonal_inverse",
+                                "num_lookaheads",
+                                "lookahead_etree",
+                                "symmetric_pattern",
+                                "relaxed_supernode_size",
+                                "max_supernode_size",
+                                "print_statistics"};
+   return STR_ARRAY_CREATE(keys);
+}
+
+StrIntMapArray
+hypredrv_DSuperLUGetValidValues(const char *key)
+{
+   static const StrIntMap columns[] = {{"natural", COL_NATURAL},
+                                       {"mmd_ata", COL_MMD_ATA},
+                                       {"mmd_at_plus_a", COL_MMD_AT_PLUS_A},
+                                       {"colamd", COL_COLAMD},
+                                       {"metis_at_plus_a", COL_METIS_AT_PLUS_A},
+                                       {"parmetis", COL_PARMETIS}};
+   static const StrIntMap rows[]    = {
+      {"none", ROW_NONE}, {"mc64", ROW_MC64}, {"hwpm", ROW_HWPM}};
+   static const StrIntMap refinement[] = {{"none", 0}, {"double", 1}};
+   if (!strcmp(key, "column_permutation")) return STR_INT_MAP_ARRAY_CREATE(columns);
+   if (!strcmp(key, "row_permutation")) return STR_INT_MAP_ARRAY_CREATE(rows);
+   if (!strcmp(key, "iterative_refinement")) return STR_INT_MAP_ARRAY_CREATE(refinement);
+   if (!strcmp(key, "reuse")) return hypredrv_DirectReuseValues(true);
+   if (!strcmp(key, "equilibration") || !strcmp(key, "replace_tiny_pivots") ||
+       !strcmp(key, "parallel_symbolic") || !strcmp(key, "diagonal_inverse") ||
+       !strcmp(key, "lookahead_etree") || !strcmp(key, "symmetric_pattern") ||
+       !strcmp(key, "print_statistics"))
+      return STR_INT_MAP_ARRAY_CREATE_ON_OFF();
+   return STR_INT_MAP_ARRAY_VOID();
+}
+
+bool
+hypredrv_DSuperLUValidate(const void *options)
+{
+   const DSuperLU_args *args = options;
+   if (!isfinite(args->common.relative_tol) || args->common.relative_tol < 0 ||
+       args->common.relative_tol >= 1)
+      return DSuperLUInvalid("relative_tol must be finite and in [0, 1)");
+   for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
+   {
+      if (!(args->provided & (1u << i))) continue;
+      int value = *(const int *)((const char *)args + fields[i].offset);
+      if (value < fields[i].minimum || value > fields[i].maximum)
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+         hypredrv_ErrorMsgAdd("SuperLU_DIST: %s must be in [%d, %d]", fields[i].key,
+                              fields[i].minimum, fields[i].maximum);
+         return false;
+      }
+   }
+   if (args->parallel_symbolic && args->common.reuse != DIRECT_REUSE_NONE)
+      return DSuperLUInvalid("parallel_symbolic requires reuse: none");
+   if (DSuperLUProvided(args, "relaxed_supernode_size") &&
+       DSuperLUProvided(args, "max_supernode_size") &&
+       args->relaxed_supernode_size > args->max_supernode_size)
+      return DSuperLUInvalid("relaxed_supernode_size exceeds max_supernode_size");
+#if HYPREDRV_ENABLE_DSUPERLU
+   superlu_dist_options_t defaults;
+   memset(&defaults, 0, sizeof(defaults));
+   set_default_options_dist(&defaults);
+   int relax  = DSuperLUProvided(args, "relaxed_supernode_size")
+                   ? args->relaxed_supernode_size
+                   : defaults.superlu_relax;
+   int maxsup = DSuperLUProvided(args, "max_supernode_size") ? args->max_supernode_size
+                                                             : defaults.superlu_maxsup;
+   if (DSuperLUProvided(args, "relaxed_supernode_size") && relax > maxsup)
+      return DSuperLUInvalid("relaxed_supernode_size exceeds max_supernode_size");
+#ifndef HAVE_COLAMD
+   if (DSuperLUProvided(args, "column_permutation") &&
+       args->column_permutation == COL_COLAMD)
+      return DSuperLUInvalid("column_permutation: colamd requires HAVE_COLAMD");
+#endif
+#ifndef HAVE_PARMETIS
+   if (DSuperLUProvided(args, "column_permutation") &&
+       (args->column_permutation == COL_METIS_AT_PLUS_A ||
+        args->column_permutation == COL_PARMETIS))
+      return DSuperLUInvalid("requested column permutation requires HAVE_PARMETIS");
+   if (args->parallel_symbolic)
+      return DSuperLUInvalid("parallel_symbolic requires HAVE_PARMETIS");
+#endif
+#ifndef HAVE_COMBBLAS
+   if (DSuperLUProvided(args, "row_permutation") && args->row_permutation == ROW_HWPM)
+      return DSuperLUInvalid("row_permutation: hwpm requires HAVE_COMBBLAS");
+#endif
+#ifndef SLU_HAVE_LAPACK
+   if (args->diagonal_inverse)
+      return DSuperLUInvalid("diagonal_inverse requires SLU_HAVE_LAPACK");
+#endif
+   if (DSuperLUProvided(args, "num_lookaheads") && args->num_lookaheads >= MAX_LOOKAHEADS)
+      return DSuperLUInvalid("num_lookaheads exceeds this build's limit");
+   if ((DSuperLUProvided(args, "max_supernode_size") &&
+        args->max_supernode_size > MAX_SUPER_SIZE) ||
+       (DSuperLUProvided(args, "relaxed_supernode_size") &&
+        args->relaxed_supernode_size > MAX_SUPER_SIZE))
+      return DSuperLUInvalid("supernode size exceeds this build's limit");
+#endif
+   return true;
+}
+
+bool
+hypredrv_DSuperLUParse(void *options, YAMLnode *parent, const YAMLnode *ignored_child)
+{
+   DSuperLU_args candidate = *(DSuperLU_args *)options;
+   bool          valid     = true;
+   uint32_t      seen      = 0;
+   for (YAMLnode *node = parent->children; node; node = node->next)
+   {
+      if (node == ignored_child) continue;
+      size_t index = hypredrv_YAMLnodeValidateSchema(
+         node, hypredrv_DSuperLUGetValidKeys(), hypredrv_DSuperLUGetValidValues);
+      if (index == SIZE_MAX || node->children)
+      {
+         if (node->children) node->valid = YAML_NODE_INVALID_VAL;
+         valid = false;
+         continue;
+      }
+      if (seen & (UINT32_C(1) << index))
+      {
+         node->valid = YAML_NODE_INVALID_VAL;
+         valid       = DSuperLUInvalid("an option was provided more than once");
+         continue;
+      }
+      seen |= UINT32_C(1) << index;
+      if (!strcmp(node->key, "reuse") || !strcmp(node->key, "relative_tol"))
+      {
+         valid &= hypredrv_DirectParseCommon(&candidate.common, node, true);
+         continue;
+      }
+      for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
+      {
+         if (strcmp(node->key, fields[i].key)) continue;
+         int value;
+         if (!hypredrv_ParseInt(node->mapped_val, &value) || value < fields[i].minimum ||
+             value > fields[i].maximum)
+         {
+            node->valid = YAML_NODE_INVALID_VAL;
+            hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+            hypredrv_ErrorMsgAdd("SuperLU_DIST: invalid value '%s' for %s", node->val,
+                                 node->key);
+            valid = false;
+            break;
+         }
+         *(int *)((char *)&candidate + fields[i].offset) = value;
+         candidate.provided |= 1u << i;
+         break;
+      }
+   }
+   if (!valid || !hypredrv_DSuperLUValidate(&candidate)) return false;
+   *(DSuperLU_args *)options = candidate;
+   return true;
+}
+
+#if HYPREDRV_ENABLE_DSUPERLU
+
+typedef struct
+{
+   superlu_dist_options_t options;
+   gridinfo_t             grid;
+   dScalePermstruct_t     scale;
+   dLUstruct_t            lu;
+   dSOLVEstruct_t         solve;
+   SuperMatrix            matrix;
+   SuperLUStat_t          statistics;
+   bool                   grid_initialized, scale_initialized, lu_initialized;
+   bool                   statistics_initialized, factors_allocated, print_statistics;
+   int_t                  n;
+   int                    rows;
+} DSuperLUState;
+
+static void
+DSuperLUDestroy(void **state_ptr)
+{
+   DSuperLUState *state = *state_ptr;
+   if (!state) return;
+   if (state->options.SolveInitialized) dSolveFinalize(&state->options, &state->solve);
+   if (state->matrix.Store) Destroy_CompRowLoc_Matrix_dist(&state->matrix);
+   if (state->factors_allocated) dDestroy_LU(state->n, &state->grid, &state->lu);
+   else if (state->lu_initialized)
+   {
+      /* Symbolic allocation can fail before distributed factors exist. */
+      SUPERLU_FREE(state->lu.Glu_persist->xsup);
+      SUPERLU_FREE(state->lu.Glu_persist->supno);
+   }
+   if (state->scale_initialized) dScalePermstructFree(&state->scale);
+   if (state->lu_initialized) dLUstructFree(&state->lu);
+   if (state->statistics_initialized) PStatFree(&state->statistics);
+   if (state->grid_initialized) superlu_gridexit(&state->grid);
+   free(state);
+   *state_ptr = NULL;
+}
+
+static bool
+DSuperLUGrid(MPI_Comm comm, const DSuperLU_args *args, int *nprow, int *npcol)
+{
+   int size;
+   MPI_Comm_size(comm, &size);
+   *nprow = args->nprow;
+   *npcol = args->npcol;
+   if (!*nprow && !*npcol)
+   {
+      *nprow = 1;
+      for (int i = 1; i <= size / i; i++)
+         if (size % i == 0) *nprow = i;
+      *npcol = size / *nprow;
+   }
+   else if (!*nprow && *npcol > 0 && size % *npcol == 0) *nprow = size / *npcol;
+   else if (!*npcol && *nprow > 0 && size % *nprow == 0) *npcol = size / *nprow;
+   if (*nprow <= 0 || *npcol <= 0 || size % *nprow || size / *nprow != *npcol)
+      return DSuperLUInvalid("nprow * npcol must equal the matrix communicator size");
+   return true;
+}
+
+static void
+DSuperLUOptions(DSuperLUState *state, const DSuperLU_args *args)
+{
+   static const colperm_t columns[] = {NATURAL, MMD_ATA,         MMD_AT_PLUS_A,
+                                       COLAMD,  METIS_AT_PLUS_A, PARMETIS};
+   static const rowperm_t rows[]    = {NOROWPERM, LargeDiag_MC64, LargeDiag_HWPM};
+   set_default_options_dist(&state->options);
+   if (DSuperLUProvided(args, "column_permutation"))
+      state->options.ColPerm = columns[args->column_permutation];
+   if (DSuperLUProvided(args, "row_permutation"))
+      state->options.RowPerm = rows[args->row_permutation];
+#define SLU_OPTION(key, native) \
+   if (DSuperLUProvided(args, #key)) state->options.native = args->key
+   SLU_OPTION(equilibration, Equil);
+   SLU_OPTION(replace_tiny_pivots, ReplaceTinyPivot);
+   SLU_OPTION(parallel_symbolic, ParSymbFact);
+   SLU_OPTION(diagonal_inverse, DiagInv);
+   SLU_OPTION(num_lookaheads, num_lookaheads);
+   SLU_OPTION(lookahead_etree, lookahead_etree);
+   SLU_OPTION(symmetric_pattern, SymPattern);
+   SLU_OPTION(relaxed_supernode_size, superlu_relax);
+   SLU_OPTION(max_supernode_size, superlu_maxsup);
+   SLU_OPTION(print_statistics, PrintStat);
+#undef SLU_OPTION
+   if (DSuperLUProvided(args, "iterative_refinement"))
+      state->options.IterRefine = args->iterative_refinement ? SLU_DOUBLE : NOREFINE;
+   state->print_statistics = state->options.PrintStat == YES;
+   /* The native driver prints directly to stdout. Report its statistics through
+    * hypredrive logging and keep accelerator offload disabled for this adapter. */
+   state->options.PrintStat           = NO;
+   state->options.superlu_acc_offload = 0;
+}
+
+static bool
+DSuperLUStatus(MPI_Comm comm, const char *phase, int info, int_t n)
+{
+   if (info)
+   {
+      const char *detail = info < 0    ? "invalid argument"
+                           : info <= n ? "singular factor"
+                                       : "memory allocation failed";
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("SuperLU_DIST %d.%d.%d %s failed: %s (INFO=%d)",
+                           SUPERLU_DIST_MAJOR_VERSION, SUPERLU_DIST_MINOR_VERSION,
+                           SUPERLU_DIST_PATCH_VERSION, phase, detail, info);
+   }
+   return hypredrv_DirectCollectiveOK(comm, info == 0);
+}
+
+static void
+DSuperLUStatistics(DSuperLUState *state, MPI_Comm comm, const char *phase)
+{
+   if (!state->print_statistics) return;
+   double local[]    = {state->statistics.utime[SYMBFAC], state->statistics.utime[FACT],
+                        state->statistics.utime[SOLVE], state->statistics.utime[REFINE]};
+   double maximum[4] = {0};
+   MPI_Reduce(local, maximum, 4, MPI_DOUBLE, MPI_MAX, 0, comm);
+   HYPREDRV_LOG_COMMF(1, comm, "dsuperlu", -1,
+                      "%s native times analysis=%g factor=%g solve=%g refine=%g, "
+                      "tiny_pivots=%d refinement_steps=%d",
+                      phase, maximum[0], maximum[1], maximum[2], maximum[3],
+                      state->statistics.TinyPivots, state->statistics.RefineSteps);
+}
+
+static bool
+DSuperLUSetup(void **state_ptr, MPI_Comm comm, const void *options,
+              const DirectMatrix *matrix, DirectAction action)
+{
+   const DSuperLU_args *args  = options;
+   int                  nprow = 0, npcol = 0;
+   bool                 valid =
+      hypredrv_DSuperLUValidate(args) && DSuperLUGrid(comm, args, &nprow, &npcol);
+   int grid[] = {nprow, npcol}, minimum[2], maximum[2];
+   MPI_Allreduce(grid, minimum, 2, MPI_INT, MPI_MIN, comm);
+   MPI_Allreduce(grid, maximum, 2, MPI_INT, MPI_MAX, comm);
+   if (minimum[0] != maximum[0] || minimum[1] != maximum[1])
+      valid = DSuperLUInvalid("the process grid must agree across ranks");
+   uint64_t local_nnz = (uint64_t)matrix->nnz, global_nnz = 0;
+   MPI_Allreduce(&local_nnz, &global_nnz, 1, MPI_UINT64_T, MPI_SUM, comm);
+   if (matrix->n >= INT_MAX || matrix->first > INT_MAX || matrix->rows > INT_MAX ||
+       global_nnz > INT_MAX || matrix->nnz > INT_MAX || matrix->n <= 0 ||
+       matrix->first < 0 || matrix->rows < 0 ||
+       matrix->first > matrix->n - matrix->rows ||
+       matrix->nnz > SIZE_MAX / sizeof(int_t) || matrix->nnz > SIZE_MAX / sizeof(double))
+      valid = DSuperLUInvalid("matrix exceeds the supported index/count range");
+   if (!hypredrv_DirectCollectiveOK(comm, valid)) return false;
+   if (action == DIRECT_KEEP) return *state_ptr != NULL;
+   if (action == DIRECT_FRESH) DSuperLUDestroy(state_ptr);
+   DSuperLUState *state = *state_ptr;
+   if (!state)
+   {
+      state      = hypredrv_Calloc(1, sizeof(*state), "SuperLU_DIST state");
+      *state_ptr = state;
+      if (!hypredrv_DirectCollectiveOK(comm, state != NULL)) return false;
+      DSuperLUOptions(state, args);
+#ifdef GPU_ACC
+      valid = get_acc_offload(&state->options) == 0 && get_acc_solve() == 0;
+      if (!valid)
+         DSuperLUInvalid("native GPU execution is unsupported by this adapter; "
+                         "SUPERLU_ACC_OFFLOAD and SUPERLU_ACC_SOLVE must be zero");
+      if (!hypredrv_DirectCollectiveOK(comm, valid)) return false;
+#endif
+      int maxsup = sp_ienv_dist(3, &state->options);
+      int relax  = sp_ienv_dist(2, &state->options);
+      valid      = maxsup > 0 && maxsup <= MAX_SUPER_SIZE && relax > 0 && relax <= maxsup;
+      if (!valid)
+         DSuperLUInvalid("effective supernode settings are outside supported limits");
+      if (!hypredrv_DirectCollectiveOK(comm, valid)) return false;
+      superlu_gridinit(comm, nprow, npcol, &state->grid);
+      state->grid_initialized = true;
+      state->n                = (int_t)matrix->n;
+      dScalePermstructInit(state->n, state->n, &state->scale);
+      state->scale_initialized = true;
+      dLUstructInit(state->n, &state->lu);
+      /* The vendor initializer leaves these child structures uninitialized. */
+      memset(state->lu.Glu_persist, 0, sizeof(*state->lu.Glu_persist));
+      memset(state->lu.Llu, 0, sizeof(*state->lu.Llu));
+      state->lu_initialized = true;
+      PStatInit(&state->statistics);
+      state->statistics_initialized = true;
+      action                        = DIRECT_FRESH;
+      HYPREDRV_LOG_COMMF(1, comm, "dsuperlu", -1,
+                         "2D grid=%dx%d, effective relaxed_supernode_size=%d "
+                         "max_supernode_size=%d num_lookaheads=%d",
+                         nprow, npcol, relax, maxsup, state->options.num_lookaheads);
+   }
+   int_t  *rowptr = SUPERLU_MALLOC(((size_t)matrix->rows + 1) * sizeof(*rowptr));
+   size_t  count  = matrix->nnz ? matrix->nnz : 1;
+   int_t  *colind = SUPERLU_MALLOC(count * sizeof(*colind));
+   double *values = SUPERLU_MALLOC(count * sizeof(*values));
+   valid          = rowptr && colind && values;
+   if (!valid) hypredrv_AllocationFailure("SuperLU_DIST matrix arrays");
+   if (!hypredrv_DirectCollectiveOK(comm, valid))
+   {
+      SUPERLU_FREE(rowptr);
+      SUPERLU_FREE(colind);
+      SUPERLU_FREE(values);
+      return false;
+   }
+   for (HYPRE_Int i = 0; i <= matrix->rows; i++) rowptr[i] = (int_t)matrix->rowptr[i];
+   for (size_t i = 0; i < matrix->nnz; i++)
+   {
+      colind[i] = (int_t)matrix->colind[i];
+      values[i] = matrix->values[i];
+   }
+   /* Finalize before every numeric refactorization, including SameRowPerm.
+    * Otherwise FACTORED refinement retains communication for the old values. */
+   if (state->options.SolveInitialized) dSolveFinalize(&state->options, &state->solve);
+   if (state->matrix.Store)
+   {
+      Destroy_CompRowLoc_Matrix_dist(&state->matrix);
+      state->matrix.Store = NULL;
+   }
+   if (action == DIRECT_ORDERING && state->factors_allocated)
+   {
+      dDestroy_LU(state->n, &state->grid, &state->lu);
+      memset(state->lu.Glu_persist, 0, sizeof(*state->lu.Glu_persist));
+      memset(state->lu.Llu, 0, sizeof(*state->lu.Llu));
+      state->factors_allocated = false;
+   }
+   if (action == DIRECT_SYMBOLIC)
+   {
+      dZeroLblocks(state->grid.iam, state->n, &state->grid, &state->lu);
+      dZeroUblocks(state->grid.iam, state->n, &state->grid, &state->lu);
+   }
+   dCreate_CompRowLoc_Matrix_dist(&state->matrix, state->n, state->n, (int_t)matrix->nnz,
+                                  (int_t)matrix->rows, (int_t)matrix->first, values,
+                                  colind, rowptr, SLU_NR_loc, SLU_D, SLU_GE);
+   state->rows         = (int)matrix->rows;
+   state->options.Fact = action == DIRECT_ORDERING   ? SamePattern
+                         : action == DIRECT_SYMBOLIC ? SamePattern_SameRowPerm
+                                                     : DOFACT;
+   PStatClear(&state->statistics);
+   double dummy_rhs = 0.0, backward_error = 0.0;
+   int    info = 0;
+   pdgssvx(&state->options, &state->matrix, &state->scale, &dummy_rhs,
+           state->rows ? state->rows : 1, 0, &state->grid, &state->lu, &state->solve,
+           &backward_error, &state->statistics, &info);
+   /* Numeric failures retain distributed factors for cleanup. Symbolic memory
+    * failures can return before those structures have been allocated. */
+   state->factors_allocated = state->lu.Llu->ToSendR != NULL;
+   DSuperLUStatistics(state, comm, "setup");
+   return DSuperLUStatus(comm, "factorization", info, state->n);
+}
+
+static bool
+DSuperLUSolve(void *native, MPI_Comm comm, const double *rhs, double *solution)
+{
+   DSuperLUState *state = native;
+   if (!state) return DSuperLUInvalid("apply requires a successful setup");
+   if (state->rows) memcpy(solution, rhs, (size_t)state->rows * sizeof(*solution));
+   state->options.Fact = FACTORED;
+   PStatClear(&state->statistics);
+   double backward_error = 0;
+   int    info           = 0;
+   pdgssvx(&state->options, &state->matrix, &state->scale, solution,
+           state->rows ? state->rows : 1, 1, &state->grid, &state->lu, &state->solve,
+           &backward_error, &state->statistics, &info);
+   DSuperLUStatistics(state, comm, "apply");
+   return DSuperLUStatus(comm, "solve", info, state->n);
+}
+
+const DirectBackend hypredrv_DSuperLUBackend = {.name      = "SuperLU_DIST",
+                                                .available = true,
+                                                .enable_option =
+                                                   "HYPREDRV_ENABLE_DSUPERLU",
+                                                .setup   = DSuperLUSetup,
+                                                .solve   = DSuperLUSolve,
+                                                .destroy = DSuperLUDestroy};
+
+#else
+
+const DirectBackend hypredrv_DSuperLUBackend = {.name      = "SuperLU_DIST",
+                                                .available = false,
+                                                .enable_option =
+                                                   "HYPREDRV_ENABLE_DSUPERLU"};
+
+#endif

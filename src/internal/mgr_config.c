@@ -904,6 +904,7 @@ typedef struct
    size_t reuse_offset;
    size_t use_krylov_offset;
    size_t krylov_offset;
+   bool allow_direct;
 } MGRComponentParseOps;
 
 static void
@@ -966,6 +967,17 @@ MGRComponentSetArgsFromYAML(const MGRComponentParseOps *ops, void *vargs,
 
       if (MGRIsNestedKrylovKey(child->key))
       {
+         int selected = 0;
+         hypredrv_StrIntMapArrayLookup(hypredrv_SolverGetValidTypeIntMap(), child->key,
+                                       &selected);
+         if (!ops->allow_direct && hypredrv_SolverIsDirect((solver_t)selected))
+         {
+            hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+            hypredrv_ErrorMsgAdd("Direct nested solvers are supported in MGR "
+                                 "coarsest_level and f_relaxation");
+            YAML_NODE_SET_INVALID_KEY(child);
+            continue;
+         }
          YAML_NODE_SET_VALID(child);
          MGRNestedKrylovRelease(
             (NestedKrylov_args **)((char *)vargs + ops->krylov_offset),
@@ -1008,6 +1020,7 @@ hypredrv_MGRclsSetArgsFromYAML(void *vargs, YAMLnode *parent)
       .reuse_offset        = offsetof(MGRcls_args, reuse),
       .use_krylov_offset   = offsetof(MGRcls_args, use_krylov),
       .krylov_offset       = offsetof(MGRcls_args, krylov),
+      .allow_direct        = true,
    };
 
    MGRComponentSetArgsFromYAML(&cls_parse_ops, vargs, parent);
@@ -1026,6 +1039,7 @@ hypredrv_MGRfrlxSetArgsFromYAML(void *vargs, YAMLnode *parent)
       .reuse_offset        = offsetof(MGRfrlx_args, reuse),
       .use_krylov_offset   = offsetof(MGRfrlx_args, use_krylov),
       .krylov_offset       = offsetof(MGRfrlx_args, krylov),
+      .allow_direct        = true,
    };
 
    MGRComponentSetArgsFromYAML(&frlx_parse_ops, vargs, parent);
@@ -1044,6 +1058,7 @@ hypredrv_MGRgrlxSetArgsFromYAML(void *vargs, YAMLnode *parent)
       .reuse_offset        = offsetof(MGRgrlx_args, reuse),
       .use_krylov_offset   = offsetof(MGRgrlx_args, use_krylov),
       .krylov_offset       = offsetof(MGRgrlx_args, krylov),
+      .allow_direct        = false,
    };
 
    MGRComponentSetArgsFromYAML(&grlx_parse_ops, vargs, parent);

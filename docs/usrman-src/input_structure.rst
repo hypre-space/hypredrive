@@ -13,7 +13,7 @@ file. Application code can pass a YAML string to ``HYPREDRV_InputArgsParse``. Bo
 use the same YAML structure.
 
 Most keywords are optional and have default values. In a file-based driver workflow,
-the ``preconditioner`` section is required; ``solver`` defaults to ``pcg`` and
+iterative solvers require a ``preconditioner`` section. The ``solver`` defaults to ``pcg`` and
 ``linear_system`` must provide a file-backed system. Library callers can omit the
 ``linear_system`` section when they attach in-memory matrices and vectors through the
 C API. The reference marks conditionally required keywords as `possibly required`.
@@ -522,13 +522,15 @@ reconstruction. See :ref:`utilities` for the container structure.
 Solver
 ------
 
-The optional ``solver`` section specifies the Krylov solver configuration. If it is
+The optional ``solver`` section specifies the linear solver configuration. If it is
 omitted, hypredrive uses ``pcg``. These solver types are available:
 
 - ``pcg`` - Preconditioned conjugate gradient.
 - ``bicgstab`` - Bi-conjugate gradient stabilized.
 - ``gmres`` - Generalized minimal residual.
 - ``fgmres`` - Flexible generalized minimal residual.
+- ``dsuperlu`` - Distributed sparse LU with SuperLU_DIST.
+- ``mumps`` - Distributed sparse direct solve with MUMPS.
 
 Put the solver type on a new indentation level under ``solver``.
 
@@ -863,11 +865,122 @@ given below:
         relative_tol: 1.0e-6
         absolute_tol: 0.0
 
+Distributed direct solvers
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``solver: dsuperlu`` or ``solver: mumps`` for native defaults. The standalone
+adapters factor the assembled system matrix. They accept an omitted
+``preconditioner`` section or ``preconditioner: none``. Build each adapter with
+the corresponding CMake option in :doc:`installation`.
+
+.. code-block:: yaml
+
+   solver:
+     dsuperlu:
+       reuse: symbolic
+       iterative_refinement: double
+
+.. code-block:: yaml
+
+   solver:
+     mumps:
+       reuse: factors
+       matrix_type: unsymmetric
+       workspace_growth_percent: 30
+       icntl:
+         49: 1
+
+The adapters use real double precision, square ParCSR operators with matching
+row and column partitions, and one RHS per apply. They accept device-resident
+input through host staging and perform the factorization and solve on the host.
+MUMPS ``matrix_type: spd`` and ``matrix_type: symmetric`` use the lower triangle
+of the supplied operator. These choices require a matrix with the specified
+properties. The residual check always uses the full operator.
+
+A successful apply preserves the RHS and returns the solution in the solution
+vector's memory location. ``relative_tol`` (default ``1e-8``) controls the
+verified relative L2 residual, and direct solves report zero iterations.
+A residual above tolerance reports nonconvergence with the computed solution
+still available. Native backend failures return a solver error.
+
+Repeat ``LinearSolverApply`` with a new RHS to use the current factors, even
+with ``reuse: none``. Call setup after attaching a different matrix or modifying
+a matrix in place. The ``reuse`` setting controls how much work setup can reuse.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 45 40
+
+   * - Policy
+     - Same stored graph
+     - Changed graph or communicator
+   * - ``none``
+     - Analyze and factor every time.
+     - Analyze and factor.
+   * - ``ordering`` (SuperLU_DIST)
+     - Reuse the column permutation and elimination tree, then factor.
+     - Analyze and factor.
+   * - ``symbolic``
+     - Reuse analysis and refactor the current values.
+     - Analyze and factor.
+   * - ``factors``
+     - Keep factors when values are bitwise unchanged, otherwise refactor with
+       symbolic reuse.
+     - Analyze and factor.
+
+SuperLU_DIST symbolic reuse also retains row permutation and scaling, so
+numeric changes must remain suitable for those choices. Graph comparison uses
+the actual storage order and includes explicit zeros. With a non-``none``
+policy, ``LinearSolverDestroy`` releases the active solver and keeps its factor
+memory for the next create/setup cycle. Object destruction and accepted
+configuration replacement free retained memory. Verbose logging reports the
+reuse decision, fallback reason, phase timings, and counters. Set
+``HYPREDRV_LOG_LEVEL=2`` and use ``general.num_repetitions: 3`` on a fixed
+system to compare cold setup, symbolic reuse, and factor reuse. On the
+distributed ``ps3d10pt7`` example, both adapters reported three cold setups
+with ``none``, one analysis and three factorizations with ``symbolic``, and
+one analysis and one factorization with ``factors``.
+
+Run ``hypredrive-cli --help solver dsuperlu`` or ``hypredrive-cli --help solver mumps``
+for the available controls. SuperLU_DIST accepts explicit process-grid
+dimensions and checks whether the installed library supplies the requested
+permutations and optional algorithms. Some tuning parameters can be overridden
+by the native ``SUPERLU_*`` environment variables.
+
+MUMPS accepts named controls and allowlisted one-based ``icntl`` and ``cntl``
+indices. A native control may be set once, using its name or its index.
+Explicit orderings must be available in the installed library. Out-of-core
+paths and prefixes preserve case. For complete null-pivot diagnostics, use
+key ``13: 1`` inside the ``icntl`` mapping to disable the ScaLAPACK root.
+MUMPS distributed RHS mode does not offer native iterative refinement.
+
+MGR accepts these same method blocks under ``coarsest_level``. Per-level
+``f_relaxation`` is available with the version of hypre that provides external
+per-level F-solver callbacks. Both coarse and per-level F use were tested
+with hypre 3.2.1. A retained direct child normally runs setup on
+the rebuilt child matrix. If MGR component reuse explicitly skips that setup,
+the previous factors remain in use for that component.
+
+.. code-block:: yaml
+
+   solver: fgmres
+   preconditioner:
+     mgr:
+       level:
+         0:
+           f_dofs: [0]
+           f_relaxation:
+             dsuperlu:
+               reuse: symbolic
+       coarsest_level:
+         mumps:
+           reuse: factors
+
 Preconditioner
 --------------
 
-The ``preconditioner`` section is mandatory and it specifies the preconditioner
-configuration. Available options for the preconditioner type are:
+The ``preconditioner`` section specifies the preconditioner configuration.
+It is mandatory for iterative solvers. Available options for the preconditioner type are:
 
 - ``none`` - run the Krylov solver without a preconditioner. Use the scalar form
   ``preconditioner: none``.

@@ -537,11 +537,9 @@ if(_hypredrv_enabled_accelerator_count GREATER 1)
         "${_hypredrv_enabled_accelerators_text}")
 endif()
 
-# Enable HYPRE's SuperLU_DIST integration whenever HYPREDRV owns the
-# SuperLU_DIST build.
+# Keep the historical default while preserving an explicitly disabled hypre wrapper.
 if(HYPREDRV_BUILD_DSUPERLU)
-    set(HYPRE_ENABLE_DSUPERLU ON CACHE BOOL
-        "Use TPL SuperLU_DIST" FORCE)
+    _hypredrv_set_cache_bool_default(HYPRE_ENABLE_DSUPERLU ON "Use TPL SuperLU_DIST")
 endif()
 
 ############################################################
@@ -737,7 +735,20 @@ endif()
 set(SUPERLU_DIST_VERSION "v9.2.1" CACHE STRING
     "SuperLU_DIST version/branch/tag to fetch (e.g., v9.2.1)")
 
-if(HYPRE_ENABLE_DSUPERLU)
+# Resolve one BLAS/LAPACK stack before either direct dependency is configured.
+if(HYPREDRV_ENABLE_MUMPS)
+    find_package(BLAS REQUIRED)
+    find_package(LAPACK REQUIRED)
+    if(HYPREDRV_BUILD_DSUPERLU)
+        if(TPL_ENABLE_INTERNAL_BLASLIB)
+            message(FATAL_ERROR "MUMPS requires external BLAS. Set TPL_ENABLE_INTERNAL_BLASLIB=OFF for the shared dependency stack.")
+        endif()
+        set(TPL_BLAS_LIBRARIES "${BLAS_LIBRARIES}" CACHE STRING "BLAS shared by direct solvers" FORCE)
+        set(TPL_ENABLE_INTERNAL_BLASLIB OFF CACHE BOOL "Build SuperLU_DIST internal BLAS" FORCE)
+    endif()
+endif()
+
+if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)
     set(SUPERLU_DIST_FOUND FALSE)
 
     if(HYPRE_BUILD_DSUPERLU)
@@ -801,6 +812,25 @@ if(HYPRE_ENABLE_DSUPERLU)
                 message(STATUS "  libraries: ${TPL_DSUPERLU_LIBRARIES}")
             endif()
         endif()
+    endif()
+
+    if(NOT SUPERLU_DIST_FOUND AND NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPRE_BUILD_DSUPERLU)
+        find_path(TPL_DSUPERLU_INCLUDE_DIRS superlu_ddefs.h
+            HINTS ${DSUPERLU_ROOT} ${SUPERLU_DIST_ROOT} ${DSUPERLU_DIR} ${SUPERLU_DIST_DIR}
+            PATH_SUFFIXES include include/superlu_dist include/superlu-dist SRC/include)
+        find_library(_hypredrv_external_superlu_dist NAMES superlu_dist
+            HINTS ${DSUPERLU_ROOT} ${SUPERLU_DIST_ROOT} ${DSUPERLU_DIR} ${SUPERLU_DIST_DIR}
+            PATH_SUFFIXES lib lib64)
+        if(TPL_DSUPERLU_INCLUDE_DIRS AND _hypredrv_external_superlu_dist)
+            set(TPL_DSUPERLU_LIBRARIES "${_hypredrv_external_superlu_dist}")
+            find_package(BLAS REQUIRED)
+            list(APPEND TPL_DSUPERLU_LIBRARIES ${BLAS_LIBRARIES})
+            set(SUPERLU_DIST_FOUND TRUE)
+        endif()
+    endif()
+
+    if(NOT SUPERLU_DIST_FOUND AND NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPRE_BUILD_DSUPERLU)
+        message(FATAL_ERROR "SuperLU_DIST was requested but was not found. Set TPL_DSUPERLU_INCLUDE_DIRS and TPL_DSUPERLU_LIBRARIES, provide a superlu_dist pkg-config package, or enable HYPREDRV_BUILD_DSUPERLU.")
     endif()
 
     if(NOT SUPERLU_DIST_FOUND)
@@ -979,6 +1009,9 @@ if(HYPRE_ENABLE_DSUPERLU)
         unset(_hypredrv_superlu_dist_target_type)
     endif()
 endif()
+
+include(${CMAKE_CURRENT_LIST_DIR}/HYPREDRV_DirectDeps.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/HYPREDRV_MUMPS.cmake)
 
 ############################################################
 # Find and configure HYPRE

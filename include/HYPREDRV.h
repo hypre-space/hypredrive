@@ -2038,7 +2038,9 @@ extern "C"
    HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSolverApply(HYPREDRV_t hypredrv);
 
    /**
-    * @brief Change the relative convergence tolerance of the Krylov solver.
+    * @brief Change the relative convergence tolerance of the solver.
+    *
+    * For direct solvers this sets the tolerance used to verify the true relative residual.
     *
     * Takes effect on the next HYPREDRV_LinearSolverApply, for the live solver
     * (if any) and for solvers created afterwards, overriding the value given in
@@ -2133,8 +2135,10 @@ extern "C"
     * object will result in an error. The function assumes that the linear solver method
     * and the linear solver object itself are properly set in the HYPREDRV_t object.
     *
-    * @note This function also destroys the associated preconditioner. There is no need
-    * to call HYPREDRV_PreconDestroy separately before or after this call.
+    * @note This function also releases the associated preconditioner. Direct
+    * solvers configured for reuse retain their factors until a later setup,
+    * configuration replacement, or object destruction. Call setup before
+    * applying the solver again.
     *
     * Example Usage:
     * @code
@@ -2373,8 +2377,9 @@ extern "C"
    /**
     * @brief Get the convergence flag from the last linear solve.
     *
-    * The flag is read from the live Krylov solver object, so this function must be
-    * called after HYPREDRV_LinearSolverApply and before the solver is destroyed.
+    * Call after HYPREDRV_LinearSolverApply and before destroying the solver.
+    * Direct solvers report convergence when the verified L2 relative residual meets
+    * the configured relative tolerance.
     * A zero value means the solver stopped without reaching its tolerance (e.g.,
     * it hit the maximum number of iterations). A solve that starts at the
     * solution is also reported as converged when its final relative residual
@@ -2400,11 +2405,10 @@ extern "C"
    /**
     * @brief Get the final relative residual norm from the last linear solve.
     *
-    * The norm is read from the live Krylov solver object, so this function must be
-    * called after HYPREDRV_LinearSolverApply and before the solver is destroyed.
-    * When HYPREDRV_LinearSolverGetConverged reports convergence verified from the
-    * true residual (e.g. a solve that starts at the solution), this returns that
-    * verified L2 relative residual instead of the Krylov solver's value.
+    * Call after HYPREDRV_LinearSolverApply and before destroying the solver.
+    * Direct solvers return the verified L2 relative residual. A Krylov solver
+    * returns its native value unless convergence was verified from the true
+    * residual, in which case this returns the verified L2 relative residual.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param norm     Pointer to store the final relative residual norm.
@@ -2422,7 +2426,9 @@ extern "C"
    HYPREDRV_LinearSolverGetFinalRelativeResidualNorm(HYPREDRV_t hypredrv, double *norm);
 
    /**
-    * @brief Get the preconditioner setup time from the last linear solve.
+    * @brief Get the setup time from the last linear solve.
+    *
+    * Includes factorization for direct solvers and preconditioner setup for iterative solvers.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param seconds  Pointer to store the setup time in the currently configured

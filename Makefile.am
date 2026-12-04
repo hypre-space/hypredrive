@@ -17,6 +17,7 @@ libHYPREDRV_internal_la_SOURCES = src/internal/error.c src/internal/eigspec.c sr
                          src/internal/field.c src/internal/vector_tags.c src/internal/vector.c src/internal/matrix.c src/internal/linsys.c src/internal/linsys_print.c src/internal/cheby.c src/internal/amg.c\
                          src/internal/ams.c src/internal/ads.c src/internal/fsai.c src/internal/ilu.c src/internal/schwarz.c src/internal/mgr_config.c src/internal/mgr_wrappers.c src/internal/mgr_reuse.c src/internal/mgr_construct.c src/internal/precon.c \
 			 src/internal/precon_reuse.c src/internal/presets.c \
+			 src/internal/direct.c src/internal/dsuperlu.c src/internal/mumps.c \
 			 src/internal/solver.c src/internal/args.c src/internal/comp.c src/internal/lsseq.c src/internal/scaling.c src/internal/object.c \
 			 src/internal/logging.c src/internal/help.c src/HYPREDRV.c
 AM_CPPFLAGS = -I$(top_builddir) -I$(top_srcdir)/include -I$(top_srcdir)/include/internal -I$(top_srcdir)/src/internal
@@ -39,7 +40,7 @@ INTERNAL_HEADER_FILES = include/internal/amg.h include/internal/args.h \
 			include/internal/cheby.h \
 			include/internal/compatibility.h include/internal/comp.h \
 			include/internal/containers.h include/internal/eigspec.h \
-			include/internal/error.h \
+			include/internal/error.h include/internal/direct.h include/internal/dsuperlu.h include/internal/mumps.h \
 			include/internal/field.h include/internal/fsai.h \
 			include/internal/gen_macros.h \
 			include/internal/ilu.h include/internal/info.h \

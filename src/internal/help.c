@@ -6,6 +6,7 @@
  ******************************************************************************/
 
 #include "internal/help.h"
+#include "HYPREDRV_config.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -360,6 +361,10 @@ static const HelpNode NodePCG;
 static const HelpNode NodeGMRES;
 static const HelpNode NodeFGMRES;
 static const HelpNode NodeBiCGSTAB;
+static const HelpNode NodeDSuperLU;
+static const HelpNode NodeMUMPS;
+static const HelpNode NodeMUMPSICNTL;
+static const HelpNode NodeMUMPSCNTL;
 static const HelpNode NodePrecon;
 static const HelpNode NodeAMG;
 static const HelpNode NodeAMGInterpolation;
@@ -406,10 +411,13 @@ static const HelpChild PrintSystemChildren[] = {
 };
 
 static const HelpChild SolverChildren[] = {
-   {"pcg", &NodePCG},
-   {"gmres", &NodeGMRES},
-   {"fgmres", &NodeFGMRES},
-   {"bicgstab", &NodeBiCGSTAB},
+   {"pcg", &NodePCG},           {"gmres", &NodeGMRES},       {"fgmres", &NodeFGMRES},
+   {"bicgstab", &NodeBiCGSTAB}, {"dsuperlu", &NodeDSuperLU}, {"mumps", &NodeMUMPS},
+};
+
+static const HelpChild MUMPSChildren[] = {
+   {"icntl", &NodeMUMPSICNTL},
+   {"cntl", &NodeMUMPSCNTL},
 };
 
 static const HelpChild NestedKrylovPCGChildren[] = {
@@ -473,14 +481,24 @@ static const HelpChild MGRSolverChildren[] = {
    {"reuse", &NodeReuse},
 };
 
-static const HelpChild MGRFRelaxChildren[] = {
-   {"mgr", &NodeMGR},         {"amg", &NodeAMG},           {"ilu", &NodeILU},
-   {"fsai", &NodeFSAI},       {"pcg", &NodePCG},           {"gmres", &NodeGMRES},
-   {"fgmres", &NodeFGMRES},   {"bicgstab", &NodeBiCGSTAB},
+static const HelpChild MGRCoarseSolverChildren[] = {
+   {"amg", &NodeAMG},           {"ilu", &NodeILU},     {"fsai", &NodeFSAI},
+   {"pcg", &NodePCG},           {"gmres", &NodeGMRES}, {"fgmres", &NodeFGMRES},
+   {"bicgstab", &NodeBiCGSTAB},
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
    {"schwarz", &NodeSchwarz},
 #endif
-   {"reuse", &NodeReuse},
+   {"dsuperlu", &NodeDSuperLU}, {"mumps", &NodeMUMPS}, {"reuse", &NodeReuse},
+};
+
+static const HelpChild MGRFRelaxChildren[] = {
+   {"mgr", &NodeMGR},           {"amg", &NodeAMG},           {"ilu", &NodeILU},
+   {"fsai", &NodeFSAI},         {"pcg", &NodePCG},           {"gmres", &NodeGMRES},
+   {"fgmres", &NodeFGMRES},     {"bicgstab", &NodeBiCGSTAB},
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+   {"schwarz", &NodeSchwarz},
+#endif
+   {"dsuperlu", &NodeDSuperLU}, {"mumps", &NodeMUMPS},       {"reuse", &NodeReuse},
 };
 
 static const HelpChild ReuseChildren[] = {
@@ -595,6 +613,59 @@ static const HelpNode NodeBiCGSTAB = {"bicgstab",
                                       NestedKrylovBiCGSTABChildren,
                                       ARRAY_SIZE(NestedKrylovBiCGSTABChildren),
                                       0};
+#if HYPREDRV_ENABLE_DSUPERLU
+#define HELP_DSUPERLU_TITLE "SuperLU_DIST direct solver"
+#else
+#define HELP_DSUPERLU_TITLE \
+   "SuperLU_DIST direct solver (requires HYPREDRV_ENABLE_DSUPERLU)"
+#endif
+#if HYPREDRV_ENABLE_MUMPS
+#define HELP_MUMPS_TITLE "MUMPS direct solver"
+#else
+#define HELP_MUMPS_TITLE "MUMPS direct solver (requires HYPREDRV_ENABLE_MUMPS)"
+#endif
+
+static const HelpNode NodeDSuperLU = {
+   "dsuperlu",
+   HELP_DSUPERLU_TITLE,
+   "<value>",
+   hypredrv_DSuperLUGetValidKeys,
+   hypredrv_DSuperLUGetValidValues,
+   NULL,
+   0,
+   0,
+};
+static const HelpNode NodeMUMPS = {
+   "mumps",
+   HELP_MUMPS_TITLE,
+   "<value>",
+   hypredrv_MUMPSGetValidKeys,
+   hypredrv_MUMPSGetValidValues,
+   MUMPSChildren,
+   ARRAY_SIZE(MUMPSChildren),
+   0,
+};
+static const HelpNode NodeMUMPSICNTL = {
+   "icntl",
+   "MUMPS integer controls",
+   "<integer>",
+   hypredrv_MUMPSGetICNTLKeys,
+   HelpVoidValues,
+   NULL,
+   0,
+   1,
+};
+static const HelpNode NodeMUMPSCNTL = {
+   "cntl",
+   "MUMPS real controls",
+   "<real>",
+   hypredrv_MUMPSGetCNTLKeys,
+   HelpVoidValues,
+   NULL,
+   0,
+   1,
+};
+
 static const HelpNode NodePrecon   = {
    "preconditioner",           "Preconditioner settings",
    "<preconditioner-type>",    hypredrv_PreconGetValidKeys,
@@ -709,8 +780,8 @@ static const HelpNode NodeMGRCoarsest      = {"coarsest_level",
                                               "<value>",
                                               hypredrv_MGRclsGetValidKeys,
                                               hypredrv_MGRclsGetValidValues,
-                                              MGRSolverChildren,
-                                              ARRAY_SIZE(MGRSolverChildren),
+                                              MGRCoarseSolverChildren,
+                                              ARRAY_SIZE(MGRCoarseSolverChildren),
                                               0};
 static const HelpNode NodeMGRFRelax        = {"f_relaxation",
                                               "MGR f_relaxation section",
