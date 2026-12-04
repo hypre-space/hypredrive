@@ -770,7 +770,7 @@ endif()
 if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)
     set(SUPERLU_DIST_FOUND FALSE)
 
-    if(HYPRE_BUILD_DSUPERLU)
+    if(HYPREDRV_DSUPERLU_BUNDLED)
         message(STATUS "Reconfiguring auto-built SuperLU_DIST dependency")
     elseif(HYPREDRV_BUILD_DSUPERLU)
         message(STATUS
@@ -845,7 +845,7 @@ if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)
         endif()
     endif()
 
-    if(NOT SUPERLU_DIST_FOUND AND NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPRE_BUILD_DSUPERLU)
+    if(NOT SUPERLU_DIST_FOUND AND NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPREDRV_DSUPERLU_BUNDLED)
         find_path(TPL_DSUPERLU_INCLUDE_DIRS superlu_ddefs.h
             HINTS ${DSUPERLU_ROOT} ${SUPERLU_DIST_ROOT} ${DSUPERLU_DIR} ${SUPERLU_DIST_DIR}
             PATH_SUFFIXES include include/superlu_dist include/superlu-dist SRC/include)
@@ -860,7 +860,7 @@ if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)
         endif()
     endif()
 
-    if(NOT SUPERLU_DIST_FOUND AND NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPRE_BUILD_DSUPERLU)
+    if(NOT SUPERLU_DIST_FOUND AND NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPREDRV_DSUPERLU_BUNDLED)
         message(FATAL_ERROR "SuperLU_DIST was requested but was not found. Set TPL_DSUPERLU_INCLUDE_DIRS and TPL_DSUPERLU_LIBRARIES, provide a superlu_dist pkg-config package, or enable HYPREDRV_BUILD_DSUPERLU.")
     endif()
 
@@ -1026,8 +1026,12 @@ if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)
         set(TPL_DSUPERLU_INCLUDE_DIRS "${superlu_dist_SOURCE_DIR}/SRC/include"
             CACHE PATH "SuperLU_DIST include directories for HYPRE" FORCE)
 
-        set(HYPRE_BUILD_DSUPERLU ON CACHE INTERNAL
+        set(HYPREDRV_DSUPERLU_BUNDLED ON CACHE INTERNAL
             "SuperLU_DIST is being built as part of this project" FORCE)
+        # HYPRE's own HYPRE_BUILD_DSUPERLU downloads and links a second
+        # SuperLU_DIST release; this project supplies it through TPL_DSUPERLU_*.
+        set(HYPRE_BUILD_DSUPERLU OFF CACHE BOOL
+            "Automatically download, build, and install SuperLU_DIST before hypre" FORCE)
         set(DSUPERLU_INCLUDE_DIR_FOR_HYPRE "${superlu_dist_SOURCE_DIR}/SRC/include"
             CACHE INTERNAL "SuperLU_DIST include directory for manual addition to HYPRE" FORCE)
         set(SUPERLU_DIST_FOUND TRUE)
@@ -1539,7 +1543,7 @@ if(NOT HYPRE_FOUND)
         endif()
     endif()
 
-    if(HYPRE_BUILD_DSUPERLU AND TARGET HYPRE)
+    if(HYPREDRV_DSUPERLU_BUNDLED AND TARGET HYPRE)
         if(DSUPERLU_INCLUDE_DIR_FOR_HYPRE)
             get_target_property(HYPRE_INCLUDE_DIRS HYPRE INTERFACE_INCLUDE_DIRECTORIES)
             if(HYPRE_INCLUDE_DIRS)

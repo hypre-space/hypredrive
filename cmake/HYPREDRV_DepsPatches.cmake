@@ -197,16 +197,25 @@ function(_hypredrv_patch_hypre_before_configuration hypre_source_dir)
 
     # Patch HYPRE's CMakeLists.txt to skip export when TPLs are auto-built
     # This must be done before add_subdirectory is called
-    if((HYPRE_BUILD_CALIPER OR HYPRE_BUILD_DSUPERLU) AND EXISTS "${hypre_source_dir}/src/CMakeLists.txt")
+    # HYPRE's HYPRE_BUILD_DSUPERLU means HYPRE downloads SuperLU_DIST itself, so
+    # the guard also tests this project's HYPREDRV_DSUPERLU_BUNDLED flag.
+    if((HYPRE_BUILD_CALIPER OR HYPREDRV_DSUPERLU_BUNDLED) AND EXISTS "${hypre_source_dir}/src/CMakeLists.txt")
         file(READ "${hypre_source_dir}/src/CMakeLists.txt" HYPRE_CMAKE_CONTENT)
         set(_hypre_export_guard_old
             "if(NOT (HYPRE_BUILD_UMPIRE AND TARGET umpire))")
         set(_hypre_export_guard_new
-            "if(NOT (HYPRE_BUILD_UMPIRE AND TARGET umpire) AND NOT (HYPRE_BUILD_CALIPER AND TARGET caliper) AND NOT (HYPRE_BUILD_DSUPERLU AND TARGET superlu_dist))")
-        if(HYPRE_CMAKE_CONTENT MATCHES
-           "HYPRE_BUILD_DSUPERLU AND TARGET superlu_dist")
+            "if(NOT (HYPRE_BUILD_UMPIRE AND TARGET umpire) AND NOT (HYPRE_BUILD_CALIPER AND TARGET caliper) AND NOT ((HYPRE_BUILD_DSUPERLU OR HYPREDRV_DSUPERLU_BUNDLED) AND TARGET superlu_dist))")
+        if(HYPRE_CMAKE_CONTENT MATCHES "HYPREDRV_DSUPERLU_BUNDLED")
             message(STATUS
-                "  HYPRE CMakeLists.txt already handles auto-built SuperLU_DIST exports")
+                "  HYPRE CMakeLists.txt already handles bundled SuperLU_DIST exports")
+        elseif(HYPRE_CMAKE_CONTENT MATCHES
+               "\\(HYPRE_BUILD_DSUPERLU AND TARGET superlu_dist\\)")
+            string(REPLACE "(HYPRE_BUILD_DSUPERLU AND TARGET superlu_dist)"
+                "((HYPRE_BUILD_DSUPERLU OR HYPREDRV_DSUPERLU_BUNDLED) AND TARGET superlu_dist)"
+                HYPRE_CMAKE_CONTENT "${HYPRE_CMAKE_CONTENT}")
+            file(WRITE "${hypre_source_dir}/src/CMakeLists.txt" "${HYPRE_CMAKE_CONTENT}")
+            message(STATUS
+                "  Extended HYPRE build-tree export guard for bundled SuperLU_DIST")
         elseif(HYPRE_CMAKE_CONTENT MATCHES "Export from build tree")
             set(_hypre_cmake_original "${HYPRE_CMAKE_CONTENT}")
             string(REPLACE "${_hypre_export_guard_old}" "${_hypre_export_guard_new}"
