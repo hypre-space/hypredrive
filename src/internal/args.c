@@ -281,20 +281,6 @@ DropActivePrecon(hypredrv_t *hypredrv, const char *discard_reason)
    hypredrv->precon_is_setup = false;
 }
 
-/* Collective: true when every rank passed the same `count` (at most 3) values. */
-static bool
-RanksAgreeOnInts(MPI_Comm comm, const int *values, int count)
-{
-   int minimum[3], maximum[3];
-   MPI_Allreduce(values, minimum, count, MPI_INT, MPI_MIN, comm);
-   MPI_Allreduce(values, maximum, count, MPI_INT, MPI_MAX, comm);
-   for (int i = 0; i < count; i++)
-   {
-      if (minimum[i] != maximum[i]) return false;
-   }
-   return true;
-}
-
 static YAMLnode *
 InputArgsFindUniqueRootSection(const YAMLtree *tree, const char *key)
 {
@@ -888,7 +874,7 @@ hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, ch
    /* File input enters broadcasts; inline input is rank-local. No rank may
     * choose a different collective path or leave before this agreement. */
    int from_file = config_idx >= 0;
-   if (!RanksAgreeOnInts(comm, &from_file, 1))
+   if (!hypredrv_RanksAgreeOnInts(comm, &from_file, 1))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
       hypredrv_ErrorMsgAdd("Configuration source kind must agree across ranks");
@@ -937,6 +923,9 @@ hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, ch
                                  "args parse failed during post-parse validation");
       goto cleanup;
    }
+   if (!hypredrv_SolverOptionsAgree(comm, iargs->solver_method, &iargs->solver) ||
+       !hypredrv_SolverValidateAvailable(iargs->solver_method))
+      goto cleanup;
    if (!myid && iargs->general.print_config_params)
       hypredrv_YAMLtreePrint(tree, YAML_PRINT_MODE_ANY);
    HYPREDRV_LOGF(2, myid, log_object_name, 0,
@@ -1084,7 +1073,7 @@ hypredrv_InputArgsSetPreconVariant(hypredrv_t *hypredrv, int variant_idx)
    /* All ranks must select the same transition before any rank retires native
     * consumers. An unchanged variant follows the same validation boundary. */
    int selection[] = {variant_idx, current_variant, method};
-   if (!RanksAgreeOnInts(hypredrv->comm, selection, 3))
+   if (!hypredrv_RanksAgreeOnInts(hypredrv->comm, selection, 3))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
       hypredrv_ErrorMsgAdd("Preconditioner variant transition must agree across ranks");
@@ -1286,7 +1275,7 @@ hypredrv_InputArgsSetPreset(hypredrv_t *hypredrv, hypredrv_PresetKind kind,
    int selection[] = {
       (int)kind, repl.method,
       kind == HYPREDRV_PRESET_PRECON && iargs ? iargs->active_precon_variant : -1};
-   if (!RanksAgreeOnInts(hypredrv->comm, selection, 3))
+   if (!hypredrv_RanksAgreeOnInts(hypredrv->comm, selection, 3))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
       hypredrv_ErrorMsgAdd(
@@ -1297,6 +1286,9 @@ hypredrv_InputArgsSetPreset(hypredrv_t *hypredrv, hypredrv_PresetKind kind,
          hypredrv_PreconReuseStateCreate(&created->precon_reuse, NULL, hypredrv->stats);
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) goto failure;
 
+   if (kind == HYPREDRV_PRESET_SOLVER &&
+       !hypredrv_SolverOptionsAgree(hypredrv->comm, (solver_t)repl.method, &repl.solver))
+      goto failure;
    PresetPublish(hypredrv, iargs, created, kind, &reuse_state, &repl);
    return hypredrv_ErrorCodeGet();
 

@@ -29,6 +29,7 @@ StrIntMapArray hypredrv_DSuperLUGetValidValues(const char *);
 bool           hypredrv_DSuperLUParse(void *, YAMLnode *, const YAMLnode *);
 /* Disabled builds still validate configuration. Selecting the method reports
  * the missing dependency through DirectBackend.available. */
+bool                       hypredrv_DSuperLUOptionsAgree(MPI_Comm, const DSuperLU_args *);
 bool                       hypredrv_DSuperLUValidate(const void *);
 extern const DirectBackend hypredrv_DSuperLUBackend;
 

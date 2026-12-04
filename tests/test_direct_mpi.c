@@ -156,6 +156,47 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
       REQUIRE(!HYPREDRV_LinearSolverCreate(obj));
       REQUIRE(!kept || obj->solver == kept);
       if (cycle > 0) REQUIRE(HYPREDRV_LinearSolverApply(obj) & ERROR_INVALID_SOLVER);
+      if (cycle == 0)
+      {
+         REQUIRE(!HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)b));
+         REQUIRE(HYPREDRV_LinearSolverSetup(obj) & ERROR_INVALID_VAL);
+         REQUIRE(!HYPREDRV_LinearSystemSetSolution(obj, NULL));
+#ifdef HYPRE_MIXED_PRECISION
+         HYPRE_IJVector single_rhs;
+         REQUIRE(!HYPRE_SetGlobalPrecision(HYPRE_REAL_SINGLE));
+         REQUIRE(!HYPRE_IJVectorCreate(comm, first, last, &single_rhs));
+         REQUIRE(!HYPRE_IJVectorSetObjectType(single_rhs, HYPRE_PARCSR));
+         REQUIRE(!HYPRE_IJVectorInitialize(single_rhs));
+         REQUIRE(!HYPRE_IJVectorAssemble(single_rhs));
+         REQUIRE(!HYPRE_SetGlobalPrecision(HYPRE_REAL_DOUBLE));
+         REQUIRE(!HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)single_rhs));
+         REQUIRE(HYPREDRV_LinearSolverSetup(obj) & ERROR_INVALID_VAL);
+         REQUIRE(!HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)b));
+         REQUIRE(!HYPRE_SetGlobalPrecision(HYPRE_REAL_SINGLE));
+         REQUIRE(!HYPRE_IJVectorDestroy(single_rhs));
+         REQUIRE(!HYPRE_SetGlobalPrecision(HYPRE_REAL_DOUBLE));
+#endif
+         if (size > 1)
+         {
+            /* Only rank zero attaches a matrix on the wrong communicator. */
+            HYPRE_IJMatrix local = NULL;
+            if (rank == 0)
+            {
+               REQUIRE(!HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &local));
+               REQUIRE(!HYPRE_IJMatrixSetObjectType(local, HYPRE_PARCSR));
+               REQUIRE(!HYPRE_IJMatrixInitialize(local));
+               REQUIRE(!HYPRE_IJMatrixAssemble(local));
+               REQUIRE(!HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)local));
+            }
+            REQUIRE(HYPREDRV_LinearSolverSetup(obj) & ERROR_INVALID_VAL);
+            if (rank == 0)
+            {
+               REQUIRE(!HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)A));
+               REQUIRE(!HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
+               REQUIRE(!HYPRE_IJMatrixDestroy(local));
+            }
+         }
+      }
       uint32_t setup = HYPREDRV_LinearSolverSetup(obj);
       if (singular)
       {
@@ -165,6 +206,23 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
          REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged) && converged == 0);
       }
       else REQUIRE(!setup);
+      if (cycle == 0 && size > 1)
+      {
+         const char *different =
+            !strcmp(method, "mumps") ? "matrix_type: spd" : "print_statistics: yes";
+         const char *changes[] = {rank == 0 ? "reuse: none" : "reuse: factors",
+                                  rank == 0 ? different : ""};
+         for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); i++)
+         {
+            char invalid[256];
+            snprintf(invalid, sizeof(invalid), "solver:\n  %s:\n    %s\n", method,
+                     changes[i]);
+            char            *candidate[] = {invalid};
+            hypredrv_Solver *active      = obj->solver;
+            REQUIRE(HYPREDRV_InputArgsParse(1, candidate, obj) & ERROR_INVALID_VAL);
+            REQUIRE(obj->solver == active);
+         }
+      }
       for (int rhs = 0; !singular && rhs < 2; rhs++)
       {
          HYPRE_Real expected[2] = {0};

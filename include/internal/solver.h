@@ -138,10 +138,11 @@ HYPRE_Int hypredrv_SolverSolveTimed(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJV
 void      hypredrv_SolverDestroy(hypredrv_Solver **);
 bool      hypredrv_SolverIsDirect(solver_t);
 bool      hypredrv_SolverValidateAvailable(solver_t);
+bool      hypredrv_SolverOptionsAgree(MPI_Comm, solver_t, const solver_args *);
 void      hypredrv_SolverInvalidate(hypredrv_Solver *);
 void      hypredrv_SolverRelease(hypredrv_Solver **, hypredrv_Solver **);
-bool      hypredrv_SolverValidateApply(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
-                                       HYPRE_IJVector);
+bool      hypredrv_SolverValidateDirectSystem(hypredrv_Solver *, HYPRE_IJMatrix,
+                                              HYPRE_IJVector, HYPRE_IJVector, bool);
 /* Change the relative tolerance of a live solver; tol must be finite and in [0, 1). */
 void hypredrv_SolverSetRelativeTol(hypredrv_Solver *, HYPRE_Real);
 /* Change the relative tolerance stored in the arguments used to (re)create solvers. */

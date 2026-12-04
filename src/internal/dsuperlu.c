@@ -73,6 +73,16 @@ DSuperLUProvided(const DSuperLU_args *args, const char *key)
    return false;
 }
 
+bool
+hypredrv_DSuperLUOptionsAgree(MPI_Comm comm, const DSuperLU_args *args)
+{
+   int values[1 + sizeof(fields) / sizeof(fields[0])];
+   values[0] = (int)args->provided;
+   for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
+      values[i + 1] = *(const int *)((const char *)args + fields[i].offset);
+   return hypredrv_RanksAgreeOnInts(comm, values, sizeof(values) / sizeof(values[0]));
+}
+
 static bool
 DSuperLUInvalid(const char *message)
 {
@@ -389,11 +399,6 @@ DSuperLUSetup(void **state_ptr, MPI_Comm comm, const void *options,
    int                  nprow = 0, npcol = 0;
    bool                 valid =
       hypredrv_DSuperLUValidate(args) && DSuperLUGrid(comm, args, &nprow, &npcol);
-   int grid[] = {nprow, npcol}, minimum[2], maximum[2];
-   MPI_Allreduce(grid, minimum, 2, MPI_INT, MPI_MIN, comm);
-   MPI_Allreduce(grid, maximum, 2, MPI_INT, MPI_MAX, comm);
-   if (minimum[0] != maximum[0] || minimum[1] != maximum[1])
-      valid = DSuperLUInvalid("the process grid must agree across ranks");
    uint64_t local_nnz = (uint64_t)matrix->nnz, global_nnz = 0;
    MPI_Allreduce(&local_nnz, &global_nnz, 1, MPI_UINT64_T, MPI_SUM, comm);
    if (matrix->n >= INT_MAX || matrix->first > INT_MAX || matrix->rows > INT_MAX ||

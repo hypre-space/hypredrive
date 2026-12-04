@@ -174,16 +174,28 @@ DirectCongruent(MPI_Comm a, MPI_Comm b)
 static bool
 DirectLayout(hypre_ParCSRMatrix *A, DirectMatrix *matrix)
 {
-   const HYPRE_BigInt *row  = hypre_ParCSRMatrixRowStarts(A);
-   const HYPRE_BigInt *col  = hypre_ParCSRMatrixColStarts(A);
-   hypre_CSRMatrix    *diag = hypre_ParCSRMatrixDiag(A);
-   matrix->n                = hypre_ParCSRMatrixGlobalNumRows(A);
-   if (!diag || matrix->n <= 0 || matrix->n != hypre_ParCSRMatrixGlobalNumCols(A) ||
-       row[0] < 0 || row[0] > row[1] || row[1] > matrix->n || row[0] != col[0] ||
-       row[1] != col[1] || row[1] - row[0] != hypre_CSRMatrixNumRows(diag) ||
-       row[1] - row[0] != hypre_CSRMatrixNumCols(diag))
+   hypre_CSRMatrix *diag  = hypre_ParCSRMatrixDiag(A);
+   HYPRE_BigInt     first = hypre_ParCSRMatrixFirstRowIndex(A);
+   HYPRE_BigInt     last  = hypre_ParCSRMatrixLastRowIndex(A);
+   HYPRE_BigInt     n     = hypre_ParCSRMatrixGlobalNumRows(A);
+   if (!diag || n <= 0 || n != hypre_ParCSRMatrixGlobalNumCols(A) || first < 0 ||
+       first > n || last < first - 1 || last >= n ||
+       first != hypre_ParCSRMatrixFirstColDiag(A) ||
+       last != hypre_ParCSRMatrixLastColDiag(A) ||
+       last - first + 1 != hypre_CSRMatrixNumRows(diag) ||
+       last - first + 1 != hypre_CSRMatrixNumCols(diag))
       return false;
-   matrix->first = row[0];
+#ifdef HYPRE_MIXED_PRECISION
+   hypre_CSRMatrix *offd = hypre_ParCSRMatrixOffd(A);
+   HYPRE_Precision  precision;
+   if (HYPRE_GetGlobalPrecision(&precision) || precision != HYPRE_REAL_DOUBLE ||
+       hypre_ParCSRMatrixPrecision(A) != HYPRE_REAL_DOUBLE ||
+       hypre_CSRMatrixPrecision(diag) != HYPRE_REAL_DOUBLE || !offd ||
+       hypre_CSRMatrixPrecision(offd) != HYPRE_REAL_DOUBLE)
+      return false;
+#endif
+   matrix->n     = n;
+   matrix->first = first;
    matrix->rows  = hypre_CSRMatrixNumRows(diag);
    return true;
 }
@@ -191,27 +203,19 @@ DirectLayout(hypre_ParCSRMatrix *A, DirectMatrix *matrix)
 static bool
 DirectCheckPartition(MPI_Comm comm, const DirectMatrix *matrix)
 {
-   int count;
-   MPI_Comm_size(comm, &count);
-   HYPRE_BigInt *parts =
-      hypredrv_Calloc((size_t)count, 3 * sizeof(*parts), "direct solver partition");
-   if (!hypredrv_DirectCollectiveOK(comm, parts != NULL))
-   {
-      free(parts);
-      return false;
-   }
-   HYPRE_BigInt local[] = {matrix->first, matrix->first + matrix->rows, matrix->n};
-   bool valid = MPI_Allgather(local, 3, HYPRE_MPI_BIG_INT, parts, 3, HYPRE_MPI_BIG_INT,
-                              comm) == MPI_SUCCESS;
-   HYPRE_BigInt end = 0;
-   for (int rank = 0; valid && rank < count; rank++)
-   {
-      const HYPRE_BigInt *part = parts + 3 * (size_t)rank;
-      valid                    = part[0] == end && part[2] == matrix->n;
-      end                      = part[1];
-   }
-   free(parts);
-   return valid && end == matrix->n;
+   /* In a contiguous partition the prefix maximum is the preceding rank's
+    * end, including runs of empty ranks. MAX avoids overflow on bad inputs. */
+   int rank, size;
+   MPI_Comm_rank(comm, &rank);
+   MPI_Comm_size(comm, &size);
+   HYPRE_BigInt local[] = {matrix->first + matrix->rows, matrix->n};
+   HYPRE_BigInt previous[2];
+   bool         valid =
+      MPI_Exscan(local, previous, 2, HYPRE_MPI_BIG_INT, MPI_MAX, comm) == MPI_SUCCESS;
+   if (rank == 0) valid &= matrix->first == 0;
+   else valid = valid && previous[0] == matrix->first && previous[1] == matrix->n;
+   if (rank == size - 1) valid &= local[0] == matrix->n;
+   return hypredrv_DirectCollectiveOK(comm, valid);
 }
 
 static bool
@@ -397,9 +401,10 @@ hypredrv_DirectSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
        !DirectCheckPartition(comm, &packed))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("%s requires a nonempty square matrix with contiguous, "
-                           "matching row and column ownership",
-                           ctx->backend->name);
+      hypredrv_ErrorMsgAdd(
+         "%s requires a nonempty square double-precision matrix with contiguous, "
+         "matching row and column ownership",
+         ctx->backend->name);
       goto fail;
    }
    bool same_comm = ctx->comm != MPI_COMM_NULL && DirectCongruent(ctx->comm, comm);
@@ -506,47 +511,56 @@ DirectLocalVector(MPI_Comm comm, const DirectMatrix *matrix, HYPRE_ParVector vec
        hypre_ParVectorGlobalSize(par) != matrix->n ||
        hypre_ParVectorFirstIndex(par) != matrix->first)
       return NULL;
+#ifdef HYPRE_MIXED_PRECISION
+   if (hypre_ParVectorPrecision(par) != HYPRE_REAL_DOUBLE) return NULL;
+#endif
    hypre_Vector *local = hypre_ParVectorLocalVector(par);
    if (!local || hypre_VectorNumVectors(local) != 1 ||
        hypre_VectorSize(local) != matrix->rows ||
        (matrix->rows && !hypre_VectorData(local)))
       return NULL;
+#ifdef HYPRE_MIXED_PRECISION
+   if (hypre_VectorPrecision(local) != HYPRE_REAL_DOUBLE) return NULL;
+#endif
    return local;
 }
 
 bool
-hypredrv_DirectValidateApply(HYPRE_Solver solver, MPI_Comm comm,
-                             HYPRE_ParCSRMatrix matrix, HYPRE_ParVector b,
-                             HYPRE_ParVector x)
+hypredrv_DirectValidateSystem(HYPRE_Solver solver, MPI_Comm comm,
+                              HYPRE_ParCSRMatrix matrix, HYPRE_ParVector b,
+                              HYPRE_ParVector x, bool apply)
 {
    DirectContext      *ctx = (DirectContext *)solver;
    hypre_ParCSRMatrix *A   = (hypre_ParCSRMatrix *)matrix;
-   if (!hypredrv_DirectCollectiveOK(comm, ctx->ready))
+   if (apply && !hypredrv_DirectCollectiveOK(comm, ctx->ready))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
       hypredrv_ErrorMsgAdd("%s apply requires a successful setup", ctx->backend->name);
       return false;
    }
    DirectMatrix layout = {0};
-   bool matrix_ok      = A && DirectCongruent(ctx->comm, hypre_ParCSRMatrixComm(A)) &&
-                         DirectLayout(A, &layout) && layout.n == ctx->key.n &&
-                         layout.first == ctx->key.first && layout.rows == ctx->key.rows;
-   hypre_Vector *rhs   = DirectLocalVector(comm, &ctx->key, b);
-   hypre_Vector *solution = DirectLocalVector(comm, &ctx->key, x);
-   bool          valid    = matrix_ok && rhs && solution && b != x;
-   if (valid && ctx->key.rows)
+   bool         valid =
+      A && DirectCongruent(comm, hypre_ParCSRMatrixComm(A)) && DirectLayout(A, &layout);
+   if (valid && apply)
+      valid = DirectCongruent(comm, ctx->comm) && layout.n == ctx->key.n &&
+              layout.first == ctx->key.first && layout.rows == ctx->key.rows;
+   hypre_Vector *rhs      = valid ? DirectLocalVector(comm, &layout, b) : NULL;
+   hypre_Vector *solution = valid && x ? DirectLocalVector(comm, &layout, x) : NULL;
+   valid                  = rhs && (solution || (!apply && !x)) && b != x;
+   if (valid && solution && layout.rows)
    {
       uintptr_t rb    = (uintptr_t)hypre_VectorData(rhs);
       uintptr_t xb    = (uintptr_t)hypre_VectorData(solution);
-      size_t    bytes = (size_t)ctx->key.rows * sizeof(double);
+      size_t    bytes = (size_t)layout.rows * sizeof(double);
       valid           = (rb < xb ? xb - rb : rb - xb) >= bytes;
    }
    if (!hypredrv_DirectCollectiveOK(comm, valid))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("%s apply requires distinct single vectors matching the "
-                           "setup matrix partition and communicator",
-                           ctx->backend->name);
+      hypredrv_ErrorMsgAdd(
+         "%s %s requires a compatible matrix and distinct single vectors "
+         "matching its partition and communicator",
+         ctx->backend->name, apply ? "apply" : "setup");
       return false;
    }
    return true;
@@ -558,14 +572,15 @@ hypredrv_DirectSolve(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
 {
    DirectContext      *ctx  = (DirectContext *)solver;
    hypre_ParCSRMatrix *A    = (hypre_ParCSRMatrix *)matrix;
-   MPI_Comm            comm = A ? hypre_ParCSRMatrixComm(A) : ctx->comm;
+   MPI_Comm            comm = ctx->comm;
+   if (comm == MPI_COMM_NULL && A) comm = hypre_ParCSRMatrixComm(A);
    if (comm == MPI_COMM_NULL)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
       hypredrv_ErrorMsgAdd("%s apply requires a successful setup", ctx->backend->name);
       return -1;
    }
-   if (!hypredrv_DirectValidateApply(solver, comm, matrix, b, x)) return -1;
+   if (!hypredrv_DirectValidateSystem(solver, comm, matrix, b, x, true)) return -1;
    double        start    = MPI_Wtime();
    hypre_Vector *rhs      = hypre_ParVectorLocalVector((hypre_ParVector *)b);
    hypre_Vector *solution = hypre_ParVectorLocalVector((hypre_ParVector *)x);

@@ -162,6 +162,10 @@ foreach(_case IN LISTS _hypredrv_unit_test_cases)
     endif()
 endforeach()
 
+if(HYPREDRV_ENABLE_MUMPS)
+    target_link_libraries(test_parser PRIVATE HYPREDRV::MUMPS)
+endif()
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     # Regenerate and compile the actual README code, including future edits.

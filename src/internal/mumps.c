@@ -79,8 +79,7 @@ hypredrv_MUMPSDefaults(void *vargs)
 {
    MUMPS_args *args = vargs;
    memset(args, 0, sizeof(*args));
-   args->common.reuse        = DIRECT_REUSE_NONE;
-   args->common.relative_tol = 1.0e-8;
+   args->common = DIRECT_DEFAULT_OPTIONS;
 }
 
 StrArray
@@ -265,6 +264,15 @@ hypredrv_MUMPSValidate(const void *vargs)
       return false;
    }
 #if defined(HYPREDRV_ENABLE_MUMPS) && HYPREDRV_ENABLE_MUMPS
+   /* The public C structure grew its OOC buffers between supported releases. */
+   if (strlen(args->ooc_directory) >= sizeof(((DMUMPS_STRUC_C *)0)->ooc_tmpdir) ||
+       strlen(args->ooc_prefix) >= sizeof(((DMUMPS_STRUC_C *)0)->ooc_prefix))
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd("Out-of-core directory or prefix exceeds the MUMPS %s limit",
+                           MUMPS_VERSION);
+      return false;
+   }
    int major = 0, minor = 0, patch = 0;
    sscanf(MUMPS_VERSION, "%d.%d.%d", &major, &minor, &patch);
    int version = 10000 * major + 100 * minor + patch;
@@ -390,7 +398,7 @@ typedef struct
    DMUMPS_STRUC_C id;
    MPI_Comm       comm;
    bool           initialized;
-   int            rank, size;
+   int            size;
    HYPRE_Int      rows;
    HYPRE_BigInt   first;
    size_t         nnz;
@@ -506,7 +514,6 @@ MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
    }
    *vstate     = state;
    state->comm = comm;
-   MPI_Comm_rank(comm, &state->rank);
    MPI_Comm_size(comm, &state->size);
    MPI_Fint  fortran_comm = MPI_Comm_c2f(comm);
    long long minimum      = sizeof(MUMPS_INT) == sizeof(int) ? INT_MIN : LLONG_MIN;
@@ -581,7 +588,10 @@ MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
                                              state->id.rhs_loc))
       return false;
    long long first = (long long)matrix->first;
-   MPI_Allgather(&first, 1, MPI_LONG_LONG, state->starts, 1, MPI_LONG_LONG, comm);
+   int       rc =
+      MPI_Allgather(&first, 1, MPI_LONG_LONG, state->starts, 1, MPI_LONG_LONG, comm);
+   if (rc != MPI_SUCCESS) MUMPSError("row partition exchange", rc);
+   if (!hypredrv_DirectCollectiveOK(comm, rc == MPI_SUCCESS)) return false;
    state->starts[state->size] = (long long)matrix->n;
    for (HYPRE_Int i = 0; i < state->rows; i++)
       state->id.irhs_loc[i] = (MUMPS_INT)(matrix->first + i + 1);
@@ -636,7 +646,8 @@ MUMPSSetup(void **vstate, MPI_Comm comm, const void *vargs, const DirectMatrix *
    {
       if (!MUMPSCall(state, 1, "analysis")) return false;
       int result[2] = {(int)state->id.infog[31], (int)state->id.infog[6]};
-      MPI_Bcast(result, 2, MPI_INT, 0, comm);
+      int rc        = MPI_Bcast(result, 2, MPI_INT, 0, comm);
+      if (rc != MPI_SUCCESS) MUMPSError("ordering broadcast", rc);
       int analysis        = result[0];
       int actual_ordering = result[1];
 #ifdef _OPENMP
@@ -657,7 +668,7 @@ MUMPSSetup(void **vstate, MPI_Comm comm, const void *vargs, const DirectMatrix *
             "MUMPS substituted requested ordering (analysis %d, ordering %d)", analysis,
             actual_ordering);
       }
-      if (!hypredrv_DirectCollectiveOK(comm, ok)) return false;
+      if (!hypredrv_DirectCollectiveOK(comm, ok && rc == MPI_SUCCESS)) return false;
    }
    if (!MUMPSCall(state, 2, "factorization")) return false;
    MUMPSClearRoute(state);
@@ -732,10 +743,10 @@ MUMPSBuildRoute(MUMPSState *state)
       free(send_indices);
       return false;
    }
-   MPI_Alltoall(state->send_counts, 1, MPI_INT, state->recv_counts, 1, MPI_INT,
-                state->comm);
+   ok = MPI_Alltoall(state->send_counts, 1, MPI_INT, state->recv_counts, 1, MPI_INT,
+                     state->comm) == MPI_SUCCESS;
    long long recv_total = 0;
-   for (int rank = 0; rank < size; rank++)
+   for (int rank = 0; ok && rank < size; rank++)
    {
       if (rank)
          state->send_displs[rank] =
@@ -777,10 +788,10 @@ MUMPSBuildRoute(MUMPSState *state)
       state->send_slots[slot] = i;
       send_indices[slot]      = row;
    }
-   MPI_Alltoallv(send_indices, state->send_counts, state->send_displs, MPI_LONG_LONG,
-                 recv_indices, state->recv_counts, state->recv_displs, MPI_LONG_LONG,
-                 state->comm);
-   for (int i = 0; i < (int)recv_total; i++)
+   ok = MPI_Alltoallv(send_indices, state->send_counts, state->send_displs, MPI_LONG_LONG,
+                      recv_indices, state->recv_counts, state->recv_displs, MPI_LONG_LONG,
+                      state->comm) == MPI_SUCCESS;
+   for (int i = 0; ok && i < (int)recv_total; i++)
    {
       long long offset = recv_indices[i] - (long long)state->first;
       if (offset < 0 || offset >= state->rows || seen[offset]) ok = false;
@@ -809,9 +820,14 @@ MUMPSSolve(void *vstate, MPI_Comm comm, const double *rhs, double *solution)
    int count = state->solution_count;
    for (int i = 0; i < count; i++)
       state->send_values[i] = state->id.sol_loc[state->send_slots[i]];
-   MPI_Alltoallv(state->send_values, state->send_counts, state->send_displs, MPI_DOUBLE,
-                 state->recv_values, state->recv_counts, state->recv_displs, MPI_DOUBLE,
-                 comm);
+   int rc = MPI_Alltoallv(state->send_values, state->send_counts, state->send_displs,
+                          MPI_DOUBLE, state->recv_values, state->recv_counts,
+                          state->recv_displs, MPI_DOUBLE, comm);
+   if (rc != MPI_SUCCESS)
+   {
+      MUMPSError("solution exchange", rc);
+      return false;
+   }
    for (HYPRE_Int i = 0; i < state->rows; i++)
       solution[state->recv_offsets[i]] = state->recv_values[i];
    return true;

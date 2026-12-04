@@ -782,8 +782,8 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation operation,
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
 #endif
    if (direct)
-      return apply &&
-             !hypredrv_SolverValidateApply(hypredrv->solver, matrix, rhs, solution);
+      return !hypredrv_SolverValidateDirectSystem(hypredrv->solver, matrix, rhs, solution,
+                                                  apply);
 #ifdef HYPRE_USING_GPU
    HYPRE_MemoryLocation location =
       hypredrv->iargs->general.exec_policy ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST;

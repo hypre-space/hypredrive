@@ -63,6 +63,9 @@ char *hypredrv_Mkdtemp(char *);
 bool  hypredrv_IsYAMLFilename(const char *);
 bool  hypredrv_PathIsUnderRoot(const char *, const char *);
 
+/* All ranks must pass the same count. */
+bool hypredrv_RanksAgreeOnInts(MPI_Comm comm, const int *values, int count);
+
 /* Parse a complete numeric value. Invalid input leaves the output unchanged. */
 bool hypredrv_ParseInt(const char *text, int *value);
 bool hypredrv_ParseReal(const char *text, size_t size, void *value);

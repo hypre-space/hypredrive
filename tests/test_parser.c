@@ -2,6 +2,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "HYPREDRV_config.h"
+#if HYPREDRV_ENABLE_MUMPS
+#include <dmumps_c.h>
+#endif
 #include "internal/amg.h"
 #include "internal/cheby.h"
 #include "internal/containers.h"
@@ -1308,6 +1312,36 @@ test_direct_solver_control_validation(void)
    hypredrv_ErrorStateReset();
 }
 
+#if HYPREDRV_ENABLE_MUMPS
+static void
+test_mumps_native_path_limits(void)
+{
+   const char  *keys[]  = {"ooc_directory", "ooc_prefix"};
+   const size_t sizes[] = {sizeof(((DMUMPS_STRUC_C *)0)->ooc_tmpdir),
+                           sizeof(((DMUMPS_STRUC_C *)0)->ooc_prefix)};
+   solver_t     method  = SOLVER_PCG;
+   solver_args  args;
+   for (size_t i = 0; i < 2; i++)
+   {
+      char *path = malloc(sizes[i] + 1);
+      ASSERT_NOT_NULL(path);
+      for (size_t len = sizes[i] - 1; len <= sizes[i]; len++)
+      {
+         memset(path, 'a', len);
+         path[len]      = '\0';
+         YAMLnode *node = hypredrv_YAMLnodeCreate("mumps", "", 0);
+         add_child(node, keys[i], path, 1);
+         hypredrv_ErrorStateReset();
+         ASSERT_EQ(hypredrv_SolverSetArgsFromYAML(&method, &args, node, NULL),
+                   len < sizes[i]);
+         hypredrv_YAMLnodeDestroy(node);
+      }
+      free(path);
+   }
+   hypredrv_ErrorStateReset();
+}
+#endif
+
 static void
 test_nested_direct_preconditioner_replacement_is_transactional(void)
 {
@@ -1333,9 +1367,19 @@ test_nested_direct_preconditioner_replacement_is_transactional(void)
       add_child(replacement, "preconditioner", "none", 1);
       hypredrv_ErrorStateReset();
       hypredrv_NestedKrylovSetArgsFromYAML(&args, replacement);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_TRUE(hypredrv_SolverIsDirect(args.solver_method));
-      ASSERT_EQ(args.precon_method, PRECON_NONE);
+      if (i == 0 ? hypredrv_DSuperLUBackend.available : hypredrv_MUMPSBackend.available)
+      {
+         ASSERT_FALSE(hypredrv_ErrorCodeActive());
+         ASSERT_TRUE(hypredrv_SolverIsDirect(args.solver_method));
+         ASSERT_EQ(args.precon_method, PRECON_NONE);
+      }
+      else
+      {
+         ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_LIB);
+         ASSERT_EQ(args.solver_method, SOLVER_GMRES);
+         ASSERT_EQ(args.precon_method, PRECON_BOOMERAMG);
+      }
+      hypredrv_ErrorStateReset();
       hypredrv_NestedKrylovDestroy(&args);
       hypredrv_YAMLnodeDestroy(initial);
       hypredrv_YAMLnodeDestroy(replacement);
@@ -1348,6 +1392,9 @@ test_mgr_direct_solver_component_paths(void)
    const char *methods[] = {"dsuperlu", "mumps"};
    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
    {
+      if (!(i == 0 ? hypredrv_DSuperLUBackend.available
+                   : hypredrv_MUMPSBackend.available))
+         continue;
       MGR_args args;
       hypredrv_MGRSetDefaultArgs(&args);
       YAMLnode *parent = hypredrv_YAMLnodeCreate("coarsest_level", "", 0);
@@ -1415,6 +1462,9 @@ main(int argc, char **argv)
    RUN_TEST(test_nested_krylov_rejected_precon_preserves_owned_mgr_config);
    RUN_TEST(test_nested_krylov_solver_switch_pc_fgmres_bicgstab);
    RUN_TEST(test_direct_solver_control_validation);
+#if HYPREDRV_ENABLE_MUMPS
+   RUN_TEST(test_mumps_native_path_limits);
+#endif
    RUN_TEST(test_nested_direct_preconditioner_replacement_is_transactional);
    RUN_TEST(test_mgr_direct_solver_component_paths);
    RUN_TEST(test_mgr_nested_krylov_accepts_mgr_precon);

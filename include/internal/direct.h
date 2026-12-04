@@ -70,7 +70,7 @@ HYPRE_Int hypredrv_DirectSolve(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector
                                HYPRE_ParVector);
 HYPRE_Int hypredrv_DirectDestroy(HYPRE_Solver);
 bool      hypredrv_DirectRelease(HYPRE_Solver);
-bool      hypredrv_DirectValidateApply(HYPRE_Solver, MPI_Comm, HYPRE_ParCSRMatrix,
-                                       HYPRE_ParVector, HYPRE_ParVector);
+bool      hypredrv_DirectValidateSystem(HYPRE_Solver, MPI_Comm, HYPRE_ParCSRMatrix,
+                                        HYPRE_ParVector, HYPRE_ParVector, bool);
 
 #endif
