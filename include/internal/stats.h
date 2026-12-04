@@ -95,10 +95,10 @@ typedef struct
 
 typedef struct
 {
-   int id;          /* 1-based entry ID within this level */
-   int solve_start; /* First solve index for this entry */
+   int id;           /* 1-based entry ID within this level */
+   int solve_start;  /* First solve index for this entry */
    int system_start; /* Linear system ID at begin, used by reuse histories */
-   int solve_end;   /* One past last solve index */
+   int solve_end;    /* One past last solve index */
 } LevelEntry;
 
 /* A solve's timing, residuals and display path grow together. */
@@ -160,8 +160,8 @@ typedef struct Stats_struct
    LevelEntry *level_entries[STATS_MAX_LEVELS];  /* Array of entries per level */
 
    /* Current state per level */
-   int level_active;                        /* Bitmask: which levels are active */
-   int level_current_id[STATS_MAX_LEVELS];  /* Current entry ID per level */
+   int level_active;                       /* Bitmask: which levels are active */
+   int level_current_id[STATS_MAX_LEVELS]; /* Current entry ID per level */
    int level_system_start[STATS_MAX_LEVELS];
    int level_solve_start[STATS_MAX_LEVELS]; /* Solve index when level began */
 

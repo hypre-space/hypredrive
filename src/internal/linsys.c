@@ -620,8 +620,8 @@ NullSpaceOrthonormalize(MPI_Comm comm, HYPRE_Complex *modes, int num_entries,
 {
    for (int k = 0; k < num_components; k++)
    {
-      HYPRE_Complex *zk        = modes + ((size_t)k * (size_t)num_entries);
-      double norm_orig = sqrt((double)NullSpaceGlobalDot(comm, zk, zk, num_entries));
+      HYPRE_Complex *zk = modes + ((size_t)k * (size_t)num_entries);
+      double norm_orig  = sqrt((double)NullSpaceGlobalDot(comm, zk, zk, num_entries));
       for (int j = 0; j < k; j++)
       {
          const HYPRE_Complex *zj  = modes + ((size_t)j * (size_t)num_entries);
@@ -894,12 +894,12 @@ void
 hypredrv_LinearSystemProjectOutNullSpace(HYPRE_IJVector vec_ns, int num_ns,
                                          HYPRE_IJVector vec)
 {
-   HYPRE_BigInt   jlower = 0, jupper = 0, xlower = 0, xupper = 0;
-   HYPRE_BigInt  *indices = NULL;
-   HYPRE_Complex *xbuf = NULL, *zbuf = NULL;
+   HYPRE_BigInt     jlower = 0, jupper = 0, xlower = 0, xupper = 0;
+   HYPRE_BigInt    *indices = NULL;
+   HYPRE_Complex   *xbuf = NULL, *zbuf = NULL;
    NullSpaceScalar *dots = NULL;
-   MPI_Comm       comm;
-   int            num_entries, mismatch_local, mismatch;
+   MPI_Comm         comm;
+   int              num_entries, mismatch_local, mismatch;
 
    if (!vec_ns || num_ns < 1 || !vec)
    {
@@ -2437,12 +2437,12 @@ uint32_t
 hypredrv_LinearSystemSetRHSFromArray(hypredrv_t *hypredrv, HYPRE_BigInt row_start,
                                      HYPRE_BigInt row_end, const HYPRE_Real *values)
 {
-   MPI_Comm       comm   = hypredrv->comm;
-   uint32_t       status = ERROR_NONE;
+   MPI_Comm             comm          = hypredrv->comm;
+   uint32_t             status        = ERROR_NONE;
    HYPRE_Complex       *storage       = NULL;
    const HYPRE_Complex *native_values = NULL;
-   HYPRE_IJVector rhs    = NULL;
-   HYPRE_Int      nrows  = 0;
+   HYPRE_IJVector       rhs           = NULL;
+   HYPRE_Int            nrows         = 0;
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
    HYPRE_MemoryLocation memory_location = HYPRE_MEMORY_HOST;
 #ifdef HYPRE_USING_GPU

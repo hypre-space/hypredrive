@@ -399,12 +399,12 @@ IntArrayUniqueAllocationError(int rank, const IntArray *array, const int *counts
 static bool
 IntArrayUnique(MPI_Comm comm, IntArray *array)
 {
-   int       rank = 0, nprocs = 0;
-   int       local_count = 0, global_count = 0, total = 0;
-   int      *counts = NULL, *displs = NULL, *gathered = NULL;
-   int      *scratch = hypredrv_Calloc(array->size, sizeof(*scratch), "local dof labels");
-   bool      success = false;
-   uint32_t  error   = ERROR_NONE;
+   int      rank = 0, nprocs = 0;
+   int      local_count = 0, global_count = 0, total = 0;
+   int     *counts = NULL, *displs = NULL, *gathered = NULL;
+   int     *scratch = hypredrv_Calloc(array->size, sizeof(*scratch), "local dof labels");
+   bool     success = false;
+   uint32_t error   = ERROR_NONE;
 
    MPI_Comm_rank(comm, &rank);
    MPI_Comm_size(comm, &nprocs);

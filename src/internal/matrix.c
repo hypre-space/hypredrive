@@ -540,7 +540,7 @@ IJMatrixSourceReadValues(const hypredrv_IJMatrixPartSource *src,
    for (uint32_t p = 0; p < nparts && !hypredrv_ErrorCodeActive(); p++)
    {
       hypredrv_IJMatrixMemPart part = {0};
-      int                      ok = 0;
+      int                      ok   = 0;
 
       int cached = build->meta[p].rows != NULL || build->meta[p].nnz == 0;
       ok         = IJMatrixSourceLoadValues(src, build, p, cached, &part);
@@ -601,8 +601,8 @@ hypredrv_IJMatrixBuildFromSource(MPI_Comm comm, const hypredrv_IJMatrixPartSourc
                                  HYPRE_MemoryLocation memory_location,
                                  HYPRE_IJMatrix      *mat_ptr)
 {
-   IJMatrixSourceBuild build        = {0};
-   const uint32_t      nparts       = src->nparts;
+   IJMatrixSourceBuild build  = {0};
+   const uint32_t      nparts = src->nparts;
 
    *mat_ptr              = NULL;
    build.nparts          = nparts;
@@ -716,7 +716,7 @@ hypredrv_IJMatrixReadMultipartBinary(const char *prefixname, MPI_Comm comm,
 {
    hypredrv_PartFiles files = {0};
    uint32_t           local = hypredrv_PartFilesInit(&files, comm, prefixname, g_nparts);
-   *mat_ptr = NULL;
+   *mat_ptr                 = NULL;
    if (!local) return;
    hypredrv_IJMatrixPartSource src = {&files, local, IJMatrixFileLoad};
    hypredrv_IJMatrixBuildFromSource(comm, &src, memory_location, mat_ptr);

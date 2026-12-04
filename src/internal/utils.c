@@ -395,8 +395,9 @@ hypredrv_PartRowRange(MPI_Comm comm, uint64_t local_rows, HYPRE_BigInt *first,
 {
    uint64_t end = 0;
    MPI_Scan(&local_rows, &end, 1, MPI_UINT64_T, MPI_SUM, comm);
-   const uint64_t local_max  = (UINT64_C(1) << ((sizeof(HYPRE_Int) * CHAR_BIT) - 1)) - 1;
-   const uint64_t global_max = (UINT64_C(1) << ((sizeof(HYPRE_BigInt) * CHAR_BIT) - 1)) - 1;
+   const uint64_t local_max = (UINT64_C(1) << ((sizeof(HYPRE_Int) * CHAR_BIT) - 1)) - 1;
+   const uint64_t global_max =
+      (UINT64_C(1) << ((sizeof(HYPRE_BigInt) * CHAR_BIT) - 1)) - 1;
    if (local_rows > local_max || end > global_max || end < local_rows)
    {
       hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
@@ -786,7 +787,7 @@ hypredrv_ConvertCoefficients(void **data, uint64_t vsize, uint64_t count,
 {
    const void    *src = *data;
    HYPRE_Complex *out = *data;
-   size_t i = 0;
+   size_t         i   = 0;
 #ifndef HYPRE_COMPLEX
    if (vsize != sizeof(*out))
 #endif

@@ -178,7 +178,7 @@ int  CreateDistMesh(MPI_Comm, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_
 int  DestroyDistMesh(DistMesh **);
 int  CreateGhostData3D(DistMesh *, GhostData3D **);
 int  DestroyGhostData3D(GhostData3D **);
-int           ExchangeScalarGhosts(DistMesh *, HYPRE_Real *, GhostData3D *);
+int  ExchangeScalarGhosts(DistMesh *, HYPRE_Real *, GhostData3D *);
 int  BuildNonlinearSystem_Heat(HYPREDRV_t, DistMesh *, HeatParams *, HYPRE_IJMatrix *,
                                HYPRE_IJVector *, double *, double, GhostData3D *,
                                GhostData3D *);

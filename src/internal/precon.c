@@ -203,14 +203,10 @@ StrIntMapArray
 hypredrv_PreconGetValidTypeIntMap(void)
 {
    static StrIntMap map[] = {
-      {"none", (int)PRECON_NONE},
-      {"amg", (int)PRECON_BOOMERAMG},
-      {"jacobi", (int)PRECON_BOOMERAMG},
-      {"gauss-seidel", (int)PRECON_BOOMERAMG},
-      {"mgr", (int)PRECON_MGR},
-      {"ilu", (int)PRECON_ILU},
-      {"fsai", (int)PRECON_FSAI},
-      {"ams", (int)PRECON_AMS},
+      {"none", (int)PRECON_NONE},        {"amg", (int)PRECON_BOOMERAMG},
+      {"jacobi", (int)PRECON_BOOMERAMG}, {"gauss-seidel", (int)PRECON_BOOMERAMG},
+      {"mgr", (int)PRECON_MGR},          {"ilu", (int)PRECON_ILU},
+      {"fsai", (int)PRECON_FSAI},        {"ams", (int)PRECON_AMS},
       {"ads", (int)PRECON_ADS},
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
       {"schwarz", (int)PRECON_SCHWARZ},

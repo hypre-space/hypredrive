@@ -352,7 +352,7 @@ hypredrv_IJVectorReadMultipartBinary(const char *prefixname, MPI_Comm comm,
 {
    hypredrv_PartFiles files = {0};
    uint32_t           local = hypredrv_PartFilesInit(&files, comm, prefixname, g_nparts);
-   *vec_ptr = NULL;
+   *vec_ptr                 = NULL;
    if (!local) return;
    hypredrv_IJVectorPartSource src = {&files, local, IJVectorFileLoad};
    hypredrv_IJVectorBuildFromSource(comm, &src, memory_location, vec_ptr);

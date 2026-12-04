@@ -384,7 +384,7 @@ PreconReuseGetEmbeddedTimestepStart(const Stats *stats, int ls_id)
    }
 
    int timestep_start = stats->level_system_start[0]; /* GCOVR_EXCL_BR_LINE */
-   if (timestep_start < 0 || timestep_start > ls_id) /* GCOVR_EXCL_BR_LINE */
+   if (timestep_start < 0 || timestep_start > ls_id)  /* GCOVR_EXCL_BR_LINE */
    {
       return -1;
    }

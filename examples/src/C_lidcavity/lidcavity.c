@@ -221,7 +221,7 @@ int CreateDistMesh2D(MPI_Comm, HYPRE_Real, HYPRE_Real, HYPRE_Int, HYPRE_Int, HYP
 int DestroyDistMesh2D(DistMesh2D **);
 int CreateGhostData(DistMesh2D *, GhostData **);
 int DestroyGhostData(GhostData **);
-int     ExchangeVectorGhosts(DistMesh2D *, HYPRE_Real *, GhostData *);
+int ExchangeVectorGhosts(DistMesh2D *, HYPRE_Real *, GhostData *);
 int ParseArguments(int, char **, LidCavityParams *, int, int);
 int BuildNewtonSystem(HYPREDRV_t, DistMesh2D *, LidCavityParams *, HYPRE_Real *,
                       HYPRE_Real *, HYPRE_IJMatrix *, HYPRE_IJVector *, HYPRE_Real *,
@@ -654,7 +654,7 @@ ExchangeVectorGhosts(DistMesh2D *mesh, HYPRE_Real *vec, GhostData *g)
    /* Left, right, bottom, top, then the four corners BL, TR, TL, BR.
     * Opposite neighbors form adjacent pairs, so q ^ 1 is the receiver's tag. */
    const size_t first[8] = {0, right, 0, top, 0, top + right, top, right};
-   int reqc = 0;
+   int          reqc     = 0;
    for (int q = 0; q < 8; q++)
    {
       if (mesh->nbrs[q] == MPI_PROC_NULL) continue;
@@ -1837,13 +1837,13 @@ BuildNewtonSystem(HYPREDRV_t hypredrv, DistMesh2D *mesh, LidCavityParams *params
             }
             else
             {
-               int     lx    = (int)(ng[a][0] - pstarts[0][p[0]]);
-               int     ly    = (int)(ng[a][1] - pstarts[1][p[1]]);
-               int     nx    = (int)mesh->nlocal[0];
-               int     ny    = (int)mesh->nlocal[1];
+               int         lx    = (int)(ng[a][0] - pstarts[0][p[0]]);
+               int         ly    = (int)(ng[a][1] - pstarts[1][p[1]]);
+               int         nx    = (int)mesh->nlocal[0];
+               int         ny    = (int)mesh->nlocal[1];
                HYPRE_Real *src_k = NULL;
                HYPRE_Real *src_n = NULL;
-               int     off   = 0;
+               int         off   = 0;
 
                if (lx == -1 && ly >= 0 && ly < ny)
                { // Left

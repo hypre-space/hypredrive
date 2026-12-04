@@ -895,14 +895,14 @@ hypredrv_StatsRelativeResNormSet(Stats *stats, double rrnorm)
 static void
 StatsPrintPerSystemBreakdown(const Stats *stats, int max_entry, int display_idx)
 {
-   double min_build = HUGE_VAL, max_build = 0.0, sum_build = 0.0, ssq_build = 0.0;
-   double min_setup = HUGE_VAL, max_setup = 0.0, sum_setup = 0.0, ssq_setup = 0.0;
-   double min_solve = HUGE_VAL, max_solve = 0.0, sum_solve = 0.0, ssq_solve = 0.0;
-   double min_r0 = HUGE_VAL, max_r0 = 0.0, sum_r0 = 0.0, ssq_r0 = 0.0;
-   double min_rr = HUGE_VAL, max_rr = 0.0, sum_rr = 0.0, ssq_rr = 0.0;
+   double    min_build = HUGE_VAL, max_build = 0.0, sum_build = 0.0, ssq_build = 0.0;
+   double    min_setup = HUGE_VAL, max_setup = 0.0, sum_setup = 0.0, ssq_setup = 0.0;
+   double    min_solve = HUGE_VAL, max_solve = 0.0, sum_solve = 0.0, ssq_solve = 0.0;
+   double    min_r0 = HUGE_VAL, max_r0 = 0.0, sum_r0 = 0.0, ssq_r0 = 0.0;
+   double    min_rr = HUGE_VAL, max_rr = 0.0, sum_rr = 0.0, ssq_rr = 0.0;
    int       min_iters = INT_MAX, max_iters = 0;
    long long sum_iters = 0;
-   double ssq_iters = 0.0;
+   double    ssq_iters = 0.0;
 
    for (int i = 0; i <= max_entry; i++)
    {
@@ -1305,10 +1305,10 @@ static void
 ComputeLevelStats(const Stats *stats, const LevelEntry *entry, int *num_solves,
                   long long *linear_iters, double *setup_time, double *solve_time)
 {
-   int    n_solves = 0;
+   int       n_solves = 0;
    long long l_iters  = 0;
-   double s_time   = 0.0;
-   double p_time   = 0.0;
+   double    s_time   = 0.0;
+   double    p_time   = 0.0;
 
    /* Clamp the index range to the allocated capacity so a malformed entry cannot
     * read out of bounds. */
@@ -1407,7 +1407,7 @@ hypredrv_StatsLevelPrint(const Stats *stats, int level)
 
    for (int i = 0; i < count; i++)
    {
-      const LevelEntry *entry      = &stats->level_entries[level][i];
+      const LevelEntry *entry        = &stats->level_entries[level][i];
       int               num_solves   = 0;
       long long         linear_iters = 0;
       double            setup_time = 0.0, solve_time = 0.0;

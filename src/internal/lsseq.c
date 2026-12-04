@@ -25,20 +25,20 @@
  * LSSeqPrepareRead has selected a valid system and rank-local part range. */
 typedef struct LSSeqData_struct
 {
-   FILE                *fp;
-   LSSeqHeader          header;
-   LSSeqInfoHeader      info_header;
-   char                *info_payload;
-   size_t               info_payload_size;
-   LSSeqPartMeta       *parts;
-   LSSeqPatternMeta    *patterns;
-   LSSeqSystemPartMeta *sys_parts;
-   uint64_t            *part_blob_table; /* 6*num_parts entries */
-   LSSeqTimestepEntry  *timesteps;
+   FILE                 *fp;
+   LSSeqHeader           header;
+   LSSeqInfoHeader       info_header;
+   char                 *info_payload;
+   size_t                info_payload_size;
+   LSSeqPartMeta        *parts;
+   LSSeqPatternMeta     *patterns;
+   LSSeqSystemPartMeta  *sys_parts;
+   uint64_t             *part_blob_table; /* 6*num_parts entries */
+   LSSeqTimestepEntry   *timesteps;
    const LSSeqPartMeta **part_order;
-   uint32_t             first_part;
-   uint32_t             num_local_parts;
-   int                  ls_id;
+   uint32_t              first_part;
+   uint32_t              num_local_parts;
+   int                   ls_id;
 } LSSeqData;
 
 enum
@@ -1279,7 +1279,7 @@ hypredrv_LSSeqReadDofmap(MPI_Comm comm, const char *filename, int ls_id,
    }
    *dofmap_ptr = NULL;
 
-   local_ok = LSSeqDataLoad(filename, &seq);
+   local_ok            = LSSeqDataLoad(filename, &seq);
    int has_dofmap      = (seq.header.flags & LSSEQ_FLAG_HAS_DOFMAP) != 0;
    int root_has_dofmap = has_dofmap;
    MPI_Bcast(&root_has_dofmap, 1, MPI_INT, 0, comm);
