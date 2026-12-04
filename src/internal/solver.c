@@ -1621,10 +1621,12 @@ hypredrv_NestedKrylovSolve(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
    }
    NestedKrylovRuntime *runtime = args->runtime;
    bool                 direct  = (runtime->ops->capabilities & SOLVER_CAP_DIRECT) != 0;
+   /* MGR component reuse can skip this child's setup after rebuilding its
+    * operator, which leaves setup_matrix dangling. Read only the matrix given
+    * to this call; setup_matrix stands in for callers that still own it. */
    if (!A) A = runtime->setup_matrix;
    MPI_Comm comm = runtime->comm;
-   if (direct && runtime->setup_matrix)
-      HYPRE_ParCSRMatrixGetComm((HYPRE_ParCSRMatrix)runtime->setup_matrix, &comm);
+   if (direct && A) HYPRE_ParCSRMatrixGetComm((HYPRE_ParCSRMatrix)A, &comm);
    if (!args->base.is_setup || !runtime->setup_matrix || !A)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);

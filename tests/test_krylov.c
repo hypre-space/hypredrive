@@ -828,6 +828,57 @@ test_nested_direct_release_requires_setup(void)
    }
 }
 
+/* MGR component reuse can rebuild a child operator and skip the child setup:
+ * the solve then applies the previous factors and must not read the matrix
+ * that setup saw. */
+static void
+test_nested_direct_solve_after_skipped_setup(void)
+{
+   const char *methods[] = {
+#if defined(HYPREDRV_ENABLE_DSUPERLU) && HYPREDRV_ENABLE_DSUPERLU
+      "dsuperlu",
+#endif
+#if defined(HYPREDRV_ENABLE_MUMPS) && HYPREDRV_ENABLE_MUMPS
+      "mumps",
+#endif
+      NULL};
+   for (size_t i = 0; methods[i]; i++)
+   {
+      NestedKrylov_args args;
+      hypredrv_NestedKrylovSetDefaultArgs(&args);
+      YAMLnode *method = hypredrv_YAMLnodeCreate(methods[i], "", 0);
+      hypredrv_ErrorStateReset();
+      hypredrv_NestedKrylovSetArgsFromYAML(&args, method);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE(hypredrv_NestedKrylovCreate(MPI_COMM_WORLD, &args, NULL, NULL));
+      HYPRE_IJMatrix ij_A = create_test_ijmatrix_1x1(4.0);
+      HYPRE_IJVector ij_b = create_test_ijvector_1x1(1.0);
+      HYPRE_IJVector ij_x = create_test_ijvector_1x1(0.0);
+      void          *A = NULL, *b = NULL, *x = NULL;
+      ASSERT_EQ(HYPRE_IJMatrixGetObject(ij_A, &A), 0);
+      ASSERT_EQ(HYPRE_IJVectorGetObject(ij_b, &b), 0);
+      ASSERT_EQ(HYPRE_IJVectorGetObject(ij_x, &x), 0);
+      ASSERT_EQ(hypredrv_NestedKrylovSetup((HYPRE_Solver)&args, A, NULL, NULL), 0);
+
+      /* Build the replacement first so it cannot reuse the freed storage. */
+      HYPRE_IJMatrix ij_rebuilt = create_test_ijmatrix_1x1(8.0);
+      ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_A), 0);
+      ASSERT_EQ(HYPRE_IJMatrixGetObject(ij_rebuilt, &A), 0);
+      ASSERT_EQ(hypredrv_NestedKrylovSolve((HYPRE_Solver)&args, A, b, x), 0);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_BigInt  index = 0;
+      HYPRE_Complex value = 0.0;
+      ASSERT_EQ(HYPRE_IJVectorGetValues(ij_x, 1, &index, &value), 0);
+      ASSERT_EQ_DOUBLE(value, 0.25, 1e-10);
+
+      hypredrv_NestedKrylovDestroy(&args);
+      hypredrv_YAMLnodeDestroy(method);
+      ASSERT_EQ(HYPRE_IJVectorDestroy(ij_x), 0);
+      ASSERT_EQ(HYPRE_IJVectorDestroy(ij_b), 0);
+      ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_rebuilt), 0);
+   }
+}
+
 #if HYPRE_CHECK_MIN_VERSION(30100, 5) &&                               \
    ((defined(HYPREDRV_ENABLE_DSUPERLU) && HYPREDRV_ENABLE_DSUPERLU) || \
     (defined(HYPREDRV_ENABLE_MUMPS) && HYPREDRV_ENABLE_MUMPS))
@@ -984,6 +1035,7 @@ main(int argc, char **argv)
    TEST_HYPRE_INIT();
 
    RUN_TEST(test_nested_direct_release_requires_setup);
+   RUN_TEST(test_nested_direct_solve_after_skipped_setup);
    RUN_TEST(test_mgr_direct_coarse_and_f_hierarchy_rebuild);
    if (argc < 2 || strcmp(argv[1], "--direct"))
    {
