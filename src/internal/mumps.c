@@ -267,11 +267,23 @@ hypredrv_MUMPSValidate(const void *vargs)
       hypredrv_ErrorMsgAdd("MUMPS reuse accepts none, symbolic or factors");
       return false;
    }
+   bool parallel_analysis =
+      (args->icntl_provided & (UINT64_C(1) << 27)) && args->icntl[27] == 2;
    bool ordering = (args->icntl_provided & (UINT64_C(1) << 6)) && args->icntl[6] != 7;
-   if (ordering && args->icntl[27] == 2)
+   if (ordering && parallel_analysis)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
       hypredrv_ErrorMsgAdd("MUMPS sequential ordering conflicts with parallel analysis");
+      return false;
+   }
+   /* MUMPS ignores ICNTL(29) unless ICNTL(28) selects the parallel analysis;
+    * its default and its automatic choice are both sequential. */
+   bool parallel_ordering =
+      (args->icntl_provided & (UINT64_C(1) << 28)) && args->icntl[28] != 0;
+   if (parallel_ordering && !parallel_analysis)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd("MUMPS parallel_ordering requires analysis: parallel");
       return false;
    }
 #if defined(HYPREDRV_ENABLE_MUMPS) && HYPREDRV_ENABLE_MUMPS
@@ -681,8 +693,18 @@ MUMPSSetup(void **vstate, MPI_Comm comm, const void *vargs, const DirectMatrix *
          (args->icntl_provided & (UINT64_C(1) << 6)) && args->icntl[6] != 7;
       bool parallel_ordering =
          (args->icntl_provided & (UINT64_C(1) << 28)) && args->icntl[28] != 0;
+      /* With fewer than two working processes or at most 50 unknowns, MUMPS
+       * runs a requested parallel analysis sequentially, with SCOTCH (3) in
+       * place of PT-SCOTCH (1) and METIS (5) in place of ParMETIS (2). */
+      bool reverted = parallel_ordering && analysis == 1 &&
+                      actual_ordering == (args->icntl[28] == 1 ? 3 : 5);
       ok = (!named_ordering || (analysis == 1 && actual_ordering == args->icntl[6])) &&
-           (!parallel_ordering || (analysis == 2 && actual_ordering == args->icntl[28]));
+           (!parallel_ordering || reverted ||
+            (analysis == 2 && actual_ordering == args->icntl[28]));
+      if (reverted)
+         HYPREDRV_LOG_COMMF(1, comm, "mumps", -1,
+                            "parallel analysis ran sequentially with ordering %d",
+                            actual_ordering);
       if (!ok)
       {
          hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);

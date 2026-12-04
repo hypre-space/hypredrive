@@ -949,7 +949,10 @@ by the native ``SUPERLU_*`` environment variables.
 
 MUMPS accepts named controls and allowlisted one-based ``icntl`` and ``cntl``
 indices. A native control may be set once, using its name or its index.
-Explicit orderings must be available in the installed library. Out-of-core
+Explicit orderings must be available in the installed library.
+``parallel_ordering`` requires ``analysis: parallel``. With fewer than two
+working processes or at most 50 unknowns, MUMPS runs that analysis sequentially
+and uses SCOTCH in place of PT-SCOTCH or METIS in place of ParMETIS. Out-of-core
 paths and prefixes preserve case. For complete null-pivot diagnostics, use
 key ``13: 1`` inside the ``icntl`` mapping to disable the ScaLAPACK root.
 MUMPS distributed RHS mode does not offer native iterative refinement.

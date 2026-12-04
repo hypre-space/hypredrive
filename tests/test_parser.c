@@ -1303,6 +1303,32 @@ test_direct_solver_control_validation(void)
    ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL));
    hypredrv_YAMLnodeDestroy(mumps);
 
+   /* MUMPS reads the parallel ordering only for an explicit parallel analysis,
+    * and a named sequential ordering excludes that analysis. */
+   const struct
+   {
+      const char *key, *value, *analysis;
+      bool        accepted;
+   } orderings[] = {
+      {"parallel_ordering", "parmetis", NULL, false},
+      {"parallel_ordering", "ptscotch", "auto", false},
+      {"parallel_ordering", "ptscotch", "sequential", false},
+      {"parallel_ordering", "auto", NULL, true},
+      {"ordering", "metis", "parallel", false},
+      {"parallel_ordering", "parmetis", "parallel", true},
+      {"ordering", "metis", NULL, true},
+   };
+   for (size_t i = 0; i < sizeof(orderings) / sizeof(orderings[0]); i++)
+   {
+      mumps = hypredrv_YAMLnodeCreate("mumps", "", 0);
+      add_child(mumps, orderings[i].key, orderings[i].value, 1);
+      if (orderings[i].analysis) add_child(mumps, "analysis", orderings[i].analysis, 1);
+      hypredrv_ErrorStateReset();
+      ASSERT_EQ(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL),
+                orderings[i].accepted);
+      hypredrv_YAMLnodeDestroy(mumps);
+   }
+
    YAMLnode *superlu = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
    add_child(superlu, "relative_tol", "1e999", 1);
    hypredrv_ErrorStateReset();
