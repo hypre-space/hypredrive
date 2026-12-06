@@ -2089,6 +2089,118 @@ test_scaling_preparation_rejects_rank_local_errors_collectively(void)
 }
 #endif
 
+static int
+file_count_substr_mpi(const char *path, const char *needle)
+{
+   FILE *fp = fopen(path, "r");
+   if (!fp) return 0;
+
+   int    count      = 0;
+   size_t needle_len = strlen(needle);
+   char   line[1024];
+   while (fgets(line, sizeof(line), fp))
+   {
+      const char *pos = line;
+      while ((pos = strstr(pos, needle)) != NULL)
+      {
+         count++;
+         pos += needle_len;
+      }
+   }
+   fclose(fp);
+   return count;
+}
+
+static int
+path_join2_mpi(char *out, size_t out_size, const char *left, const char *right)
+{
+   if (!out || out_size == 0 || !left || !right) return 0;
+   int written = snprintf(out, out_size, "%s/%s", left, right);
+   return written >= 0 && (size_t)written < out_size;
+}
+
+static void
+test_dump_dir_is_shared_across_ranks(void)
+{
+   int                myid = 0, nprocs = 0;
+   char               outdir[PATH_MAX] = {0};
+   LS_args            args;
+   IntArray          *dofmap = NULL;
+   PrintSystemContext ctx;
+
+   MPI_Comm_rank(MPI_COMM_WORLD, &myid);
+   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+
+   if (myid == 0)
+   {
+      test_scratch_path(outdir, sizeof(outdir), "hypredrive_dump_mpi");
+   }
+   MPI_Bcast(outdir, (int)sizeof(outdir), MPI_CHAR, 0, MPI_COMM_WORLD);
+
+   hypredrv_LinearSystemSetDefaultArgs(&args);
+   args.print_system.enabled    = 1;
+   args.print_system.type       = PRINT_SYSTEM_TYPE_ALL;
+   args.print_system.stage_mask = PRINT_SYSTEM_STAGE_BUILD_BIT;
+   args.print_system.artifacts =
+      PRINT_SYSTEM_ARTIFACT_DOFMAP | PRINT_SYSTEM_ARTIFACT_METADATA;
+   ASSERT_TRUE(strlen(outdir) < sizeof(args.print_system.output_dir));
+   memcpy(args.print_system.output_dir, outdir, strlen(outdir) + 1);
+   args.print_system.overwrite = 0;
+
+   int dm[2] = {myid, myid + 10};
+   hypredrv_IntArrayBuild(MPI_COMM_WORLD, 2, dm, &dofmap);
+
+   memset(&ctx, 0, sizeof(ctx));
+   ctx.stage          = PRINT_SYSTEM_STAGE_BUILD;
+   ctx.system_index   = 4;
+   ctx.timestep_index = 2;
+   ctx.stats_ls_id    = 4;
+   for (int level = 0; level < STATS_MAX_LEVELS; level++)
+   {
+      ctx.level_ids[level] = -1;
+   }
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_LinearSystemDumpScheduled(MPI_COMM_WORLD, &args, NULL, NULL, NULL, NULL,
+                                      NULL, NULL, dofmap, &ctx, "obj-mpi");
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   if (myid == 0)
+   {
+      char object_dir[PATH_MAX], dump_dir[PATH_MAX], metadata_file[PATH_MAX];
+      char systems_index[PATH_MAX], unexpected_dir[PATH_MAX];
+
+      ASSERT_TRUE(path_join2_mpi(object_dir, sizeof(object_dir), outdir, "obj-mpi"));
+      ASSERT_TRUE(path_join2_mpi(dump_dir, sizeof(dump_dir), object_dir, "ls_00000"));
+      ASSERT_TRUE(
+         path_join2_mpi(metadata_file, sizeof(metadata_file), dump_dir, "metadata.txt"));
+      ASSERT_TRUE(path_join2_mpi(systems_index, sizeof(systems_index), object_dir,
+                                 "systems_index.txt"));
+      ASSERT_TRUE(
+         path_join2_mpi(unexpected_dir, sizeof(unexpected_dir), object_dir, "ls_00001"));
+
+      ASSERT_TRUE(access(metadata_file, F_OK) == 0);
+      ASSERT_TRUE(access(systems_index, F_OK) == 0);
+      ASSERT_TRUE(access(unexpected_dir, F_OK) != 0);
+      ASSERT_EQ(file_count_substr_mpi(systems_index, "ls_00000"), 1);
+
+      for (int rank = 0; rank < nprocs; rank++)
+      {
+         char rank_leaf[32], dofmap_file[PATH_MAX];
+         snprintf(rank_leaf, sizeof(rank_leaf), "dofmap.out.%05d", rank);
+         ASSERT_TRUE(
+            path_join2_mpi(dofmap_file, sizeof(dofmap_file), dump_dir, rank_leaf));
+         ASSERT_TRUE(access(dofmap_file, F_OK) == 0);
+      }
+   }
+
+   MPI_Barrier(MPI_COMM_WORLD);
+   hypredrv_IntArrayDestroy(&dofmap);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+   MPI_Barrier(MPI_COMM_WORLD);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2099,6 +2211,7 @@ main(int argc, char **argv)
    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
    if (nprocs >= 2)
    {
+      RUN_TEST(test_dump_dir_is_shared_across_ranks);
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
       RUN_TEST(test_mtx_matrix_is_partitioned_across_ranks);
 #endif

@@ -995,49 +995,147 @@ test_matrix_source_values_and_communicator(void)
    HYPRE_IJMatrixDestroy(mat);
 }
 
+static void
+test_mpi_gnparts_lt_nprocs(void)
+{
+   int nprocs = 0;
+   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+   if (nprocs < 2)
+   {
+      return;
+   }
+
+   HYPRE_IJMatrix mat = NULL;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_IJMatrixReadMultipartBinary("test_matrix_mpi_noprefix", MPI_COMM_WORLD, 1,
+                                        HYPRE_MEMORY_HOST, &mat);
+   ASSERT_NULL(mat);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+}
+
+static void
+test_mpi_two_ranks_offdiagonal_and_multipart_distribution(void)
+{
+   int nprocs = 0, myid = 0;
+   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+   MPI_Comm_rank(MPI_COMM_WORLD, &myid);
+   if (nprocs < 2)
+   {
+      return;
+   }
+
+   /* g_nparts=2: rank0 -> part 0, rank1 -> part 1; entry (0,1) uses offd on rank0 */
+   const char *prefix_offd = "test_matrix_mpi_offd";
+   if (myid == 0)
+   {
+      HYPRE_BigInt r0[1] = {0}, c0[1] = {1};
+      double       v0[1] = {2.0};
+      create_matrix_part(prefix_offd, 0, 0, 0, 1, r0, c0, v0);
+
+      HYPRE_BigInt r1[1] = {1}, c1[1] = {1};
+      double       v1[1] = {3.0};
+      create_matrix_part(prefix_offd, 1, 1, 1, 1, r1, c1, v1);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   {
+      HYPRE_IJMatrix mat = NULL;
+      void          *obj = NULL;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_IJMatrixReadMultipartBinary(prefix_offd, MPI_COMM_WORLD, 2,
+                                           HYPRE_MEMORY_HOST, &mat);
+      ASSERT_NOT_NULL(mat);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_IJMatrixGetObject(mat, &obj);
+      ASSERT_NOT_NULL(obj);
+      HYPRE_IJMatrixDestroy(mat);
+   }
+   if (myid == 0)
+   {
+      cleanup_temp_files();
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   /* g_nparts=3 on 2 ranks: rank0 parts {0,1}, rank1 part {2} */
+   const char *prefix_three = "test_matrix_mpi_gp3";
+   if (myid == 0)
+   {
+      create_matrix_part(prefix_three, 0, 0, 0, 0, NULL, NULL, NULL);
+      create_matrix_part(prefix_three, 1, 1, 1, 0, NULL, NULL, NULL);
+      create_matrix_part(prefix_three, 2, 2, 2, 0, NULL, NULL, NULL);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   {
+      HYPRE_IJMatrix mat = NULL;
+      void          *obj = NULL;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_IJMatrixReadMultipartBinary(prefix_three, MPI_COMM_WORLD, 3,
+                                           HYPRE_MEMORY_HOST, &mat);
+      ASSERT_NOT_NULL(mat);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_IJMatrixGetObject(mat, &obj);
+      ASSERT_NOT_NULL(obj);
+      HYPRE_IJMatrixDestroy(mat);
+   }
+   if (myid == 0)
+   {
+      cleanup_temp_files();
+   }
+}
+
 int
 main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
    TEST_HYPRE_INIT();
 
-   RUN_TEST(test_matrix_source_rejects_changed_parts);
-   RUN_TEST(test_matrix_source_values_and_communicator);
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (rank == 0)
+   {
+      RUN_TEST(test_matrix_source_rejects_changed_parts);
+      RUN_TEST(test_matrix_source_values_and_communicator);
 
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_success);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_missing_file);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_part_count);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_path_prefix);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_short_header);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_short_header_device_path);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_row_range);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_oversized_nnz_header);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_oversized_part_row_count);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_bigint_rows_host);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_dtype);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_interleaved_rows);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_indices);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_truncated_rows_device_path);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_truncated_cols_device_path);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_float_coefficients);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_indices_float_coeffs);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint64_indices_double_coeffs);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint64_index_overflow_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint64_indices_float_coeffs);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_value_type);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_zero_nnz_success);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_multipart_single_rank);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_bigint_cols_host);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_float_coefs_host);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_double_coefs_host);
-   RUN_TEST(
-      test_hypredrv_IJMatrixReadMultipartBinary_device_invalid_index_dtype_zero_nnz);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_negative_row_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_negative_col_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_row_oob_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_col_oob_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_nonfinite_float_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_nonfinite_double_rejected);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_success);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_missing_file);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_part_count);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_path_prefix);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_short_header);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_short_header_device_path);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_row_range);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_oversized_nnz_header);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_oversized_part_row_count);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_bigint_rows_host);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_dtype);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_interleaved_rows);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_indices);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_truncated_rows_device_path);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_truncated_cols_device_path);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_float_coefficients);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_indices_float_coeffs);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint64_indices_double_coeffs);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint64_index_overflow_rejected);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint64_indices_float_coeffs);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_value_type);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_zero_nnz_success);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_multipart_single_rank);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_bigint_cols_host);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_float_coefs_host);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_double_coefs_host);
+      RUN_TEST(
+         test_hypredrv_IJMatrixReadMultipartBinary_device_invalid_index_dtype_zero_nnz);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_negative_row_rejected);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_negative_col_rejected);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_row_oob_rejected);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_col_oob_rejected);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_nonfinite_float_rejected);
+      RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_nonfinite_double_rejected);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   RUN_TEST(test_mpi_gnparts_lt_nprocs);
+   RUN_TEST(test_mpi_two_ranks_offdiagonal_and_multipart_distribution);
 
    TEST_HYPRE_FINALIZE();
    MPI_Finalize();

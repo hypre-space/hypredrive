@@ -23,8 +23,11 @@ create_temp_binary(const char *prefix, uint32_t part_id, uint64_t nrows,
    header[1]          = sizeof(double);
    header[5]          = nrows;
 
-   fwrite(header, sizeof(uint64_t), 8, fp);
-   fwrite(values, sizeof(double), nrows, fp);
+   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 8, fp), 8u);
+   if (nrows > 0)
+   {
+      ASSERT_EQ_SIZE(fwrite(values, sizeof(double), (size_t)nrows, fp), (size_t)nrows);
+   }
    fclose(fp);
 
    add_temp_file(filename);
@@ -515,32 +518,147 @@ test_vector_source_empty_part_and_communicator(void)
    HYPRE_IJVectorDestroy(vec);
 }
 
+static void
+test_mpi_gnparts_lt_nprocs(void)
+{
+   int nprocs = 0, rank = 0;
+   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (nprocs < 2)
+   {
+      return;
+   }
+
+   HYPRE_IJVector vec = NULL;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_IJVectorReadMultipartBinary("test_vector_mpi_noprefix", MPI_COMM_WORLD, 1,
+                                        HYPRE_MEMORY_HOST, &vec);
+   ASSERT_NULL(vec);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+
+   /* One rank detects an invalid prefix before any rank opens its parts. */
+   hypredrv_ErrorStateReset();
+   hypredrv_IJVectorReadMultipartBinary(rank ? NULL : "test_vector_mpi_noprefix",
+                                        MPI_COMM_WORLD, (uint64_t)nprocs,
+                                        HYPRE_MEMORY_HOST, &vec);
+   ASSERT_NULL(vec);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+   hypredrv_ErrorStateReset();
+}
+
+static void
+test_mpi_two_ranks_multipart(void)
+{
+   int nprocs = 0, myid = 0;
+   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+   MPI_Comm_rank(MPI_COMM_WORLD, &myid);
+   if (nprocs < 2)
+   {
+      return;
+   }
+
+   const char *prefix = "test_vector_mpi_gp2";
+   if (myid == 0)
+   {
+      double v0[1] = {1.0}, v1[1] = {2.0};
+      create_temp_binary(prefix, 0, 1, v0);
+      create_temp_binary(prefix, 1, 1, v1);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   {
+      HYPRE_IJVector vec = NULL;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_IJVectorReadMultipartBinary(prefix, MPI_COMM_WORLD, 2, HYPRE_MEMORY_HOST,
+                                           &vec);
+      ASSERT_NOT_NULL(vec);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_IJVectorDestroy(vec);
+   }
+   if (myid == 0)
+   {
+      cleanup_temp_files();
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   /* g_nparts=3 on 2 ranks: rank0 concatenates parts {0,1}, rank1 reads part {2}. */
+   const char *prefix_three = "test_vector_mpi_gp3";
+   if (myid == 0)
+   {
+      double v0[1] = {10.0}, v1[2] = {20.0, 30.0}, v2[1] = {40.0};
+      create_temp_binary(prefix_three, 0, 1, v0);
+      create_temp_binary(prefix_three, 1, 2, v1);
+      create_temp_binary(prefix_three, 2, 1, v2);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   {
+      HYPRE_IJVector vec = NULL;
+      HYPRE_BigInt   ilower = 0, iupper = -1, indices[3] = {0, 0, 0};
+      HYPRE_Complex  values[3] = {0.0, 0.0, 0.0};
+
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_IJVectorReadMultipartBinary(prefix_three, MPI_COMM_WORLD, 3,
+                                           HYPRE_MEMORY_HOST, &vec);
+      ASSERT_NOT_NULL(vec);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(HYPRE_IJVectorGetLocalRange(vec, &ilower, &iupper), 0);
+
+      HYPRE_Int nlocal = (HYPRE_Int)(iupper - ilower + 1);
+      ASSERT_EQ(nlocal, myid == 0 ? 3 : 1);
+      for (HYPRE_Int i = 0; i < nlocal; i++)
+      {
+         indices[i] = ilower + i;
+      }
+      ASSERT_EQ(HYPRE_IJVectorGetValues(vec, nlocal, indices, values), 0);
+      for (HYPRE_Int i = 0; i < nlocal; i++)
+      {
+         ASSERT_EQ_DOUBLE((double)values[i], 10.0 * (double)(indices[i] + 1), 1.0e-12);
+      }
+      HYPRE_IJVectorDestroy(vec);
+   }
+   if (myid == 0)
+   {
+      cleanup_temp_files();
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+}
+
 int
 main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
    TEST_HYPRE_INIT();
 
-   RUN_TEST(test_vector_source_rejects_failed_and_changed_parts);
-   RUN_TEST(test_vector_source_empty_part_and_communicator);
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (rank == 0)
+   {
+      RUN_TEST(test_vector_source_rejects_failed_and_changed_parts);
+      RUN_TEST(test_vector_source_empty_part_and_communicator);
 
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_success);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_invalid_coef_dtype);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_zero_nrows_success);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_multipart_single_rank);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_multipart_mixed_float_double);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_missing_file);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_invalid_part_count);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_bad_header);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_float_coefficients);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_oversized_row_header);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_float_truncated_payload);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_double_truncated_payload);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_success);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_invalid_coef_dtype);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_zero_nrows_success);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_multipart_single_rank);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_multipart_mixed_float_double);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_missing_file);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_invalid_part_count);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_bad_header);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_float_coefficients);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_oversized_row_header);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_float_truncated_payload);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_double_truncated_payload);
 #if defined(HYPRE_USING_GPU)
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_short_header_device_path);
-   RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_device_invalid_coef_zero_rows);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_short_header_device_path);
+      RUN_TEST(test_hypredrv_IJVectorReadMultipartBinary_device_invalid_coef_zero_rows);
 #endif
-   RUN_TEST(test_IntArrayParRead_ascii);
+      RUN_TEST(test_IntArrayParRead_ascii);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   RUN_TEST(test_mpi_gnparts_lt_nprocs);
+   RUN_TEST(test_mpi_two_ranks_multipart);
 
    TEST_HYPRE_FINALIZE();
    MPI_Finalize();
