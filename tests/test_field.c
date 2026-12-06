@@ -1,10 +1,17 @@
+/******************************************************************************
+ * Copyright (c) 2024 Lawrence Livermore National Security, LLC and other
+ * HYPRE Project Developers. See the top-level COPYRIGHT file for details.
+ *
+ * SPDX-License-Identifier: MIT
+ ******************************************************************************/
+
 #include <stdlib.h>
 #include <string.h>
 
 #include "internal/containers.h"
 #include "internal/field.h"
-#include "test_helpers.h"
 #include "internal/yaml.h"
+#include "test_helpers.h"
 
 static YAMLnode *
 make_node(const char *value)
@@ -14,18 +21,6 @@ make_node(const char *value)
    return node;
 }
 
-static void
-test_FieldTypeIntSet(void)
-{
-   int       target = 0;
-   YAMLnode *node   = make_node("42");
-   hypredrv_FieldTypeIntSet(&target, node);
-   ASSERT_EQ(target, 42);
-   hypredrv_YAMLnodeDestroy(node);
-}
-
-/* Integer setters must write the whole member when it is wider than int (as
- * HYPRE_Int is with bigint hypre): a -1 default must not keep its upper half. */
 typedef struct
 {
    long long wide_int;
@@ -33,47 +28,70 @@ typedef struct
 } WideFields;
 
 static void
-test_FieldOffsetMapSet_widens_integer_fields(void)
+test_FieldType_integers_and_wide_offset_map(void)
 {
-   const FieldOffsetMap map[] = {
-      FIELD_OFFSET_MAP_ENTRY(WideFields, wide_int, hypredrv_FieldTypeIntSet),
-      FIELD_OFFSET_MAP_ENTRY(WideFields, wide_nonneg, hypredrv_FieldTypeNonNegIntSet),
+   int       target = 0;
+   YAMLnode *node   = make_node("42");
+   hypredrv_FieldTypeIntSet(&target, node);
+   ASSERT_EQ(target, 42);
+   hypredrv_YAMLnodeDestroy(node);
+
+   const char *bad_ints[] = {"", "12x", "1.25", "2147483648", "-2147483649"};
+   for (size_t i = 0; i < sizeof(bad_ints) / sizeof(bad_ints[0]); i++)
+   {
+      int value = 17;
+      node      = make_node(bad_ints[i]);
+      hypredrv_ErrorStateReset();
+      hypredrv_FieldTypeIntSet(&value, node);
+      ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
+      ASSERT_EQ(value, 17);
+      hypredrv_YAMLnodeDestroy(node);
+   }
+
+   /* Non-negative and positive integer bounds */
+   const struct
+   {
+      void       (*setter)(void *, YAMLnode *);
+      const char  *ok_val;
+      int          ok_expected;
+      const char  *bad_vals[3];
+   } bounded[] = {
+      {hypredrv_FieldTypeNonNegIntSet, "0", 0, {"-1", "-4", "abc"}},
+      {hypredrv_FieldTypePositiveIntSet, "1", 1, {"0", "-3", ""}},
    };
-   WideFields fields = {-1, -1};
-   YAMLnode  *three  = make_node("3");
-   YAMLnode  *neg    = make_node("-5");
+   for (size_t b = 0; b < sizeof(bounded) / sizeof(bounded[0]); b++)
+   {
+      int value = 17;
+      node      = make_node(bounded[b].ok_val);
+      hypredrv_ErrorStateReset();
+      bounded[b].setter(&value, node);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(value, bounded[b].ok_expected);
+      hypredrv_YAMLnodeDestroy(node);
 
-   hypredrv_FieldOffsetMapSet(&map[0], &fields, three);
-   ASSERT_TRUE(fields.wide_int == 3);
+      for (size_t i = 0; i < 3; i++)
+      {
+         value = 17;
+         node  = make_node(bounded[b].bad_vals[i]);
+         hypredrv_ErrorStateReset();
+         bounded[b].setter(&value, node);
+         ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
+         ASSERT_EQ(value, 17);
+         hypredrv_YAMLnodeDestroy(node);
+      }
+   }
 
-   /* Rejected input leaves the member untouched. */
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_FieldOffsetMapSet(&map[1], &fields, neg);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   ASSERT_TRUE(fields.wide_nonneg == -1);
-   hypredrv_ErrorCodeResetAll();
-
-   hypredrv_YAMLnodeDestroy(three);
-   hypredrv_YAMLnodeDestroy(neg);
-}
-
-static void
-test_FieldOffsetMapSet_uses_integer_parse_result(void)
-{
-   if (sizeof(long long) == sizeof(int)) return;
-
+   /* Integer setters via FieldOffsetMapSet must overwrite wide members cleanly
+    * and leave members untouched on rejected input. */
    const FieldOffsetMap map[] = {
       FIELD_OFFSET_MAP_ENTRY(WideFields, wide_int, hypredrv_FieldTypeIntSet),
       FIELD_OFFSET_MAP_ENTRY(WideFields, wide_int, hypredrv_FieldTypeNonNegIntSet),
       FIELD_OFFSET_MAP_ENTRY(WideFields, wide_int, hypredrv_FieldTypePositiveIntSet),
    };
    const char *rejected[] = {"2147483648", "-1", "0"};
-   /* The old member and the accepted value have the same low int bits. A
-    * successful parse must still replace the entire wide member. */
-   long long previous = UINT_MAX;
-   previous += 4;
-   YAMLnode *three = make_node("3");
-   YAMLnode *bad   = make_node("invalid");
+   long long   previous   = (long long)UINT_MAX + 4;
+   YAMLnode   *three      = make_node("3");
+   YAMLnode   *bad        = make_node("invalid");
    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
    {
       WideFields fields = {previous, -1};
@@ -103,8 +121,27 @@ test_FieldOffsetMapSet_uses_integer_parse_result(void)
 }
 
 static void
-test_FieldOffsetMapSet_real_width(void)
+test_FieldType_real_and_width(void)
 {
+   double    target = 0.0;
+   YAMLnode *node   = make_node("3.1415");
+   hypredrv_FieldTypeDoubleSet(&target, node);
+   ASSERT_EQ_DOUBLE(target, 3.1415, 1e-12);
+   hypredrv_YAMLnodeDestroy(node);
+
+   const char *nonfinite[] = {"1e309", "1e-400", "nan", "inf", "-inf"};
+   for (size_t i = 0; i < sizeof(nonfinite) / sizeof(nonfinite[0]); i++)
+   {
+      target = 17.0;
+      node   = make_node(nonfinite[i]);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_FieldTypeDoubleSet(&target, node);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE((hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL) != 0);
+      ASSERT_EQ_DOUBLE(target, 17.0, 0.0);
+      hypredrv_YAMLnodeDestroy(node);
+   }
+
    typedef struct
    {
       float       value;
@@ -116,7 +153,7 @@ test_FieldOffsetMapSet_real_width(void)
       FIELD_OFFSET_MAP_ENTRY(Fields, value, hypredrv_FieldTypeDoubleSet),
       FIELD_OFFSET_MAP_ENTRY(Fields, wide, hypredrv_FieldTypeDoubleSet),
    };
-   YAMLnode *node = make_node("1.25");
+   node = make_node("1.25");
    hypredrv_FieldOffsetMapSet(&map[0], &fields, node);
    hypredrv_FieldOffsetMapSet(&map[1], &fields, node);
    ASSERT_TRUE(fields.value == 1.25f && fields.wide == 1.25L);
@@ -138,215 +175,65 @@ test_FieldOffsetMapSet_real_width(void)
 }
 
 static void
-test_FieldTypeDoubleSet(void)
+test_FieldType_char_string_and_noop(void)
 {
-   double    target = 0.0;
-   YAMLnode *node   = make_node("3.1415");
-   hypredrv_FieldTypeDoubleSet(&target, node);
-   ASSERT_EQ_DOUBLE(target, 3.1415, 1e-12);
+   char      ch   = 0;
+   YAMLnode *node = make_node("Z");
+   hypredrv_FieldTypeCharSet(&ch, node);
+   ASSERT_EQ(ch, 'Z');
    hypredrv_YAMLnodeDestroy(node);
-}
 
-static void
-test_FieldTypeDoubleSet_rejects_nonfinite_values(void)
-{
-   const char *values[] = {"1e309", "1e-400", "nan", "inf", "-inf"};
-
-   for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
-   {
-      double    target = 17.0;
-      YAMLnode *node   = make_node(values[i]);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_FieldTypeDoubleSet(&target, node);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      ASSERT_TRUE((hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL) != 0);
-      ASSERT_EQ_DOUBLE(target, 17.0, 0.0);
-      hypredrv_YAMLnodeDestroy(node);
-   }
-}
-
-static void
-test_FieldTypeCharSet(void)
-{
-   char      target = 0;
-   YAMLnode *node   = make_node("Z");
-   hypredrv_FieldTypeCharSet(&target, node);
-   ASSERT_EQ(target, 'Z');
-   hypredrv_YAMLnodeDestroy(node);
-}
-
-static void
-test_FieldTypeStringSet(void)
-{
-   char      buffer[MAX_FILENAME_LENGTH];
-   YAMLnode *node = make_node("output.txt");
+   char buffer[MAX_FILENAME_LENGTH];
+   node = make_node("output.txt");
    hypredrv_ErrorCodeResetAll();
    hypredrv_FieldTypeStringSet(buffer, node);
    ASSERT_STREQ(buffer, "output.txt");
-    ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
    hypredrv_YAMLnodeDestroy(node);
-}
 
-static void
-test_FieldTypeStringSet_empty_when_unmapped(void)
-{
-   char      buffer[MAX_FILENAME_LENGTH];
-   YAMLnode *node = hypredrv_YAMLnodeCreate("key", "ignored", 0);
+   /* Unmapped node produces empty string */
+   node = hypredrv_YAMLnodeCreate("key", "ignored", 0);
    free(node->mapped_val);
    node->mapped_val = NULL;
-
    hypredrv_ErrorCodeResetAll();
    hypredrv_FieldTypeStringSet(buffer, node);
    ASSERT_STREQ(buffer, "");
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
    hypredrv_YAMLnodeDestroy(node);
-}
 
-static void
-test_FieldTypeNoopSet(void)
-{
-   int       x    = 42;
-   YAMLnode *node = make_node("x");
-   hypredrv_FieldTypeNoopSet(&x, node);
-   ASSERT_EQ(x, 42);
-   hypredrv_YAMLnodeDestroy(node);
-}
-
-static void
-test_FieldTypeDoubleArraySet(void)
-{
-   DoubleArray *arr = NULL;
-   YAMLnode    *node = make_node("0.5, 1.0, 2.5");
-
-   hypredrv_FieldTypeDoubleArraySet(&arr, node);
-   ASSERT_NOT_NULL(arr);
-   ASSERT_EQ(arr->size, 3);
-   ASSERT_EQ_DOUBLE(arr->data[0], 0.5, 1e-12);
-   ASSERT_EQ_DOUBLE(arr->data[2], 2.5, 1e-12);
-
-   hypredrv_DoubleArrayDestroy(&arr);
-   hypredrv_YAMLnodeDestroy(node);
-}
-
-static void
-test_FieldTypeStringSet_overlong_rejected(void)
-{
-   char      buffer[MAX_FILENAME_LENGTH];
-   char     *big  = (char *)malloc((size_t)MAX_FILENAME_LENGTH + 32);
-   YAMLnode *node = NULL;
+   /* Overlong string rejected */
+   char *big = (char *)malloc((size_t)MAX_FILENAME_LENGTH + 32);
    ASSERT_NOT_NULL(big);
    memset(big, 'x', (size_t)MAX_FILENAME_LENGTH + 31);
    big[MAX_FILENAME_LENGTH + 31] = '\0';
-
-   node = make_node(big);
+   node                          = make_node(big);
    hypredrv_ErrorCodeResetAll();
    hypredrv_FieldTypeStringSet(buffer, node);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
    ASSERT_TRUE((hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL) != 0);
    ASSERT_STREQ(buffer, "");
-
    hypredrv_YAMLnodeDestroy(node);
    free(big);
-}
 
-static void
-test_FieldTypeIntArraySet(void)
-{
-   IntArray *array = NULL;
-   YAMLnode *node  = make_node("1, 2, 3, 4");
-   hypredrv_FieldTypeIntArraySet(&array, node);
-   ASSERT_NOT_NULL(array);
-   ASSERT_EQ(array->size, 4);
-   ASSERT_EQ(array->data[0], 1);
-   ASSERT_EQ(array->data[3], 4);
-   hypredrv_IntArrayDestroy(&array);
+   int x = 42;
+   node  = make_node("x");
+   hypredrv_FieldTypeNoopSet(&x, node);
+   ASSERT_EQ(x, 42);
    hypredrv_YAMLnodeDestroy(node);
-}
-
-static void
-test_FieldTypeStackIntArraySet(void)
-{
-   StackIntArray arr  = STACK_INTARRAY_CREATE();
-   YAMLnode     *node = make_node("10, 20, 30");
-   hypredrv_FieldTypeStackIntArraySet(&arr, node);
-   ASSERT_EQ(arr.size, 3);
-   ASSERT_EQ(arr.data[0], 10);
-   ASSERT_EQ(arr.data[2], 30);
-   hypredrv_YAMLnodeDestroy(node);
-}
-
-static void
-test_FieldTypeIntSet_rejects_invalid_values(void)
-{
-   const char *values[] = {"", "12x", "1.25", "2147483648", "-2147483649"};
-   for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
-   {
-      int       value = 17;
-      YAMLnode *node  = make_node(values[i]);
-      hypredrv_ErrorStateReset();
-      hypredrv_FieldTypeIntSet(&value, node);
-      ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
-      ASSERT_EQ(value, 17);
-      hypredrv_YAMLnodeDestroy(node);
-   }
    hypredrv_ErrorStateReset();
 }
 
 static void
-test_FieldTypeNonNegIntSet_bounds(void)
+test_FieldType_arrays(void)
 {
-   int       value = 17;
-   YAMLnode *node  = make_node("0");
-   hypredrv_ErrorStateReset();
-   hypredrv_FieldTypeNonNegIntSet(&value, node);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ(value, 0);
+   StackIntArray stack = STACK_INTARRAY_CREATE();
+   YAMLnode     *node  = make_node("10, 20, 30");
+   hypredrv_FieldTypeStackIntArraySet(&stack, node);
+   ASSERT_EQ(stack.size, 3);
+   ASSERT_EQ(stack.data[0], 10);
+   ASSERT_EQ(stack.data[2], 30);
    hypredrv_YAMLnodeDestroy(node);
 
-   const char *values[] = {"-1", "-4", "abc"};
-   for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
-   {
-      value = 17;
-      node  = make_node(values[i]);
-      hypredrv_ErrorStateReset();
-      hypredrv_FieldTypeNonNegIntSet(&value, node);
-      ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
-      ASSERT_EQ(value, 17);
-      hypredrv_YAMLnodeDestroy(node);
-   }
-   hypredrv_ErrorStateReset();
-}
-
-static void
-test_FieldTypePositiveIntSet_bounds(void)
-{
-   int       value = 17;
-   YAMLnode *node  = make_node("1");
-   hypredrv_ErrorStateReset();
-   hypredrv_FieldTypePositiveIntSet(&value, node);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ(value, 1);
-   hypredrv_YAMLnodeDestroy(node);
-
-   const char *values[] = {"0", "-3", ""};
-   for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
-   {
-      value = 17;
-      node  = make_node(values[i]);
-      hypredrv_ErrorStateReset();
-      hypredrv_FieldTypePositiveIntSet(&value, node);
-      ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
-      ASSERT_EQ(value, 17);
-      hypredrv_YAMLnodeDestroy(node);
-   }
-   hypredrv_ErrorStateReset();
-}
-
-static void
-test_FieldTypeArraySet_preserves_field_on_error(void)
-{
+   /* Preserves existing array on error, replaces on valid input, and supports fresh NULL */
    IntArray    *integers = hypredrv_IntArrayCreate(1);
    DoubleArray *doubles  = hypredrv_DoubleArrayCreate(1);
    ASSERT_NOT_NULL(integers);
@@ -370,18 +257,32 @@ test_FieldTypeArraySet_preserves_field_on_error(void)
    ASSERT_EQ_DOUBLE(doubles->data[0], 17.0, 0.0);
    hypredrv_YAMLnodeDestroy(bad);
 
-   YAMLnode *valid = make_node("2, 3");
+   YAMLnode *valid = make_node("0.5, 1.0, 2.5");
    hypredrv_ErrorStateReset();
-   hypredrv_FieldTypeIntArraySet(&integers, valid);
    hypredrv_FieldTypeDoubleArraySet(&doubles, valid);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ_SIZE(integers->size, 2);
-   ASSERT_EQ(integers->data[0], 2);
-   ASSERT_EQ(integers->data[1], 3);
-   ASSERT_EQ_SIZE(doubles->size, 2);
-   ASSERT_EQ_DOUBLE(doubles->data[0], 2.0, 0.0);
-   ASSERT_EQ_DOUBLE(doubles->data[1], 3.0, 0.0);
+   ASSERT_EQ_SIZE(doubles->size, 3);
+   ASSERT_EQ_DOUBLE(doubles->data[0], 0.5, 1e-12);
+   ASSERT_EQ_DOUBLE(doubles->data[2], 2.5, 1e-12);
+   hypredrv_YAMLnodeDestroy(valid);
+
+   valid = make_node("1, 2, 3, 4");
+   hypredrv_FieldTypeIntArraySet(&integers, valid);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ_SIZE(integers->size, 4);
+   ASSERT_EQ(integers->data[0], 1);
+   ASSERT_EQ(integers->data[3], 4);
    hypredrv_IntArrayDestroy(&integers);
+   hypredrv_DoubleArrayDestroy(&doubles);
+
+   /* Also verify fresh NULL output pointers */
+   hypredrv_FieldTypeIntArraySet(&integers, valid);
+   ASSERT_NOT_NULL(integers);
+   ASSERT_EQ_SIZE(integers->size, 4);
+   hypredrv_IntArrayDestroy(&integers);
+   hypredrv_FieldTypeDoubleArraySet(&doubles, valid);
+   ASSERT_NOT_NULL(doubles);
+   ASSERT_EQ_SIZE(doubles->size, 4);
    hypredrv_DoubleArrayDestroy(&doubles);
    hypredrv_YAMLnodeDestroy(valid);
 }
@@ -389,23 +290,9 @@ test_FieldTypeArraySet_preserves_field_on_error(void)
 int
 main(void)
 {
-   RUN_TEST(test_FieldTypeIntSet);
-   RUN_TEST(test_FieldOffsetMapSet_widens_integer_fields);
-   RUN_TEST(test_FieldOffsetMapSet_uses_integer_parse_result);
-   RUN_TEST(test_FieldTypeIntSet_rejects_invalid_values);
-   RUN_TEST(test_FieldTypeNonNegIntSet_bounds);
-   RUN_TEST(test_FieldTypePositiveIntSet_bounds);
-   RUN_TEST(test_FieldTypeArraySet_preserves_field_on_error);
-   RUN_TEST(test_FieldOffsetMapSet_real_width);
-   RUN_TEST(test_FieldTypeDoubleSet);
-   RUN_TEST(test_FieldTypeDoubleSet_rejects_nonfinite_values);
-   RUN_TEST(test_FieldTypeCharSet);
-   RUN_TEST(test_FieldTypeStringSet);
-   RUN_TEST(test_FieldTypeStringSet_empty_when_unmapped);
-   RUN_TEST(test_FieldTypeStringSet_overlong_rejected);
-   RUN_TEST(test_FieldTypeIntArraySet);
-   RUN_TEST(test_FieldTypeStackIntArraySet);
-   RUN_TEST(test_FieldTypeDoubleArraySet);
-   RUN_TEST(test_FieldTypeNoopSet);
+   RUN_TEST(test_FieldType_integers_and_wide_offset_map);
+   RUN_TEST(test_FieldType_real_and_width);
+   RUN_TEST(test_FieldType_char_string_and_noop);
+   RUN_TEST(test_FieldType_arrays);
    return 0;
 }

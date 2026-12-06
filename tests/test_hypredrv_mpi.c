@@ -846,104 +846,86 @@ test_collective_reuse_bookkeeping_is_published_after_agreement(void)
    ASSERT_NULL(strstr(test_reuse_decision(obj->precon_reuse_state, 1).summary,
                       "guard=solver_failure"));
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-}
 
-static void
-test_collective_reuse_does_not_publish_failed_bad_decisions(void)
-{
-   int rank = 0;
-   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-   HYPREDRV_t obj    = create_distributed_test_object(NULL);
-   char      *argv[] = {
-      "general:\n  statistics: off\n  exec_policy: host\n"
-           "solver: pcg\npreconditioner:\n  reuse:\n    type: adaptive\n    guards:\n"
-           "      max_iteration_ratio: -1\n      bad_decisions_to_rebuild: 2\n"
-           "  amg:\n    print_level: 0\n"};
-   ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
-   PreconReuseObservation observation = {
-      .system_index = 1, .iters = 1, .solve_succeeded = 1};
-   hypredrv_PreconReuseStateRecordObservation(obj->precon_reuse_state, &observation);
-   observation.system_index = 2;
-   hypredrv_PreconReuseStateRecordObservation(obj->precon_reuse_state, &observation);
-   observation.system_index = 3;
-   observation.iters        = 1000;
-   hypredrv_PreconReuseStateRecordObservation(obj->precon_reuse_state, &observation);
-   for (int phase = PRECON_REUSE_CREATE; phase <= PRECON_REUSE_DESTROY; phase++)
-   {
-      if (rank == 1) hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      ASSERT_FALSE(hypredrv_PreconReuseDecide(obj, (PreconReusePhase)phase));
-      ASSERT_EQ(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
-      hypredrv_ErrorStateReset();
-   }
    /* A rejected peer-wide decision must not count toward the bad-decision limit. */
-   int                 next_system = obj->stats->ls_counter + 1;
-   PreconReuseDecision decision =
-      test_reuse_decision(obj->precon_reuse_state, next_system);
-   ASSERT_FALSE(decision.should_rebuild);
-   ASSERT_NOT_NULL(strstr(decision.summary, "status=hold"));
-   decision = test_reuse_decision(obj->precon_reuse_state, next_system + 1);
-   ASSERT_TRUE(decision.should_rebuild);
-   ASSERT_NOT_NULL(strstr(decision.summary, "status=rebuild"));
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   {
+      HYPREDRV_t bobj   = create_distributed_test_object(NULL);
+      char      *bargv[] = {
+         "general:\n  statistics: off\n  exec_policy: host\n"
+         "solver: pcg\npreconditioner:\n  reuse:\n    type: adaptive\n    guards:\n"
+         "      max_iteration_ratio: -1\n      bad_decisions_to_rebuild: 2\n"
+         "  amg:\n    print_level: 0\n"};
+      ASSERT_EQ(HYPREDRV_InputArgsParse(1, bargv, bobj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverCreate(bobj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverSetup(bobj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverApply(bobj), ERROR_NONE);
+      PreconReuseObservation obs = {.system_index = 1, .iters = 1, .solve_succeeded = 1};
+      hypredrv_PreconReuseStateRecordObservation(bobj->precon_reuse_state, &obs);
+      obs.system_index = 2;
+      hypredrv_PreconReuseStateRecordObservation(bobj->precon_reuse_state, &obs);
+      obs.system_index = 3;
+      obs.iters        = 1000;
+      hypredrv_PreconReuseStateRecordObservation(bobj->precon_reuse_state, &obs);
+      for (int phase = PRECON_REUSE_CREATE; phase <= PRECON_REUSE_DESTROY; phase++)
+      {
+         if (rank == 1) hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+         ASSERT_FALSE(hypredrv_PreconReuseDecide(bobj, (PreconReusePhase)phase));
+         ASSERT_EQ(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
+         hypredrv_ErrorStateReset();
+      }
+      int                 next_sys = bobj->stats->ls_counter + 1;
+      PreconReuseDecision decision = test_reuse_decision(bobj->precon_reuse_state, next_sys);
+      ASSERT_FALSE(decision.should_rebuild);
+      ASSERT_NOT_NULL(strstr(decision.summary, "status=hold"));
+      decision = test_reuse_decision(bobj->precon_reuse_state, next_sys + 1);
+      ASSERT_TRUE(decision.should_rebuild);
+      ASSERT_NOT_NULL(strstr(decision.summary, "status=rebuild"));
+      ASSERT_EQ(HYPREDRV_Destroy(&bobj), ERROR_NONE);
+   }
 }
 
 static void
-test_PreconSetup_synchronizes_rank_local_hypre_error(void)
+test_rank_local_hypre_error_sync(void)
 {
-   HYPREDRV_t obj = create_distributed_test_object(NULL);
-   ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
+   /* PreconSetup synchronizes rank-local HYPRE error */
+   {
+      HYPREDRV_t obj = create_distributed_test_object(NULL);
+      ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
+      inject_rank_local_hypre_error(1);
+      assert_collective_hypre_failure(HYPREDRV_PreconSetup(obj));
+      ASSERT_FALSE(obj->precon_is_setup);
+      hypredrv_ErrorStateReset();
+      HYPRE_ClearAllErrors();
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   }
 
-   inject_rank_local_hypre_error(1);
-   uint32_t code = HYPREDRV_PreconSetup(obj);
-   assert_collective_hypre_failure(code);
-   ASSERT_FALSE(((struct hypredrv_struct *)obj)->precon_is_setup);
+   /* LinearSolverSetup synchronizes rank-local HYPRE error */
+   {
+      HYPREDRV_t obj = create_distributed_test_object(NULL);
+      ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+      inject_rank_local_hypre_error(0);
+      assert_collective_hypre_failure(HYPREDRV_LinearSolverSetup(obj));
+      ASSERT_FALSE(obj->precon_is_setup);
+      hypredrv_ErrorStateReset();
+      HYPRE_ClearAllErrors();
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   }
 
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-}
-
-static void
-test_LinearSolverSetup_synchronizes_rank_local_hypre_error(void)
-{
-   HYPREDRV_t obj = create_distributed_test_object(NULL);
-   ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
-
-   inject_rank_local_hypre_error(0);
-   uint32_t code = HYPREDRV_LinearSolverSetup(obj);
-   assert_collective_hypre_failure(code);
-   ASSERT_FALSE(((struct hypredrv_struct *)obj)->precon_is_setup);
-
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-}
-
-static void
-test_reused_precon_remains_setup_after_solver_setup_error(void)
-{
-   HYPREDRV_t obj = create_distributed_test_object(NULL);
-   ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
-
-   struct hypredrv_struct *state = (struct hypredrv_struct *)obj;
-   ASSERT_TRUE(state->precon_is_setup);
-
-   /* With no timestep metadata this policy reuses the already-setup
-    * preconditioner, while the outer solver setup still executes. */
-   state->iargs->precon_reuse.enabled      = 1;
-   state->iargs->precon_reuse.per_timestep = 1;
-   inject_rank_local_hypre_error(0);
-   uint32_t code = HYPREDRV_LinearSolverSetup(obj);
-   assert_collective_hypre_failure(code);
-   ASSERT_TRUE(state->precon_is_setup);
-
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   /* Reused precon stays marked setup after outer solver setup error */
+   {
+      HYPREDRV_t obj = create_distributed_test_object(NULL);
+      ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
+      ASSERT_TRUE(obj->precon_is_setup);
+      obj->iargs->precon_reuse.enabled      = 1;
+      obj->iargs->precon_reuse.per_timestep = 1;
+      inject_rank_local_hypre_error(0);
+      assert_collective_hypre_failure(HYPREDRV_LinearSolverSetup(obj));
+      ASSERT_TRUE(obj->precon_is_setup);
+      hypredrv_ErrorStateReset();
+      HYPRE_ClearAllErrors();
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   }
 }
 
 #if HYPRE_CHECK_MIN_VERSION(30100, 0)
@@ -1209,68 +1191,96 @@ test_scaled_setup_preserves_local_handle_registration(void)
       ASSERT_EQ_DOUBLE(values[1], -1.0, 1e-12);
       ASSERT_EQ(HYPRE_IJMatrixDestroy(matrices[i]), 0);
    }
-}
 
-static void
-test_scaled_setup_restores_system_after_rank_local_hypre_error(void)
-{
-   HYPREDRV_t obj = create_distributed_test_object("rhs_l2");
-   ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+   /* Scaled setup failure restores borrowed system */
+   {
+      HYPREDRV_t sobj = create_distributed_test_object("rhs_l2");
+      ASSERT_EQ(HYPREDRV_LinearSolverCreate(sobj), ERROR_NONE);
+      inject_rank_local_hypre_error(0);
+      assert_collective_hypre_failure(HYPREDRV_LinearSolverSetup(sobj));
+      ASSERT_FALSE(sobj->precon_is_setup);
+      ASSERT_TRUE(!sobj->scaling_ctx || !hypredrv_ScalingIsApplied(sobj->scaling_ctx));
+      assert_local_system_restored(sobj);
+      hypredrv_ErrorStateReset();
+      HYPRE_ClearAllErrors();
+      ASSERT_EQ(HYPREDRV_Destroy(&sobj), ERROR_NONE);
+   }
 
-   inject_rank_local_hypre_error(0);
-   uint32_t code = HYPREDRV_LinearSolverSetup(obj);
-   assert_collective_hypre_failure(code);
+   /* Scaled solve failure restores borrowed system */
+   {
+      HYPREDRV_t sobj = create_distributed_test_object("rhs_l2");
+      ASSERT_EQ(HYPREDRV_LinearSolverCreate(sobj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverSetup(sobj), ERROR_NONE);
+      ASSERT_FALSE(hypredrv_ScalingIsApplied(sobj->scaling_ctx));
+      inject_rank_local_hypre_error(0);
+      assert_collective_hypre_failure(HYPREDRV_LinearSolverApply(sobj));
+      ASSERT_FALSE(hypredrv_ScalingIsApplied(sobj->scaling_ctx));
+      assert_local_system_restored(sobj);
+      hypredrv_ErrorStateReset();
+      HYPRE_ClearAllErrors();
+      ASSERT_EQ(HYPREDRV_Destroy(&sobj), ERROR_NONE);
+   }
 
-   struct hypredrv_struct *state = (struct hypredrv_struct *)obj;
-   ASSERT_FALSE(state->precon_is_setup);
-   ASSERT_TRUE(!state->scaling_ctx || !hypredrv_ScalingIsApplied(state->scaling_ctx));
-   assert_local_system_restored(obj);
+   /* Rank-local dofmap size mismatch fails scaling setup collectively */
+   {
+      HYPREDRV_t dobj    = create_distributed_test_object("dofmap_mag");
+      int        dofs[2] = {0, 0};
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(dobj, (rank == 1) ? 2 : 1, dofs), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverCreate(dobj), ERROR_NONE);
+      ASSERT_NE(HYPREDRV_LinearSolverSetup(dobj), ERROR_NONE);
+      hypredrv_ErrorStateReset();
+      HYPRE_ClearAllErrors();
+      ASSERT_EQ(HYPREDRV_Destroy(&dobj), ERROR_NONE);
+   }
 
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-}
+   /* Scaling preparation rejects rank-local errors collectively */
+   {
+      HYPREDRV_t   pobj = create_distributed_test_object(NULL);
+      Scaling_args sargs;
+      hypredrv_ScalingSetDefaultArgs(&sargs);
+      sargs.enabled        = 1;
+      Scaling_context *ctx = NULL;
+      ASSERT_TRUE(hypredrv_ScalingPrepare(pobj->comm, &sargs, &ctx, pobj->mat_A.handle,
+                                          pobj->vec_b.handle, NULL));
+      Scaling_context *orig  = ctx;
+      IntArray        *dmap  = NULL;
+      hypredrv_IntArrayBuild(pobj->comm, 1, &label, &dmap);
+      DoubleArray *dvals = hypredrv_DoubleArrayCreate(1);
 
-static void
-test_scaled_solve_restores_system_after_rank_local_hypre_error(void)
-{
-   HYPREDRV_t obj = create_distributed_test_object("rhs_l2");
-   ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
-
-   struct hypredrv_struct *state = (struct hypredrv_struct *)obj;
-   ASSERT_FALSE(hypredrv_ScalingIsApplied(state->scaling_ctx));
-
-   inject_rank_local_hypre_error(0);
-   uint32_t code = HYPREDRV_LinearSolverApply(obj);
-   assert_collective_hypre_failure(code);
-   ASSERT_FALSE(hypredrv_ScalingIsApplied(state->scaling_ctx));
-   assert_local_system_restored(obj);
-
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-}
-
-/* A dofmap that is invalid on one rank only must fail setup on every rank
- * instead of leaving the others blocked in the scaling collectives. */
-static void
-test_dofmap_scaling_rank_local_size_mismatch_fails_collectively(void)
-{
-   int rank = 0;
-   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-
-   HYPREDRV_t obj     = create_distributed_test_object("dofmap_mag");
-   int        dofs[2] = {0, 0};
-   ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, (rank == 1) ? 2 : 1, dofs), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
-
-   uint32_t code = HYPREDRV_LinearSolverSetup(obj);
-   ASSERT_TRUE(code != ERROR_NONE);
-
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+      for (int failure = 0; failure < 5; failure++)
+      {
+         sargs.enabled = failure == 0 && rank == 0 ? 0 : 1;
+         sargs.type    = failure == 1 && rank == 1 ? SCALING_DOFMAP_MAG : SCALING_RHS_L2;
+         if (failure == 3) sargs.type = SCALING_DOFMAP_CUSTOM;
+         sargs.custom_values = dvals;
+         dvals->data[0]      = rank ? 1.0 : 0.0;
+         if (failure == 4)
+         {
+            if (!rank)
+               hypredrv_ScalingApplyToSystem(ctx, pobj->mat_A.handle, pobj->mat_A.handle,
+                                             pobj->vec_b.handle, pobj->vec_x.handle);
+            sargs.enabled = 0;
+         }
+         ASSERT_FALSE(hypredrv_ScalingPrepare(
+            pobj->comm, &sargs, &ctx, pobj->mat_A.handle,
+            failure == 2 && !rank ? NULL : pobj->vec_b.handle, dmap));
+         uint32_t code = hypredrv_ErrorCodeGet(), low = 0, high = 0;
+         MPI_Allreduce(&code, &low, 1, MPI_UINT32_T, MPI_MIN, pobj->comm);
+         MPI_Allreduce(&code, &high, 1, MPI_UINT32_T, MPI_MAX, pobj->comm);
+         ASSERT_EQ_U32(low, high);
+         ASSERT_NE(code, ERROR_NONE);
+         ASSERT_PTR_EQ(ctx, orig);
+         hypredrv_ErrorStateReset();
+         HYPRE_ClearAllErrors();
+         hypredrv_ScalingUndoOnSystem(ctx);
+         ASSERT_FALSE(hypredrv_ScalingIsApplied(ctx));
+      }
+      assert_local_system_restored(pobj);
+      hypredrv_ScalingContextDestroy(&ctx);
+      hypredrv_DoubleArrayDestroy(&dvals);
+      hypredrv_IntArrayDestroy(&dmap);
+      ASSERT_EQ(HYPREDRV_Destroy(&pobj), ERROR_NONE);
+   }
 }
 #endif
 
@@ -1845,52 +1855,49 @@ test_precon_operator_preflight_is_collective(void)
       HYPRE_IJMatrixDestroy(shell);
    }
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-}
 
-static void
-test_nested_setup_preflight_is_collective(void)
-{
-   int rank = 0;
-   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-   HYPREDRV_t obj = create_distributed_test_object(NULL);
-   void *matrix = NULL, *rhs = NULL, *solution = NULL;
-   HYPRE_IJMatrixGetObject(obj->mat_A.handle, &matrix);
-   HYPRE_IJVectorGetObject(obj->vec_b.handle, &rhs);
-   HYPRE_IJVectorGetObject(obj->vec_x.handle, &solution);
-   for (int use_precon = 0; use_precon <= 1; use_precon++)
+   /* Nested Krylov setup preflight is collective */
    {
-      for (solver_t method = SOLVER_PCG; method <= SOLVER_BICGSTAB; method++)
+      HYPREDRV_t nobj = create_distributed_test_object(NULL);
+      void *matrix = NULL, *rhs = NULL, *solution = NULL;
+      HYPRE_IJMatrixGetObject(nobj->mat_A.handle, &matrix);
+      HYPRE_IJVectorGetObject(nobj->vec_b.handle, &rhs);
+      HYPRE_IJVectorGetObject(nobj->vec_x.handle, &solution);
+      for (int use_precon = 0; use_precon <= 1; use_precon++)
       {
-         NestedKrylov_args args;
-         hypredrv_NestedKrylovSetDefaultArgs(&args);
-         args.is_set        = 1;
-         args.solver_method = method;
-         hypredrv_SolverArgsSetDefaultsForMethod(method, &args.solver);
-         args.has_precon = use_precon;
-         if (use_precon)
+         for (solver_t method = SOLVER_PCG; method <= SOLVER_BICGSTAB; method++)
          {
-            args.precon_method = PRECON_BOOMERAMG;
-            hypredrv_PreconArgsSetDefaultsForMethod(args.precon_method, &args.precon);
+            NestedKrylov_args args;
+            hypredrv_NestedKrylovSetDefaultArgs(&args);
+            args.is_set        = 1;
+            args.solver_method = method;
+            hypredrv_SolverArgsSetDefaultsForMethod(method, &args.solver);
+            args.has_precon = use_precon;
+            if (use_precon)
+            {
+               args.precon_method = PRECON_BOOMERAMG;
+               hypredrv_PreconArgsSetDefaultsForMethod(args.precon_method, &args.precon);
+            }
+            ASSERT_TRUE(hypredrv_NestedKrylovCreate(MPI_COMM_WORLD, &args, NULL, NULL));
+            ASSERT_FALSE(hypredrv_ErrorCodeActive());
+            ASSERT_NOT_NULL(args.runtime);
+            ASSERT_NE(hypredrv_NestedKrylovSetup((HYPRE_Solver)&args,
+                                                 rank ? (HYPRE_Matrix)matrix : NULL,
+                                                 (HYPRE_Vector)rhs, (HYPRE_Vector)solution),
+                      0);
+            ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+            ASSERT_FALSE(args.base.is_setup);
+            hypredrv_ErrorStateReset();
+            ASSERT_NE(hypredrv_NestedKrylovSolve((HYPRE_Solver)&args, (HYPRE_Matrix)matrix,
+                                                 (HYPRE_Vector)rhs, (HYPRE_Vector)solution),
+                      0);
+            ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+            hypredrv_ErrorStateReset();
+            hypredrv_NestedKrylovDestroy(&args);
          }
-         ASSERT_TRUE(hypredrv_NestedKrylovCreate(MPI_COMM_WORLD, &args, NULL, NULL));
-         ASSERT_FALSE(hypredrv_ErrorCodeActive());
-         ASSERT_NOT_NULL(args.runtime);
-         ASSERT_NE(hypredrv_NestedKrylovSetup((HYPRE_Solver)&args,
-                                              rank ? (HYPRE_Matrix)matrix : NULL,
-                                              (HYPRE_Vector)rhs, (HYPRE_Vector)solution),
-                   0);
-         ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-         ASSERT_FALSE(args.base.is_setup);
-         hypredrv_ErrorStateReset();
-         ASSERT_NE(hypredrv_NestedKrylovSolve((HYPRE_Solver)&args, (HYPRE_Matrix)matrix,
-                                              (HYPRE_Vector)rhs, (HYPRE_Vector)solution),
-                   0);
-         ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-         hypredrv_ErrorStateReset();
-         hypredrv_NestedKrylovDestroy(&args);
       }
+      ASSERT_EQ(HYPREDRV_Destroy(&nobj), ERROR_NONE);
    }
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 }
 
 static void
@@ -1954,140 +1961,183 @@ test_independent_self_solve_and_recycled_log_comm(void)
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
    MPI_Barrier(MPI_COMM_WORLD);
-}
 
-static void
-test_rank_local_schedule_error_is_collective(void)
-{
-   int rank = 0;
-   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-   HYPREDRV_t obj = NULL;
-   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_WORLD, &obj), ERROR_NONE);
-   char path[256];
-   test_scratch_path(path, sizeof(path), "hypredrive-schedule-mpi-XXXXXX");
-   int  fd     = mkstemp(path);
-   ASSERT_TRUE(fd >= 0);
-   FILE *fp = fdopen(fd, "w");
-   ASSERT_NOT_NULL(fp);
-   fputs(rank == 0 ? "1\n0 0\n" : "0\n", fp);
-   fclose(fp);
-   char yaml[512];
-   snprintf(yaml, sizeof(yaml),
-            "general:\n  statistics: on\nlinear_system:\n  timestep_filename: %s\n",
-            path);
-   char    *argv[] = {yaml};
-   uint32_t code   = HYPREDRV_InputArgsParse(1, argv, obj);
-   uint32_t low = 0, high = 0;
-   MPI_Allreduce(&code, &low, 1, MPI_UINT32_T, MPI_MIN, MPI_COMM_WORLD);
-   MPI_Allreduce(&code, &high, 1, MPI_UINT32_T, MPI_MAX, MPI_COMM_WORLD);
-   ASSERT_NE(low, ERROR_NONE);
-   ASSERT_EQ_U32(low, high);
-   unlink(path);
-   hypredrv_ErrorStateReset();
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-}
-
-static void
-test_tagged_reduction_with_empty_rank(void)
-{
-#if HYPRE_CHECK_MIN_VERSION(30000, 0) && !defined(HYPRE_USING_GPU)
-   int rank = 0, nprocs = 1;
-   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
-   HYPREDRV_t obj = NULL;
-   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_WORLD, &obj), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
-   char *argv[] = {"solver:\n  gmres:\n    print_level: 3\npreconditioner: amg\n"};
-   ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
-   HYPRE_IJVector rhs = NULL;
-   HYPRE_BigInt lower = rank ? rank - 1 : 0, upper = rank - 1;
-   ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_WORLD, lower, upper, &rhs), 0);
-   ASSERT_EQ(HYPRE_IJVectorSetObjectType(rhs, HYPRE_PARCSR), 0);
-   ASSERT_EQ(HYPRE_IJVectorInitialize(rhs), 0);
-   ASSERT_EQ(HYPRE_IJVectorAssemble(rhs), 0);
-   void *object = NULL;
-   ASSERT_EQ(HYPRE_IJVectorGetObject(rhs, &object), 0);
-   ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)object, 1.0), 0);
-   ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)rhs), ERROR_NONE);
-   int label = 1;
-   ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, rank ? 1 : 0, rank ? &label : NULL), ERROR_NONE);
-   ASSERT_EQ(hypredrv_VectorTagsSet(obj), ERROR_NONE);
-   ASSERT_NOT_NULL(obj->vector_tags);
-   HYPRE_Int num_tags = 0;
-   HYPRE_Complex *norms = NULL;
-   ASSERT_EQ(hypre_ParVectorInnerProdTagged((hypre_ParVector *)object,
-              (hypre_ParVector *)object, &num_tags, &norms), 0);
-   ASSERT_EQ(num_tags, 2);
-   ASSERT_NOT_NULL(norms);
-   ASSERT_EQ_DOUBLE(norms[0], (double)(nprocs - 1), 1e-12);
-   hypre_TFree(norms, HYPRE_MEMORY_HOST);
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-   ASSERT_NULL(hypre_ParVectorTags((hypre_ParVector *)object));
-   HYPRE_IJVectorDestroy(rhs);
-#endif
-}
-
-#if HYPRE_CHECK_MIN_VERSION(30000, 0)
-static void
-test_scaling_preparation_rejects_rank_local_errors_collectively(void)
-{
-   HYPREDRV_t obj  = create_distributed_test_object(NULL);
-   int        rank = 0;
-   MPI_Comm_rank(obj->comm, &rank);
-   Scaling_args args;
-   hypredrv_ScalingSetDefaultArgs(&args);
-   args.enabled         = 1;
-   Scaling_context *ctx = NULL;
-   ASSERT_TRUE(hypredrv_ScalingPrepare(obj->comm, &args, &ctx, obj->mat_A.handle,
-                                       obj->vec_b.handle, NULL));
-   Scaling_context *original = ctx;
-   const int        label    = 0;
-   IntArray        *dofmap   = NULL;
-   hypredrv_IntArrayBuild(obj->comm, 1, &label, &dofmap);
-   DoubleArray *values = hypredrv_DoubleArrayCreate(1);
-
-   for (int failure = 0; failure < 5; failure++)
+   /* Rank-local timestep schedule error is collective */
    {
-      args.enabled = failure == 0 && rank == 0 ? 0 : 1;
-      args.type    = failure == 1 && rank == 1 ? SCALING_DOFMAP_MAG : SCALING_RHS_L2;
-      if (failure == 3) args.type = SCALING_DOFMAP_CUSTOM;
-      args.custom_values = values;
-      values->data[0]    = rank ? 1.0 : 0.0;
-      if (failure == 4)
-      {
-         if (!rank)
-            hypredrv_ScalingApplyToSystem(ctx, obj->mat_A.handle, obj->mat_A.handle,
-                                          obj->vec_b.handle, obj->vec_x.handle);
-         args.enabled = 0;
-      }
-      ASSERT_FALSE(hypredrv_ScalingPrepare(
-         obj->comm, &args, &ctx, obj->mat_A.handle,
-         failure == 2 && !rank ? NULL : obj->vec_b.handle, dofmap));
-      uint32_t code = hypredrv_ErrorCodeGet(), low = 0, high = 0;
-      MPI_Allreduce(&code, &low, 1, MPI_UINT32_T, MPI_MIN, obj->comm);
-      MPI_Allreduce(&code, &high, 1, MPI_UINT32_T, MPI_MAX, obj->comm);
+      HYPREDRV_t obj = NULL;
+      ASSERT_EQ(HYPREDRV_Create(MPI_COMM_WORLD, &obj), ERROR_NONE);
+      char path[256];
+      test_scratch_path(path, sizeof(path), "hypredrive-schedule-mpi-XXXXXX");
+      int fd = mkstemp(path);
+      ASSERT_TRUE(fd >= 0);
+      FILE *fp = fdopen(fd, "w");
+      ASSERT_NOT_NULL(fp);
+      fputs(rank == 0 ? "1\n0 0\n" : "0\n", fp);
+      fclose(fp);
+      char yaml[512];
+      snprintf(yaml, sizeof(yaml),
+               "general:\n  statistics: on\nlinear_system:\n  timestep_filename: %s\n", path);
+      char    *argv[] = {yaml};
+      uint32_t code   = HYPREDRV_InputArgsParse(1, argv, obj);
+      uint32_t low = 0, high = 0;
+      MPI_Allreduce(&code, &low, 1, MPI_UINT32_T, MPI_MIN, MPI_COMM_WORLD);
+      MPI_Allreduce(&code, &high, 1, MPI_UINT32_T, MPI_MAX, MPI_COMM_WORLD);
+      ASSERT_NE(low, ERROR_NONE);
       ASSERT_EQ_U32(low, high);
-      ASSERT_NE(code, ERROR_NONE);
-      ASSERT_PTR_EQ(ctx, original);
+      unlink(path);
       hypredrv_ErrorStateReset();
-      HYPRE_ClearAllErrors();
-      hypredrv_ScalingUndoOnSystem(ctx);
-      ASSERT_FALSE(hypredrv_ScalingIsApplied(ctx));
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
-   HYPRE_BigInt  row   = rank;
-   HYPRE_Int     ncols = 1;
-   HYPRE_Complex value = 0.0;
-   ASSERT_EQ(HYPRE_IJMatrixGetValues(obj->mat_A.handle, 1, &ncols, &row, &row, &value),
-             0);
-   ASSERT_EQ_DOUBLE(value, 2.0, TEST_REAL_TOL);
-   ASSERT_EQ(get_test_ijvector_values(obj->vec_b.handle, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 1.0, TEST_REAL_TOL);
-   hypredrv_ScalingContextDestroy(&ctx);
-   hypredrv_DoubleArrayDestroy(&values);
-   hypredrv_IntArrayDestroy(&dofmap);
-   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-}
+
+#if HYPRE_CHECK_MIN_VERSION(30000, 0) && !defined(HYPRE_USING_GPU)
+   /* Tagged vector reduction with an empty rank */
+   {
+      HYPREDRV_t obj = NULL;
+      ASSERT_EQ(HYPREDRV_Create(MPI_COMM_WORLD, &obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+      char *argv[] = {"solver:\n  gmres:\n    print_level: 3\npreconditioner: amg\n"};
+      ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
+      HYPRE_IJVector rhs = NULL;
+      HYPRE_BigInt   lower = rank ? rank - 1 : 0, upper = rank - 1;
+      ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_WORLD, lower, upper, &rhs), 0);
+      ASSERT_EQ(HYPRE_IJVectorSetObjectType(rhs, HYPRE_PARCSR), 0);
+      ASSERT_EQ(HYPRE_IJVectorInitialize(rhs), 0);
+      ASSERT_EQ(HYPRE_IJVectorAssemble(rhs), 0);
+      void *object = NULL;
+      ASSERT_EQ(HYPRE_IJVectorGetObject(rhs, &object), 0);
+      ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)object, 1.0), 0);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)rhs), ERROR_NONE);
+      int label = 1;
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, rank ? 1 : 0, rank ? &label : NULL), ERROR_NONE);
+      ASSERT_EQ(hypredrv_VectorTagsSet(obj), ERROR_NONE);
+      ASSERT_NOT_NULL(obj->vector_tags);
+      HYPRE_Int      num_tags = 0;
+      HYPRE_Complex *norms    = NULL;
+      ASSERT_EQ(hypre_ParVectorInnerProdTagged((hypre_ParVector *)object,
+                                               (hypre_ParVector *)object, &num_tags, &norms),
+                0);
+      ASSERT_EQ(num_tags, 2);
+      ASSERT_NOT_NULL(norms);
+      ASSERT_EQ_DOUBLE(norms[0], (double)(size - 1), 1e-12);
+      hypre_TFree(norms, HYPRE_MEMORY_HOST);
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+      ASSERT_NULL(hypre_ParVectorTags((hypre_ParVector *)object));
+      HYPRE_IJVectorDestroy(rhs);
+   }
 #endif
+}
+
+static int
+file_count_substr_mpi(const char *path, const char *needle)
+{
+   FILE *fp = fopen(path, "r");
+   if (!fp) return 0;
+
+   int    count      = 0;
+   size_t needle_len = strlen(needle);
+   char   line[1024];
+   while (fgets(line, sizeof(line), fp))
+   {
+      const char *pos = line;
+      while ((pos = strstr(pos, needle)) != NULL)
+      {
+         count++;
+         pos += needle_len;
+      }
+   }
+   fclose(fp);
+   return count;
+}
+
+static int
+path_join2_mpi(char *out, size_t out_size, const char *left, const char *right)
+{
+   if (!out || out_size == 0 || !left || !right) return 0;
+   int written = snprintf(out, out_size, "%s/%s", left, right);
+   return written >= 0 && (size_t)written < out_size;
+}
+
+static void
+test_dump_dir_is_shared_across_ranks(void)
+{
+   int                myid = 0, nprocs = 0;
+   char               outdir[PATH_MAX] = {0};
+   LS_args            args;
+   IntArray          *dofmap = NULL;
+   PrintSystemContext ctx;
+
+   MPI_Comm_rank(MPI_COMM_WORLD, &myid);
+   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+
+   if (myid == 0)
+   {
+      test_scratch_path(outdir, sizeof(outdir), "hypredrive_dump_mpi");
+   }
+   MPI_Bcast(outdir, (int)sizeof(outdir), MPI_CHAR, 0, MPI_COMM_WORLD);
+
+   hypredrv_LinearSystemSetDefaultArgs(&args);
+   args.print_system.enabled    = 1;
+   args.print_system.type       = PRINT_SYSTEM_TYPE_ALL;
+   args.print_system.stage_mask = PRINT_SYSTEM_STAGE_BUILD_BIT;
+   args.print_system.artifacts =
+      PRINT_SYSTEM_ARTIFACT_DOFMAP | PRINT_SYSTEM_ARTIFACT_METADATA;
+   ASSERT_TRUE(strlen(outdir) < sizeof(args.print_system.output_dir));
+   memcpy(args.print_system.output_dir, outdir, strlen(outdir) + 1);
+   args.print_system.overwrite = 0;
+
+   int dm[2] = {myid, myid + 10};
+   hypredrv_IntArrayBuild(MPI_COMM_WORLD, 2, dm, &dofmap);
+
+   memset(&ctx, 0, sizeof(ctx));
+   ctx.stage          = PRINT_SYSTEM_STAGE_BUILD;
+   ctx.system_index   = 4;
+   ctx.timestep_index = 2;
+   ctx.stats_ls_id    = 4;
+   for (int level = 0; level < STATS_MAX_LEVELS; level++)
+   {
+      ctx.level_ids[level] = -1;
+   }
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_LinearSystemDumpScheduled(MPI_COMM_WORLD, &args, NULL, NULL, NULL, NULL,
+                                      NULL, NULL, dofmap, &ctx, "obj-mpi");
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   if (myid == 0)
+   {
+      char object_dir[PATH_MAX], dump_dir[PATH_MAX], metadata_file[PATH_MAX];
+      char systems_index[PATH_MAX], unexpected_dir[PATH_MAX];
+
+      ASSERT_TRUE(path_join2_mpi(object_dir, sizeof(object_dir), outdir, "obj-mpi"));
+      ASSERT_TRUE(path_join2_mpi(dump_dir, sizeof(dump_dir), object_dir, "ls_00000"));
+      ASSERT_TRUE(
+         path_join2_mpi(metadata_file, sizeof(metadata_file), dump_dir, "metadata.txt"));
+      ASSERT_TRUE(path_join2_mpi(systems_index, sizeof(systems_index), object_dir,
+                                 "systems_index.txt"));
+      ASSERT_TRUE(
+         path_join2_mpi(unexpected_dir, sizeof(unexpected_dir), object_dir, "ls_00001"));
+
+      ASSERT_TRUE(access(metadata_file, F_OK) == 0);
+      ASSERT_TRUE(access(systems_index, F_OK) == 0);
+      ASSERT_TRUE(access(unexpected_dir, F_OK) != 0);
+      ASSERT_EQ(file_count_substr_mpi(systems_index, "ls_00000"), 1);
+
+      for (int rank = 0; rank < nprocs; rank++)
+      {
+         char rank_leaf[32], dofmap_file[PATH_MAX];
+         snprintf(rank_leaf, sizeof(rank_leaf), "dofmap.out.%05d", rank);
+         ASSERT_TRUE(
+            path_join2_mpi(dofmap_file, sizeof(dofmap_file), dump_dir, rank_leaf));
+         ASSERT_TRUE(access(dofmap_file, F_OK) == 0);
+      }
+   }
+
+   MPI_Barrier(MPI_COMM_WORLD);
+   hypredrv_IntArrayDestroy(&dofmap);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+   MPI_Barrier(MPI_COMM_WORLD);
+}
 
 int
 main(int argc, char **argv)
@@ -2099,39 +2149,30 @@ main(int argc, char **argv)
    MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
    if (nprocs >= 2)
    {
+      RUN_TEST(test_dump_dir_is_shared_across_ranks);
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
       RUN_TEST(test_mtx_matrix_is_partitioned_across_ranks);
 #endif
       RUN_TEST(test_configured_construction_errors_are_collective);
-      RUN_TEST(test_tagged_reduction_with_empty_rank);
-   RUN_TEST(test_independent_self_solve_and_recycled_log_comm);
-      RUN_TEST(test_rank_local_schedule_error_is_collective);
+      RUN_TEST(test_independent_self_solve_and_recycled_log_comm);
       RUN_TEST(test_mgr_short_marker_storage_fails_collectively);
       RUN_TEST(test_nested_frelax_creation_is_collective);
       RUN_TEST(test_coarse_replacement_preserves_all_ranks_on_rejection);
       RUN_TEST(test_grelax_replacement_preserves_the_live_hierarchy);
       RUN_TEST(test_frelax_admission_preserves_the_live_hierarchy);
       RUN_TEST(test_precon_operator_preflight_is_collective);
-      RUN_TEST(test_nested_setup_preflight_is_collective);
-      RUN_TEST(test_PreconSetup_synchronizes_rank_local_hypre_error);
+      RUN_TEST(test_rank_local_hypre_error_sync);
       RUN_TEST(test_preconditioner_creation_recovers_rank_local_missing_handle);
       RUN_TEST(test_default_solution_creation_preserves_configured_peers);
       RUN_TEST(test_configured_matrix_ingress_is_collective);
       RUN_TEST(test_solver_workflow_preflight_is_collective);
       RUN_TEST(test_rank_local_mgr_outer_solver_rejection_is_collective);
       RUN_TEST(test_collective_reuse_bookkeeping_is_published_after_agreement);
-      RUN_TEST(test_collective_reuse_does_not_publish_failed_bad_decisions);
-      RUN_TEST(test_LinearSolverSetup_synchronizes_rank_local_hypre_error);
-      RUN_TEST(test_reused_precon_remains_setup_after_solver_setup_error);
 #if HYPRE_CHECK_MIN_VERSION(30100, 0)
       RUN_TEST(test_scaled_frelax_rejects_rank_local_solve_inputs);
 #endif
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)
       RUN_TEST(test_scaled_setup_preserves_local_handle_registration);
-      RUN_TEST(test_scaling_preparation_rejects_rank_local_errors_collectively);
-      RUN_TEST(test_scaled_setup_restores_system_after_rank_local_hypre_error);
-      RUN_TEST(test_scaled_solve_restores_system_after_rank_local_hypre_error);
-      RUN_TEST(test_dofmap_scaling_rank_local_size_mismatch_fails_collectively);
 #endif
    }
 
