@@ -190,26 +190,11 @@ register_mpi_unit_test_case(args_mpi_2proc test_args 2 TIMEOUT 30)
 setup_test_executable(test_hypredrv_mpi test_hypredrv_mpi.c)
 register_mpi_unit_test_case(hypredrv_mpi_2proc test_hypredrv_mpi 2 TIMEOUT 30)
 
-setup_test_executable(test_setmatrix_from_csr test_setmatrix_from_csr.c)
-register_mpi_unit_test_case(setmatrix_from_csr_mpi_2proc test_setmatrix_from_csr 2 TIMEOUT 30)
+setup_test_executable(test_linsys_mpi test_linsys_mpi.c)
+register_mpi_unit_test_case(linsys_mpi_2proc test_linsys_mpi 2 TIMEOUT 30)
 
 setup_test_executable(test_containers test_containers.c)
 register_mpi_unit_test_case(containers_mpi_2proc test_containers 2 TIMEOUT 30)
-
-setup_test_executable(test_state_vectors test_state_vectors.c)
-register_mpi_unit_test_case(state_vectors_mpi_2proc test_state_vectors 2 TIMEOUT 30)
-
-setup_test_executable(test_nullspace test_nullspace.c)
-register_mpi_unit_test_case(nullspace_mpi_2proc test_nullspace 2 TIMEOUT 30)
-
-setup_test_executable(test_solution test_solution.c)
-register_mpi_unit_test_case(solution_mpi_2proc test_solution 2 TIMEOUT 30)
-
-setup_test_executable(test_aux_operators test_aux_operators.c)
-register_mpi_unit_test_case(aux_operators_mpi_2proc test_aux_operators 2 TIMEOUT 30)
-
-setup_test_executable(test_dofmap test_dofmap.c)
-register_mpi_unit_test_case(dofmap_mpi_2proc test_dofmap 2 TIMEOUT 30)
 
 if(HYPREDRV_ENABLE_EIGSPEC)
     setup_test_executable(test_eigspec_mpi test_eigspec_mpi.c)
