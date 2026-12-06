@@ -39,8 +39,9 @@ void hypredrv_LogTextBlock(int level, int mypid, const char *object_name, int ls
 const char *hypredrv_FormatLogObjectId(int object_id, char *buffer, size_t buffer_size);
 
 /* The supplied name buffer must outlive use of the returned name. */
-const char *hypredrv_ResolveLogObjectName(hypredrv_t *hypredrv, char *default_object_name,
-                                          size_t default_object_name_size);
+const char *hypredrv_ResolveLogObjectName(const hypredrv_t *hypredrv,
+                                          char             *default_object_name,
+                                          size_t            default_object_name_size);
 
 #define HYPREDRV_LOGF(_level, _mypid, _object_name, _ls_id, _fmt, ...)       \
    do                                                                        \

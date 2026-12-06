@@ -601,8 +601,8 @@ EigSpecComplexVectorsWrite(FILE *fp, int n, const double *VR_cm, const double *w
          {
             for (int i = 0; i < n; i++)
             {
-               double pair[2] = {VR_cm[i + (ev * n)],
-                                 (conjugate ? -1.0 : 1.0) * VR_cm[i + ((ev + 1) * n)]};
+               const double pair[2] = {VR_cm[i + (ev * n)], (conjugate ? -1.0 : 1.0) *
+                                                               VR_cm[i + ((ev + 1) * n)]};
                fwrite(pair, sizeof(double), 2, fp);
             }
          }
@@ -612,7 +612,7 @@ EigSpecComplexVectorsWrite(FILE *fp, int n, const double *VR_cm, const double *w
       {
          for (int i = 0; i < n; i++)
          {
-            double pair[2] = {VR_cm[i + (ev * n)], 0.0};
+            const double pair[2] = {VR_cm[i + (ev * n)], 0.0};
             fwrite(pair, sizeof(double), 2, fp);
          }
          ev++;

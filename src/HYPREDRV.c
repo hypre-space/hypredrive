@@ -60,15 +60,18 @@
    } while (0)
 
 /* Input arguments are checked at public entry points before private workflows. */
-#define HYPREDRV_CHECK_ARGS()                                      \
-   if (!hypredrv->iargs)                                           \
-   {                                                               \
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);                    \
-      hypredrv_ErrorMsgAdd("%s: input arguments not parsed (call " \
-                           "HYPREDRV_InputArgsParse first)",       \
-                           __func__);                              \
-      return hypredrv_ErrorCodeGet();                              \
-   }
+#define HYPREDRV_CHECK_ARGS()                                         \
+   do                                                                 \
+   {                                                                  \
+      if (!hypredrv->iargs)                                           \
+      {                                                               \
+         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);                    \
+         hypredrv_ErrorMsgAdd("%s: input arguments not parsed (call " \
+                              "HYPREDRV_InputArgsParse first)",       \
+                              __func__);                              \
+         return hypredrv_ErrorCodeGet();                              \
+      }                                                               \
+   } while (0)
 
 /*=============================================================================
  * Public API

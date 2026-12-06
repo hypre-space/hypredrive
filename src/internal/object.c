@@ -30,7 +30,7 @@ static RuntimeState g_runtime_state = {.next_object_id = 1};
 /* Return the registry link as well as validating the opaque handle. Destruction
  * uses the same link to unlink it without another lookup or invalid dereference. */
 static hypredrv_t **
-FindLiveObjectLink(hypredrv_t *hypredrv)
+FindLiveObjectLink(const hypredrv_t *hypredrv)
 {
    for (hypredrv_t **link = &g_runtime_state.live_head; *link; link = &(*link)->next_live)
    {
@@ -184,7 +184,7 @@ hypredrv_ObjectCheckLive(hypredrv_t *hypredrv)
 }
 
 void
-hypredrv_ObjectApplyRuntimeSettings(hypredrv_t *hypredrv)
+hypredrv_ObjectApplyRuntimeSettings(const hypredrv_t *hypredrv)
 {
    if (!hypredrv->iargs) /* GCOVR_EXCL_BR_LINE */
    {
@@ -330,8 +330,8 @@ hypredrv_ObjectPrintStats(hypredrv_t *hypredrv, int print_level)
    fclose(stream);
 }
 
-void
-hypredrv_ObjectDumpLinearSystem(hypredrv_t *hypredrv, int stage)
+static void
+ObjectDumpLinearSystem(hypredrv_t *hypredrv, int stage)
 {
    PrintSystemContext ctx = {0};
    ctx.stage              = stage;
@@ -431,10 +431,7 @@ DestroyLiveObject(hypredrv_t **live_link)
    hypredrv_ObjectDestroySolvers(hypredrv);
 
    hypredrv_VectorTagsClear(hypredrv);
-   if (hypredrv->scaling_ctx)
-   {
-      hypredrv_ScalingContextDestroy(&hypredrv->scaling_ctx);
-   }
+   hypredrv_ScalingContextDestroy(&hypredrv->scaling_ctx);
    hypredrv_MatrixSlotRelease(&hypredrv->mat_M);
    hypredrv->precmat_sequence_cache_args = NULL;
    hypredrv_MatrixSlotRelease(&hypredrv->mat_A);
@@ -689,7 +686,7 @@ hypredrv_ObjectDestroy(hypredrv_t **hypredrv_ptr)
  * execution preparation and scaling/reuse cleanup. Diagnostics are preserved. */
 
 static void
-RequireSolverArguments(hypredrv_t *hypredrv)
+RequireSolverArguments(const hypredrv_t *hypredrv)
 {
    if (!hypredrv->iargs)
    {
@@ -1025,7 +1022,7 @@ hypredrv_ObjectLinearSystemBuild(hypredrv_t *hypredrv)
    }
    hypredrv_HypreConsumeErrors(hypredrv->comm);
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) return hypredrv_ErrorCodeGet();
-   hypredrv_ObjectDumpLinearSystem(hypredrv, PRINT_SYSTEM_STAGE_BUILD);
+   ObjectDumpLinearSystem(hypredrv, PRINT_SYSTEM_STAGE_BUILD);
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSystemBuild end");
 
    return hypredrv_ErrorCodeGet();
@@ -1298,7 +1295,7 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
       HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverSetup failed");
       return hypredrv_ErrorCodeGet();
    }
-   hypredrv_ObjectDumpLinearSystem(hypredrv, PRINT_SYSTEM_STAGE_SETUP);
+   ObjectDumpLinearSystem(hypredrv, PRINT_SYSTEM_STAGE_SETUP);
    RestoreScaledSystemState(hypredrv, 0);
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverSetup end");
 
@@ -1540,7 +1537,7 @@ hypredrv_ObjectLinearSolverApply(hypredrv_t *hypredrv)
    HYPREDRV_LOG_OBJECTF(2, hypredrv, "solve finished (iters=%d)",
                         hypredrv_StatsGetLastIter(hypredrv->stats));
    hypredrv_PreconReuseRecordSolve(hypredrv, solve_succeeded);
-   hypredrv_ObjectDumpLinearSystem(hypredrv, PRINT_SYSTEM_STAGE_APPLY);
+   ObjectDumpLinearSystem(hypredrv, PRINT_SYSTEM_STAGE_APPLY);
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverApply end");
 
    return hypredrv_ErrorCodeGet();
