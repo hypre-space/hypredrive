@@ -9,6 +9,7 @@
 
 #include "HYPRE.h"
 #include "HYPREDRV.h"
+#include "_hypre_utilities.h"
 #include "internal/cheby.h"
 #include "internal/containers.h"
 #include "internal/error.h"
@@ -1277,10 +1278,472 @@ test_solver_configuration_forms_and_quiet_defaults(void)
    }
 }
 
+static YAMLnode *
+add_nested_yaml_child(YAMLnode *parent, const char *key, const char *val, int level)
+{
+   YAMLnode *child = hypredrv_YAMLnodeCreate(key, val, level);
+   hypredrv_YAMLnodeAddChild(parent, child);
+   return child;
+}
+
+static void
+configure_nested_solver(NestedKrylov_args *nk, solver_t method)
+{
+   hypredrv_NestedKrylovSetDefaultArgs(nk);
+   nk->is_set        = 1;
+   nk->solver_method = method;
+   hypredrv_SolverArgsSetDefaultsForMethod(method, &nk->solver);
+   switch (method)
+   {
+      case SOLVER_PCG: nk->solver.pcg.max_iter = 20; break;
+      case SOLVER_GMRES: nk->solver.gmres.max_iter = 20; break;
+      case SOLVER_FGMRES: nk->solver.fgmres.max_iter = 20; break;
+      case SOLVER_BICGSTAB: nk->solver.bicgstab.max_iter = 20; break;
+      default: break;
+   }
+}
+
+static void
+run_nested_lifecycle_variant(solver_t method, int has_precon, precon_t precon_method,
+                             int check_full_contracts)
+{
+   NestedKrylov_args nk;
+   configure_nested_solver(&nk, method);
+   if (has_precon)
+   {
+      nk.has_precon    = 1;
+      nk.precon_method = precon_method;
+      hypredrv_PreconArgsSetDefaultsForMethod(precon_method, &nk.precon);
+      if (precon_method == PRECON_BOOMERAMG) nk.precon.amg.max_iter = 1;
+   }
+
+   IntArray *dofmap = NULL;
+   if (has_precon && precon_method != PRECON_SCHWARZ)
+   {
+      const int map[1] = {0};
+      hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, map, &dofmap);
+      ASSERT_NOT_NULL(dofmap);
+   }
+
+   hypredrv_ErrorCodeResetAll();
+   ASSERT_TRUE(hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, dofmap, NULL));
+   if (hypredrv_ErrorCodeActive())
+   {
+      hypredrv_IntArrayDestroy(&dofmap);
+      return;
+   }
+   ASSERT_NOT_NULL(nk.runtime);
+   ASSERT_FALSE(nk.base.is_setup);
+
+   HYPRE_PtrToSolverFcn setup = hypredrv_NestedKrylovSetup;
+   HYPRE_PtrToSolverFcn solve = hypredrv_NestedKrylovSolve;
+#if HYPRE_CHECK_MIN_VERSION(30100, 0)
+   hypre_Solver *native = (hypre_Solver *)&nk;
+   if (check_full_contracts)
+   {
+      setup = hypre_SolverSetup(native);
+      solve = hypre_SolverSolve(native);
+   }
+#endif
+
+   HYPRE_IJMatrix ij_A = create_test_ijmatrix_1x1(4.0);
+   HYPRE_IJVector ij_b = create_test_ijvector_1x1(1.0);
+   HYPRE_IJVector ij_x = create_test_ijvector_1x1(0.0);
+   void          *par_A = NULL, *par_b = NULL, *par_x = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(ij_A, &par_A), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(ij_b, &par_b), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(ij_x, &par_x), 0);
+
+   if (check_full_contracts)
+   {
+      hypredrv_ErrorCodeResetAll();
+      ASSERT_NE(solve((HYPRE_Solver)&nk, (HYPRE_Matrix)par_A, (HYPRE_Vector)par_b,
+                      (HYPRE_Vector)par_x),
+                0);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+      ASSERT_FALSE(nk.base.is_setup);
+   }
+
+   hypredrv_ErrorCodeResetAll();
+   ASSERT_EQ(setup((HYPRE_Solver)&nk, (HYPRE_Matrix)par_A, (HYPRE_Vector)par_b,
+                   (HYPRE_Vector)par_x),
+             0);
+   ASSERT_TRUE(nk.base.is_setup);
+
+   if (check_full_contracts)
+   {
+      const void *original_runtime = nk.runtime;
+      ASSERT_TRUE(hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, dofmap, NULL));
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_PTR_EQ(nk.runtime, original_runtime);
+      ASSERT_TRUE(nk.base.is_setup);
+
+      hypredrv_ErrorCodeResetAll();
+      ASSERT_EQ(solve((HYPRE_Solver)&nk, (HYPRE_Matrix)par_A, (HYPRE_Vector)par_b,
+                      (HYPRE_Vector)par_x),
+                0);
+
+      nk.solver_method = (solver_t)999;
+      ASSERT_TRUE(hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, dofmap, NULL));
+      ASSERT_PTR_EQ(nk.runtime, original_runtime);
+      ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)par_x, 0.0), 0);
+      ASSERT_EQ(solve((HYPRE_Solver)&nk, NULL, (HYPRE_Vector)par_b, (HYPRE_Vector)par_x),
+                0);
+      HYPRE_BigInt  index = 0;
+      HYPRE_Complex value = 0.0;
+      ASSERT_EQ(HYPRE_IJVectorGetValues(ij_x, 1, &index, &value), 0);
+      ASSERT_EQ_DOUBLE(value, 0.25, 1e-10);
+#if HYPRE_CHECK_MIN_VERSION(30100, 0)
+      ASSERT_EQ(hypre_SolverDestroy(native)((HYPRE_Solver)&nk), 0);
+#else
+      hypredrv_NestedKrylovDestroy(&nk);
+#endif
+      ASSERT_NULL(nk.runtime);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_FALSE(hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, dofmap, NULL));
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_SOLVER);
+      ASSERT_NULL(nk.runtime);
+      hypredrv_ErrorCodeResetAll();
+   }
+   else
+   {
+      ASSERT_EQ(solve((HYPRE_Solver)&nk, (HYPRE_Matrix)par_A, (HYPRE_Vector)par_b,
+                      (HYPRE_Vector)par_x),
+                0);
+      hypredrv_NestedKrylovDestroy(&nk);
+      ASSERT_NULL(nk.runtime);
+   }
+
+   ASSERT_EQ(HYPRE_IJVectorDestroy(ij_x), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(ij_b), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_A), 0);
+   hypredrv_IntArrayDestroy(&dofmap);
+}
+
+static void
+test_nested_krylov_null_invalid_and_setup_without_vectors(void)
+{
+   hypredrv_NestedKrylovSetDefaultArgs(NULL);
+   {
+      YAMLnode *solver = hypredrv_YAMLnodeCreate("gmres", "", 0);
+      add_nested_yaml_child(solver, "max_iter", "2", 1);
+      hypredrv_NestedKrylovSetArgsFromYAML(NULL, solver);
+      hypredrv_YAMLnodeDestroy(solver);
+   }
+
+   NestedKrylov_args nk;
+   hypredrv_NestedKrylovSetDefaultArgs(&nk);
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_NestedKrylovCreate(MPI_COMM_SELF, NULL, NULL, NULL);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+   hypredrv_ErrorCodeResetAll();
+
+   nk.is_set = 0;
+   hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, NULL, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NULL(nk.runtime);
+
+   configure_nested_solver(&nk, SOLVER_GMRES);
+   hypredrv_ErrorCodeResetAll();
+   ASSERT_NE(hypredrv_NestedKrylovSetup((HYPRE_Solver)&nk, NULL, NULL, NULL), 0);
+   hypredrv_ErrorCodeResetAll();
+   ASSERT_NE(hypredrv_NestedKrylovSolve((HYPRE_Solver)&nk, NULL, NULL, NULL), 0);
+   hypredrv_ErrorCodeResetAll();
+   ASSERT_NE(hypredrv_NestedKrylovSetup(NULL, NULL, NULL, NULL), 0);
+   hypredrv_ErrorCodeResetAll();
+   ASSERT_NE(hypredrv_NestedKrylovSolve(NULL, NULL, NULL, NULL), 0);
+
+   configure_nested_solver(&nk, (solver_t)999);
+   nk.has_precon    = 1;
+   nk.precon_method = PRECON_BOOMERAMG;
+   hypredrv_PreconArgsSetDefaultsForMethod(nk.precon_method, &nk.precon);
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, NULL, NULL);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_SOLVER);
+   ASSERT_NULL(nk.runtime);
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_NestedKrylovDestroy(NULL);
+
+   /* Setup without vectors allocates matching work vectors and frees them on destroy. */
+   configure_nested_solver(&nk, SOLVER_GMRES);
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, NULL, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   HYPRE_IJMatrix ij_A  = create_test_ijmatrix_1x1(4.0);
+   void          *par_A = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(ij_A, &par_A), 0);
+   ASSERT_EQ(
+      hypredrv_NestedKrylovSetup((HYPRE_Solver)&nk, (HYPRE_Matrix)par_A, NULL, NULL), 0);
+   ASSERT_TRUE(nk.base.is_setup);
+   hypredrv_NestedKrylovDestroy(&nk);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_A), 0);
+}
+
+static void
+test_nested_krylov_yaml_and_live_replacement(void)
+{
+   const char    *names[]   = {"pcg", "gmres", "fgmres", "bicgstab"};
+   const solver_t methods[] = {SOLVER_PCG, SOLVER_GMRES, SOLVER_FGMRES, SOLVER_BICGSTAB};
+   for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
+   {
+      NestedKrylov_args nk;
+      hypredrv_NestedKrylovSetDefaultArgs(&nk);
+      YAMLnode *node = hypredrv_YAMLnodeCreate(names[i], "", 0);
+      add_nested_yaml_child(node, "max_iter", "17", 1);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_NestedKrylovSetArgsFromYAML(&nk, node);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(nk.solver_method, methods[i]);
+      hypredrv_NestedKrylovDestroy(&nk);
+      hypredrv_YAMLnodeDestroy(node);
+   }
+
+   for (int precon_pos = 0; precon_pos < 3; precon_pos++)
+   {
+      NestedKrylov_args nk;
+      hypredrv_NestedKrylovSetDefaultArgs(&nk);
+      YAMLnode *node = hypredrv_YAMLnodeCreate("gmres", "", 0);
+      YAMLnode *children[3];
+      for (int i = 0; i < 3; i++)
+      {
+         if (i == precon_pos)
+            children[i] = add_nested_yaml_child(node, "preconditioner", "amg", 1);
+         else if (i == (precon_pos + 1) % 3)
+            children[i] = add_nested_yaml_child(node, "max_iter", "17", 1);
+         else
+            children[i] = add_nested_yaml_child(node, "print_level", "0", 1);
+      }
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_NestedKrylovSetArgsFromYAML(&nk, node);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(nk.solver.gmres.max_iter, 17);
+      ASSERT_EQ(nk.precon_method, PRECON_BOOMERAMG);
+      ASSERT_TRUE(node->children == children[0] && children[0]->next == children[1] &&
+                  children[1]->next == children[2] && !children[2]->next);
+      hypredrv_NestedKrylovDestroy(&nk);
+      hypredrv_PreconArgsDestroyOwnedConfig(nk.precon_method, &nk.precon);
+      hypredrv_YAMLnodeDestroy(node);
+   }
+
+   NestedKrylov_args nk;
+   configure_nested_solver(&nk, SOLVER_GMRES);
+   nk.has_precon          = 1;
+   nk.precon_method       = PRECON_BOOMERAMG;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &nk.precon);
+   nk.precon.amg.max_iter = 1;
+
+   IntArray *dofmap = NULL;
+   const int map[]  = {0};
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, map, &dofmap);
+   HYPRE_IJMatrix ij_A = create_test_ijmatrix_1x1(4.0);
+   HYPRE_IJVector ij_b = create_test_ijvector_1x1(1.0);
+   HYPRE_IJVector ij_x = create_test_ijvector_1x1(0.0);
+   void          *A = NULL, *b = NULL, *x = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(ij_A, &A), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(ij_b, &b), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(ij_x, &x), 0);
+   hypredrv_ErrorStateReset();
+   hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, dofmap, NULL);
+   ASSERT_EQ(hypredrv_NestedKrylovSetup((HYPRE_Solver)&nk, A, b, x), 0);
+   const void *original_runtime = nk.runtime;
+
+   const char *replacements[] = {
+      "  preconditioner: unknown_precon\n",
+      "  preconditioner:\n",
+      "  preconditioner:\n    amg:\n    ilu:\n",
+      "  preconditioner:\n    amg:\n      max_iter: invalid\n",
+      "  preconditioner:\n    ilu:\n      type: unknown_ilu\n",
+      "  preconditioner:\n    amg:\n      unknown_option: 1\n",
+      "  preconditioner:\n    mgr:\n      level:\n        0:\n"
+      "          f_dofs: [0]\n          f_relaxation:\n            gmres:\n"
+      "              max_iter: 2\n      unknown_option: 1\n",
+   };
+   for (size_t i = 0; i < sizeof(replacements) / sizeof(replacements[0]); i++)
+   {
+      char text[1024];
+      snprintf(text, sizeof(text), "fgmres:\n  max_iter: 3\n%s", replacements[i]);
+      YAMLtree *tree = NULL;
+      hypredrv_ErrorStateReset();
+      hypredrv_YAMLtreeBuild(2, text, &tree);
+      ASSERT_NOT_NULL(tree);
+      hypredrv_NestedKrylovSetArgsFromYAML(&nk, tree->root->children);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_PTR_EQ(nk.runtime, original_runtime);
+      ASSERT_TRUE(nk.base.is_setup);
+      ASSERT_EQ(nk.solver_method, SOLVER_GMRES);
+      hypredrv_YAMLtreeDestroy(&tree);
+
+      hypredrv_ErrorStateReset();
+      HYPRE_ClearAllErrors();
+      ASSERT_EQ(HYPRE_ParVectorSetConstantValues(x, 0.0), 0);
+      ASSERT_EQ(hypredrv_NestedKrylovSolve((HYPRE_Solver)&nk, NULL, b, x), 0);
+      HYPRE_BigInt  index = 0;
+      HYPRE_Complex value = 0.0;
+      ASSERT_EQ(HYPRE_IJVectorGetValues(ij_x, 1, &index, &value), 0);
+      ASSERT_EQ_DOUBLE(value, 0.25, 1e-10);
+   }
+
+   YAMLnode *accepted = hypredrv_YAMLnodeCreate("fgmres", "", 0);
+   add_nested_yaml_child(accepted, "max_iter", "3", 1);
+   add_nested_yaml_child(accepted, "preconditioner", "ilu", 1);
+   hypredrv_ErrorStateReset();
+   hypredrv_NestedKrylovSetArgsFromYAML(&nk, accepted);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NULL(nk.runtime);
+   ASSERT_EQ(nk.solver_method, SOLVER_FGMRES);
+   ASSERT_EQ(nk.precon_method, PRECON_ILU);
+   hypredrv_YAMLnodeDestroy(accepted);
+
+   hypredrv_NestedKrylovDestroy(&nk);
+   hypredrv_PreconArgsDestroyOwnedConfig(nk.precon_method, &nk.precon);
+   hypredrv_IntArrayDestroy(&dofmap);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(ij_x), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(ij_b), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_A), 0);
+}
+
+static void
+test_nested_krylov_precon_lifecycles_and_mgr_checks(void)
+{
+   const solver_t solvers[] = {SOLVER_PCG, SOLVER_GMRES, SOLVER_FGMRES, SOLVER_BICGSTAB};
+   for (size_t i = 0; i < sizeof(solvers) / sizeof(solvers[0]); i++)
+   {
+      run_nested_lifecycle_variant(solvers[i], 0, PRECON_BOOMERAMG, 1);
+      run_nested_lifecycle_variant(solvers[i], 1, PRECON_BOOMERAMG, 1);
+   }
+#if HYPRE_CHECK_MIN_VERSION(21900, 0)
+   run_nested_lifecycle_variant(SOLVER_GMRES, 1, PRECON_ILU, 0);
+#endif
+#if HYPRE_CHECK_MIN_VERSION(30100, 1)
+   run_nested_lifecycle_variant(SOLVER_GMRES, 1, PRECON_FSAI, 0);
+#endif
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+   run_nested_lifecycle_variant(SOLVER_GMRES, 1, PRECON_SCHWARZ, 0);
+#endif
+
+   /* Missing AMS/ADS operators must fail cleanly at setup. */
+   const precon_t op_methods[] = {PRECON_AMS, PRECON_ADS};
+   for (size_t i = 0; i < sizeof(op_methods) / sizeof(op_methods[0]); i++)
+   {
+      NestedKrylov_args nk;
+      configure_nested_solver(&nk, SOLVER_GMRES);
+      nk.has_precon    = 1;
+      nk.precon_method = op_methods[i];
+      hypredrv_PreconArgsSetDefaultsForMethod(op_methods[i], &nk.precon);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, NULL, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_NE(hypredrv_NestedKrylovSetup((HYPRE_Solver)&nk, NULL, NULL, NULL), 0);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_PRECON);
+      ASSERT_FALSE(nk.base.is_setup);
+      hypredrv_NestedKrylovDestroy(&nk);
+      hypredrv_ErrorCodeResetAll();
+      HYPRE_ClearAllErrors();
+   }
+
+#if HYPRE_CHECK_MIN_VERSION(21900, 0)
+   /* Short marker storage rejection + MGR runtime cleanup on destroy. */
+   {
+      NestedKrylov_args nk;
+      configure_nested_solver(&nk, SOLVER_GMRES);
+      nk.has_precon                         = 1;
+      nk.precon_method                      = PRECON_MGR;
+      hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &nk.precon);
+      nk.precon.mgr.num_levels              = 2;
+      nk.precon.mgr.level[0].f_dofs.size    = 1;
+      nk.precon.mgr.level[0].f_dofs.data[0] = 0;
+      nk.precon.mgr.level[0].f_relaxation.type = 7;
+      nk.precon.mgr.level[0].g_relaxation.type = -1;
+      nk.precon.mgr.coarsest_level.type     = 0;
+      const int map[]                       = {0, 1};
+      IntArray *dofmap                      = NULL;
+      hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, map, &dofmap);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, dofmap, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_IJMatrix matrix = NULL;
+      ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 2, 0, 2, &matrix), 0);
+      ASSERT_EQ(HYPRE_IJMatrixSetObjectType(matrix, HYPRE_PARCSR), 0);
+      ASSERT_EQ(HYPRE_IJMatrixInitialize(matrix), 0);
+      HYPRE_Int    ncols[] = {1, 1, 1};
+      HYPRE_BigInt rows[]  = {0, 1, 2};
+      HYPRE_Real   vals[]  = {2.0, 2.0, 2.0};
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(matrix, 3, ncols, rows, rows, vals), 0);
+      ASSERT_EQ(HYPRE_IJMatrixAssemble(matrix), 0);
+      void *par_matrix = NULL;
+      ASSERT_EQ(HYPRE_IJMatrixGetObject(matrix, &par_matrix), 0);
+      ASSERT_NE(hypredrv_NestedKrylovSetup((HYPRE_Solver)&nk, (HYPRE_Matrix)par_matrix,
+                                           NULL, NULL),
+                0);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+      hypredrv_NestedKrylovDestroy(&nk);
+      ASSERT_NULL(nk.runtime);
+      ASSERT_NULL(nk.precon.mgr.frelax[0]);
+      ASSERT_NULL(nk.precon.mgr.csolver);
+      ASSERT_EQ(nk.precon.mgr.csolver_type, -1);
+      hypredrv_IntArrayDestroy(&dofmap);
+      HYPRE_IJMatrixDestroy(matrix);
+      hypredrv_ErrorCodeResetAll();
+      HYPRE_ClearAllErrors();
+   }
+#endif
+
+#if HYPREDRV_HAS_MGR_DEV_FEATURES
+   /* Matched Schur-GMRES requires FGMRES as the nested Krylov solver. */
+   {
+      const int map[2] = {0, 1};
+      IntArray *dofmap = NULL;
+      hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, map, &dofmap);
+      for (int use_fgmres = 0; use_fgmres < 2; use_fgmres++)
+      {
+         NestedKrylov_args nk;
+         configure_nested_solver(&nk, use_fgmres ? SOLVER_FGMRES : SOLVER_GMRES);
+         nk.has_precon    = 1;
+         nk.precon_method = PRECON_MGR;
+         hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &nk.precon);
+         MGR_args *mgr                             = &nk.precon.mgr;
+         mgr->num_levels                           = 2;
+         mgr->level[0].f_dofs.size                 = 1;
+         mgr->level[0].f_dofs.data[0]              = 0;
+         mgr->level[0].prolongation_type           = 2;
+         mgr->level[0].restriction_type            = 0;
+         mgr->level[0].coarse_level_type           = 0;
+         mgr->level[0].matched_f_backsolve         = 2;
+         mgr->level[0].f_relaxation.type           = 2;
+         mgr->level[0].f_relaxation.num_sweeps     = 1;
+         mgr->level[0].f_relaxation.symmetric_diagonal_scaling = 1;
+         mgr->level[0].f_relaxation.amg.max_iter   = 1;
+         mgr->level[0].f_relaxation.amg.tolerance  = 0.0;
+         mgr->level[0].g_relaxation.type           = -1;
+         mgr->coarsest_level.type                  = 0;
+         mgr->coarsest_level.amg.max_iter          = 1;
+         mgr->coarsest_level.amg.tolerance         = 0.0;
+         hypredrv_ErrorCodeResetAll();
+         HYPRE_ClearAllErrors();
+         hypredrv_NestedKrylovCreate(MPI_COMM_SELF, &nk, dofmap, NULL);
+         if (use_fgmres)
+         {
+            ASSERT_FALSE(hypredrv_ErrorCodeActive());
+            ASSERT_NOT_NULL(nk.runtime);
+            hypredrv_NestedKrylovDestroy(&nk);
+         }
+         else
+         {
+            ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_SOLVER);
+            ASSERT_NULL(nk.runtime);
+         }
+      }
+      hypredrv_IntArrayDestroy(&dofmap);
+   }
+#endif
+}
+
 int
 main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
+   TEST_HYPRE_INIT();
 
    /* Solver argument parsing tests */
    RUN_TEST(test_gmres_method_args_all_fields);
@@ -1315,9 +1778,19 @@ main(int argc, char **argv)
    RUN_TEST(test_hypredrv_SolverDestroy_skipped_already_null_with_verbose_log);
    RUN_TEST(test_hypredrv_SolverApply_comm_resolve_uses_vector_when_matrix_null);
 
+   /* Nested Krylov tests */
+   TEST_HYPRE_INIT();
+   HYPRE_ClearAllErrors();
+   hypredrv_ErrorCodeResetAll();
+   RUN_TEST(test_nested_krylov_null_invalid_and_setup_without_vectors);
+   RUN_TEST(test_nested_krylov_yaml_and_live_replacement);
+   RUN_TEST(test_nested_krylov_precon_lifecycles_and_mgr_checks);
+   TEST_HYPRE_FINALIZE();
+
    /* Solver-precon integration tests */
    RUN_TEST(test_all_solver_precon_combinations);
 
+   TEST_HYPRE_FINALIZE();
    MPI_Finalize();
    return 0;
 }

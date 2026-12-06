@@ -5739,8 +5739,81 @@ run_linsys_matrix_and_rhs_io_tests(void)
 }
 
 static void
+test_schedule_allocation_bound_and_precmat_formats(void)
+{
+   TEST_HYPRE_INIT();
+   HYPRE_ClearAllErrors();
+   hypredrv_ErrorStateReset();
+   char filename[1024];
+   test_scratch_path(filename, sizeof(filename), "hypredrive-schedule-bound-XXXXXX");
+   int fd = mkstemp(filename);
+   ASSERT_TRUE(fd >= 0);
+   FILE *fp = fdopen(fd, "w");
+   ASSERT_NOT_NULL(fp);
+   fprintf(fp, "%u\n", LSSEQ_MAX_TIMESTEPS + 1);
+   fclose(fp);
+   IntArray *ids = NULL, *starts = NULL;
+   ASSERT_NE(hypredrv_LinearSystemLoadTimestepSchedule(filename, &ids, &starts),
+             ERROR_NONE);
+   ASSERT_NULL(ids);
+   ASSERT_NULL(starts);
+   unlink(filename);
+   hypredrv_ErrorStateReset();
+
+   char ascii_path[4096], binary_path[4096];
+   snprintf(ascii_path, sizeof(ascii_path), "%s/data/ps3d10pt7/np1/IJ.out.A.00000",
+            HYPREDRIVE_SOURCE_DIR);
+   snprintf(binary_path, sizeof(binary_path),
+            "%s/data/poromech2k/np1/ls_00000/IJ.out.A.00000.bin", HYPREDRIVE_SOURCE_DIR);
+   if (access(ascii_path, F_OK) == 0 && access(binary_path, F_OK) == 0)
+   {
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      snprintf(args.precmat_filename, sizeof(args.precmat_filename),
+               "%s/data/poromech2k/np1/ls_00000/IJ.out.A", HYPREDRIVE_SOURCE_DIR);
+      HYPRE_IJMatrix main_mat = create_test_ijmatrix_1x1(1.0), M = NULL;
+      read_test_configured_matrix(MPI_COMM_SELF, &args, main_mat, &M, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_NOT_NULL(M);
+      ASSERT_TRUE(hypredrv_LinearSystemMatrixGetNumRows(M) > 1);
+      HYPRE_IJMatrixDestroy(M);
+      M = NULL;
+
+      args.type = 2;
+      snprintf(args.precmat_filename, sizeof(args.precmat_filename),
+               "%s/data/ps3d10pt7/np1/IJ.out.A", HYPREDRIVE_SOURCE_DIR);
+      read_test_configured_matrix(MPI_COMM_SELF, &args, main_mat, &M, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_NOT_NULL(M);
+      ASSERT_TRUE(hypredrv_LinearSystemMatrixGetNumRows(M) > 1);
+      HYPRE_IJMatrixDestroy(M);
+      M = NULL;
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+      test_scratch_path(filename, sizeof(filename), "hypredrive-precmat-mtx-XXXXXX");
+      fd = mkstemp(filename);
+      ASSERT_TRUE(fd >= 0);
+      fp = fdopen(fd, "w");
+      ASSERT_NOT_NULL(fp);
+      fputs("%%MatrixMarket matrix coordinate real general\n1 1 1\n1 1 3.0\n", fp);
+      fclose(fp);
+      args.type = 3;
+      snprintf(args.precmat_filename, sizeof(args.precmat_filename), "%s", filename);
+      read_test_configured_matrix(MPI_COMM_SELF, &args, main_mat, &M, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_NOT_NULL(M);
+      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(M), 3.0, 1e-15);
+      HYPRE_IJMatrixDestroy(M);
+      unlink(filename);
+#endif
+      HYPRE_IJMatrixDestroy(main_mat);
+   }
+   TEST_HYPRE_FINALIZE();
+}
+
+static void
 run_linsys_misc_and_numeric_tests(void)
 {
+   RUN_TEST(test_schedule_allocation_bound_and_precmat_formats);
    RUN_TEST(test_hypredrv_LinearSystemPrintData_series_dir_and_null_objects);
    RUN_TEST(test_hypredrv_PrintSystem_yaml_parser_selectors_and_null_field);
    RUN_TEST(test_hypredrv_LinearSystemDumpScheduled_branch_and_filesystem_coverage);

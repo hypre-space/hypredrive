@@ -807,6 +807,138 @@ test_solution_values_preserve_storage(void)
    }
 }
 
+#ifdef HYPRE_SINGLE
+#define WARM_START_RTOL "1.0e-4"
+#else
+#define WARM_START_RTOL "1.0e-8"
+#endif
+
+static void
+test_init_guess_warm_start_and_handle_reuse(void)
+{
+   const int     n   = 32;
+   const int     nnz = 3 * n - 2;
+   HYPRE_BigInt *indptr =
+      (HYPRE_BigInt *)malloc(sizeof(HYPRE_BigInt) * (size_t)(n + 1));
+   HYPRE_BigInt *cols   = (HYPRE_BigInt *)malloc(sizeof(HYPRE_BigInt) * (size_t)nnz);
+   HYPRE_Real   *data   = (HYPRE_Real *)malloc(sizeof(HYPRE_Real) * (size_t)nnz);
+   HYPRE_Real   *rhs_1  = (HYPRE_Real *)malloc(sizeof(HYPRE_Real) * (size_t)n);
+   HYPRE_Real   *rhs_a1 = (HYPRE_Real *)malloc(sizeof(HYPRE_Real) * (size_t)n);
+   ASSERT_NOT_NULL(indptr);
+   ASSERT_NOT_NULL(cols);
+   ASSERT_NOT_NULL(data);
+   ASSERT_NOT_NULL(rhs_1);
+   ASSERT_NOT_NULL(rhs_a1);
+
+   HYPRE_Int k = 0;
+   indptr[0]   = 0;
+   for (int i = 0; i < n; i++)
+   {
+      if (i > 0)
+      {
+         cols[k] = (HYPRE_BigInt)(i - 1);
+         data[k++] = -1.0;
+      }
+      cols[k]   = (HYPRE_BigInt)i;
+      data[k++] = 2.0;
+      if (i < n - 1)
+      {
+         cols[k]   = (HYPRE_BigInt)(i + 1);
+         data[k++] = -1.0;
+      }
+      indptr[i + 1] = (HYPRE_BigInt)k;
+      rhs_1[i]      = 1.0;
+      rhs_a1[i]     = (i == 0 || i == n - 1) ? 1.0 : 0.0;
+   }
+
+   /* 1) init_guess_mode: previous falls back to zeros on first solve, then 0 iters on reuse
+    *    and when passing the GetSolution handle back to SetInitialGuess. */
+   const char *prev_yaml =
+      "general:\n  statistics: off\n  exec_policy: host\n"
+      "linear_system:\n  init_guess_mode: previous\n"
+      "solver:\n  gmres:\n    max_iter: 100\n    relative_tol: " WARM_START_RTOL
+      "\n    print_level: 0\npreconditioner:\n  amg:\n    print_level: 0\n";
+   HYPREDRV_t obj = NULL;
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+   char *argv[] = {(char *)prev_yaml};
+   ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
+   ASSERT_EQ(
+      HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, (HYPRE_BigInt)(n - 1), indptr, cols, data),
+      ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, (HYPRE_BigInt)(n - 1), rhs_1),
+             ERROR_NONE);
+   int iters = -1;
+   for (int pass = 0; pass < 3; pass++)
+   {
+      if (pass == 2)
+      {
+         HYPRE_Vector x = NULL;
+         ASSERT_EQ(HYPREDRV_LinearSystemGetSolution(obj, &x), ERROR_NONE);
+         ASSERT_NOT_NULL(x);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, x), ERROR_NONE);
+      }
+      else
+      {
+         if (pass == 1)
+            ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, (HYPRE_BigInt)(n - 1),
+                                                           rhs_1),
+                      ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
+      }
+      ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverGetNumIter(obj, &iters), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverDestroy(obj), ERROR_NONE);
+      if (pass == 0) ASSERT_GT(iters, 0);
+      else ASSERT_EQ(iters, 0);
+   }
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+
+   /* 2) init_guess_mode: ones converges in 0 iterations for A @ ones, and passing
+    *    GetSolution back to SetSolution must not destroy the working vector. */
+   const char *ones_yaml =
+      "general:\n  statistics: off\n  exec_policy: host\n"
+      "linear_system:\n  init_guess_mode: ones\n"
+      "solver:\n  gmres:\n    max_iter: 100\n    relative_tol: 1.0e-8\n    print_level: 0\n"
+      "preconditioner:\n  amg:\n    print_level: 0\n";
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+   char *ones_argv[] = {(char *)ones_yaml};
+   ASSERT_EQ(HYPREDRV_InputArgsParse(1, ones_argv, obj), ERROR_NONE);
+   ASSERT_EQ(
+      HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, (HYPRE_BigInt)(n - 1), indptr, cols, data),
+      ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, (HYPRE_BigInt)(n - 1), rhs_a1),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
+   HYPRE_Vector x = NULL, x_after = NULL;
+   ASSERT_EQ(HYPREDRV_LinearSystemGetSolution(obj, &x), ERROR_NONE);
+   ASSERT_NOT_NULL(x);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, x), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemGetSolution(obj, &x_after), ERROR_NONE);
+   ASSERT_PTR_EQ(x_after, x);
+   ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverGetNumIter(obj, &iters), ERROR_NONE);
+   ASSERT_EQ(iters, 0);
+   ASSERT_EQ(HYPREDRV_LinearSolverDestroy(obj), ERROR_NONE);
+   double sol_norm = 0.0;
+   ASSERT_EQ(HYPREDRV_LinearSystemGetSolutionNorm(obj, "l2", &sol_norm), ERROR_NONE);
+   ASSERT_EQ_DOUBLE(sol_norm, sqrt((double)n), 1e-6);
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+
+   free(indptr);
+   free(cols);
+   free(data);
+   free(rhs_1);
+   free(rhs_a1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -820,6 +952,7 @@ main(int argc, char **argv)
    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
    if (rank == 0)
    {
+      RUN_TEST(test_init_guess_warm_start_and_handle_reuse);
       RUN_TEST(test_failed_default_solution_preserves_borrowed_buffer);
       RUN_TEST(test_failed_guess_preserves_installed_vectors);
       RUN_TEST(test_reference_alias_survives_solution_replacement);

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "internal/amg.h"
+#include "internal/args.h"
 #include "internal/cheby.h"
 #include "internal/containers.h"
 #include "internal/error.h"
@@ -1264,6 +1265,156 @@ test_nested_krylov_rejected_precon_preserves_owned_mgr_config(void)
    hypredrv_YAMLnodeDestroy(replacement);
 }
 
+static input_args *
+parse_full_config(const char *yaml_text)
+{
+   input_args *args    = NULL;
+   char       *argv0   = strdup(yaml_text);
+   char       *argv[1] = {argv0};
+
+   hypredrv_ErrorStateReset();
+   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 1, argv, &args, NULL);
+   free(argv0);
+   return args;
+}
+
+static void
+test_mgr_nested_yaml_fixtures_and_blocks(void)
+{
+   char        yaml_path[4096];
+   input_args *iargs = NULL;
+
+   snprintf(yaml_path, sizeof(yaml_path),
+            "%s/tests/fixtures/ex3-mgr_Frelax_gmres.yml", HYPREDRIVE_SOURCE_DIR);
+   char *argv1[] = {yaml_path};
+   hypredrv_ErrorStateReset();
+   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, true, 1, argv1, &iargs, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(iargs);
+   ASSERT_EQ(iargs->precon_method, PRECON_MGR);
+   ASSERT_TRUE(iargs->precon.mgr.level[1].f_relaxation.use_krylov);
+   ASSERT_NOT_NULL(iargs->precon.mgr.level[1].f_relaxation.krylov);
+   ASSERT_EQ(iargs->precon.mgr.level[1].f_relaxation.krylov->solver_method, SOLVER_GMRES);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   snprintf(yaml_path, sizeof(yaml_path), "%s/examples/ex7-nested-mgr.yml",
+            HYPREDRIVE_SOURCE_DIR);
+   char *argv2[] = {yaml_path};
+   hypredrv_ErrorStateReset();
+   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, true, 1, argv2, &iargs, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(iargs);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_relaxation.type, MGR_FRLX_TYPE_NESTED_MGR);
+   ASSERT_NOT_NULL(iargs->precon.mgr.level[0].f_relaxation.mgr);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_relaxation.mgr->num_levels, 3);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_relaxation.mgr->level[0].f_dofs.data[0], 0);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_relaxation.mgr->level[1].f_dofs.data[0], 1);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   iargs = parse_full_config(
+      "solver:\n  pcg:\n    max_iter: 10\n"
+      "preconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
+      "        f_relaxation:\n          amg:\n            max_iter: 1\n"
+      "        g_relaxation:\n          amg:\n            max_iter: 2\n"
+      "        restriction_type: injection\n        prolongation_type: jacobi\n"
+      "    coarsest_level:\n      gmres:\n        max_iter: 2\n"
+      "        preconditioner: jacobi\n");
+   ASSERT_NOT_NULL(iargs);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_relaxation.type, 2);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_relaxation.amg.max_iter, 1);
+   ASSERT_EQ(iargs->precon.mgr.level[0].g_relaxation.type, 20);
+   ASSERT_EQ(iargs->precon.mgr.level[0].g_relaxation.amg.max_iter, 2);
+   ASSERT_TRUE(iargs->precon.mgr.coarsest_level.use_krylov);
+   ASSERT_EQ(iargs->precon.mgr.coarsest_level.krylov->precon_method, PRECON_BOOMERAMG);
+   ASSERT_EQ(iargs->precon.mgr.coarsest_level.krylov->precon.amg.coarsening.max_levels, 1);
+   ASSERT_EQ(iargs->precon.mgr.coarsest_level.krylov->precon.amg.relaxation.type, 0);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   /* Mixed-case dof_labels normalization and flow mappings. */
+   iargs = parse_full_config(
+      "linear_system:\n  dof_labels: {V_X: 0, v_y: 1, p: 2}\n"
+      "solver: gmres\npreconditioner:\n  mgr:\n    level:\n"
+      "      0: { f_dofs: [V_X, v_y], prolongation_type: jacobi }\n"
+      "      1: { f_dofs: [2] }\n    coarsest_level: amg\n");
+   ASSERT_NOT_NULL(iargs);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(iargs->ls.dof_labels, "v_x"), 0);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(iargs->ls.dof_labels, "V_X"), -1);
+   ASSERT_EQ((int)iargs->precon.mgr.level[0].f_dofs.size, 2);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_dofs.data[0], 0);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_dofs.data[1], 1);
+   ASSERT_EQ(iargs->precon.mgr.level[0].prolongation_type, 2);
+   ASSERT_EQ(iargs->precon.mgr.num_levels, 3);
+   hypredrv_InputArgsDestroy(&iargs);
+}
+
+static void
+test_mgr_nested_yaml_ownership_overrides_and_bounds(void)
+{
+   /* Repeated relaxation keys must free earlier owned nested solvers and reuse settings. */
+   input_args *iargs = parse_full_config(
+      "solver:\n  pcg:\n    max_iter: 10\n"
+      "preconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
+      "        f_relaxation:\n          gmres:\n            max_iter: 2\n"
+      "          reuse: always\n        f_relaxation: jacobi\n"
+      "        g_relaxation:\n          gmres:\n            max_iter: 2\n"
+      "          reuse: always\n        g_relaxation: none\n"
+      "      1:\n        f_dofs: [1]\n"
+      "        f_relaxation:\n          mgr:\n            level:\n              0:\n"
+      "                f_dofs: [0]\n        f_relaxation: jacobi\n");
+   ASSERT_NOT_NULL(iargs);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   for (int lvl = 0; lvl < 2; lvl++)
+   {
+      ASSERT_FALSE(iargs->precon.mgr.level[lvl].f_relaxation.use_krylov);
+      ASSERT_NULL(iargs->precon.mgr.level[lvl].f_relaxation.krylov);
+      ASSERT_NULL(iargs->precon.mgr.level[lvl].f_relaxation.mgr);
+      ASSERT_FALSE(iargs->precon.mgr.level[lvl].f_relaxation.reuse.present);
+   }
+   ASSERT_FALSE(iargs->precon.mgr.level[0].g_relaxation.use_krylov);
+   ASSERT_NULL(iargs->precon.mgr.level[0].g_relaxation.krylov);
+   ASSERT_FALSE(iargs->precon.mgr.level[0].g_relaxation.reuse.present);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   /* Nested MGR under nested Krylov owning its own coarsest Krylov + repeated coarsest key. */
+   iargs = parse_full_config(
+      "preconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
+      "        f_relaxation:\n          gmres:\n            max_iter: 2\n"
+      "            preconditioner:\n              mgr:\n                coarsest_level:\n"
+      "                  gmres:\n                    max_iter: 1\n"
+      "    coarsest_level:\n      gmres:\n        max_iter: 1\n"
+      "        preconditioner:\n          mgr:\n            coarsest_level:\n"
+      "              gmres:\n                max_iter: 1\n"
+      "                preconditioner: amg\n"
+      "      fgmres:\n        max_iter: 1\n        preconditioner: amg\n");
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(iargs);
+   NestedKrylov_args *outer = iargs->precon.mgr.level[0].f_relaxation.krylov;
+   ASSERT_NOT_NULL(outer);
+   ASSERT_EQ(outer->precon_method, PRECON_MGR);
+   ASSERT_NOT_NULL(outer->precon.mgr.coarsest_level.krylov);
+   ASSERT_EQ(iargs->precon.mgr.coarsest_level.krylov->solver_method, SOLVER_FGMRES);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   /* Overflow and over-length f_dofs bounds checks. */
+   iargs = parse_full_config("preconditioner:\n  mgr:\n    level:\n      0:\n"
+                             "        f_dofs: [999999999999999999999999999999999]\n");
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+   hypredrv_InputArgsDestroy(&iargs);
+
+   char yaml[4096] = "preconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: [";
+   for (int i = 0; i <= MAX_STACK_ARRAY_LENGTH; i++)
+   {
+      strcat(yaml, i ? ",0" : "0");
+   }
+   strcat(yaml, "]\n");
+   iargs = parse_full_config(yaml);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+   hypredrv_InputArgsDestroy(&iargs);
+   hypredrv_ErrorStateReset();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1301,6 +1452,8 @@ main(int argc, char **argv)
    RUN_TEST(test_mgr_air_restriction_values_require_hypre_232);
    RUN_TEST(test_mgr_extended_interpolation_values);
    RUN_TEST(test_amg_relaxation_values_accept_forward_and_backward_hl1gs);
+   RUN_TEST(test_mgr_nested_yaml_fixtures_and_blocks);
+   RUN_TEST(test_mgr_nested_yaml_ownership_overrides_and_bounds);
 
    MPI_Finalize();
    return 0;

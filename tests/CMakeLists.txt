@@ -131,22 +131,16 @@ set(_hypredrv_unit_test_cases
     "test_logging|test_logging.c|FALSE"
     "test_field|test_field.c|FALSE"
     "test_help|test_help.c|FALSE"
-    "test_runtime|test_runtime.c|FALSE"
     "test_precon|test_precon.c|TRUE"
     "test_parser|test_parser.c|TRUE"
-    "test_krylov|test_krylov.c|TRUE"
-    "test_mgr_nested_yaml|test_mgr_nested_yaml.c|TRUE"
     "test_solver|test_solver.c|TRUE"
     "test_hypredrv|test_hypredrv.c|TRUE"
-    "test_review|test_review.c|TRUE"
     "test_api_contract|test_api_contract.c|TRUE"
     "test_comp|test_comp.c|FALSE"
     "test_eigspec|test_eigspec.c|FALSE"
     "test_linsys|test_linsys.c|TRUE"
     "test_stats|test_stats.c|TRUE"
     "test_presets|test_presets.c|FALSE"
-    "test_dof_labels|test_dof_labels.c|TRUE"
-    "test_init_guess|test_init_guess.c|TRUE"
 )
 
 foreach(_case IN LISTS _hypredrv_unit_test_cases)

@@ -897,6 +897,89 @@ test_device_preset_rejection_preserves_live_solver(void)
 #endif
 }
 
+static void
+test_setters_before_parse_and_partial_attachments(void)
+{
+   HYPREDRV_t obj = NULL;
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+   ASSERT_NE(HYPREDRV_LinearSystemSetRHS(obj, NULL), ERROR_NONE);
+   hypredrv_ErrorStateReset();
+   ASSERT_NE(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
+   hypredrv_ErrorStateReset();
+   ASSERT_NE(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
+   hypredrv_ErrorStateReset();
+   HYPRE_BigInt rows[] = {0, 1}, cols[] = {0};
+   HYPRE_Real   values[] = {2.0};
+   ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, rows, cols, values),
+             ERROR_NONE);
+   HYPRE_IJVector rhs   = create_test_ijvector_1x1(1.0);
+   HYPRE_IJVector guess = create_test_ijvector_1x1(0.5);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)rhs), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)guess), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, NULL), ERROR_NONE);
+   ASSERT_NOT_NULL(obj->vec_x.handle);
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+
+   /* Partial attachments cannot switch to library mode once handles are attached. */
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+   HYPRE_IJVector y = create_test_ijvector_1x1(1.0);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, NULL, (HYPRE_Vector)y, NULL),
+             ERROR_NONE);
+   ASSERT_TRUE(obj->vec_coord[1].owned);
+   ASSERT_NE(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+   hypredrv_ErrorStateReset();
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_InputArgsSetPreconPreset(obj, "poisson"), ERROR_NONE);
+   HYPRE_IJMatrix M = create_test_ijmatrix_1x1(2.0);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M), ERROR_NONE);
+   ASSERT_NE(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+   hypredrv_ErrorStateReset();
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+}
+
+static void
+test_aggressive_integer_and_preset_retry_preserves_live_precon(void)
+{
+   input_args *args   = NULL;
+   char       *argv[] = {"preconditioner:\n  amg:\n    aggressive:\n"
+                         "      P12_max_elements: 4\n      P12_trunc_factor: 0.25\n"};
+   hypredrv_ErrorStateReset();
+   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, true, 1, argv, &args, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(args);
+   ASSERT_EQ(args->precon.amg.aggressive.P12_max_elements, 4);
+   ASSERT_EQ_DOUBLE(args->precon.amg.aggressive.P12_trunc_factor, 0.25, 1e-15);
+   hypredrv_InputArgsDestroy(&args);
+
+   HYPREDRV_t obj = NULL;
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+   ASSERT_NE(HYPREDRV_InputArgsSetPreconPreset(obj, "does-not-exist"), ERROR_NONE);
+   ASSERT_NULL(obj->iargs);
+   ASSERT_EQ(HYPREDRV_InputArgsSetPreconPreset(obj, "poisson"), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+   char yaml[] = "general:\n  statistics: off\nlinear_system:\n  init_guess_mode: zeros\n"
+                 "solver:\n  pcg:\n    max_iter: 5\n"
+                 "preconditioner:\n  amg:\n    print_level: 0\n";
+   char *yargv[] = {yaml};
+   ASSERT_EQ(HYPREDRV_InputArgsParse(1, yargv, obj), ERROR_NONE);
+   ASSERT_EQ(set_matrix(obj), ERROR_NONE);
+   ASSERT_EQ(set_rhs(obj), ERROR_NONE);
+   ASSERT_EQ(set_guess(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
+   ASSERT_NE(HYPREDRV_InputArgsSetPreconPreset(obj, "poison"), ERROR_NONE);
+   hypredrv_ErrorStateReset();
+   ASSERT_NOT_NULL(obj->precon);
+   ASSERT_TRUE(obj->precon_is_setup);
+   ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -915,6 +998,8 @@ main(int argc, char **argv)
    RUN_TEST(test_internal_call_status);
    RUN_TEST(test_internal_solver_workflows_preserve_errors);
    RUN_TEST(test_attachment_aliases);
+   RUN_TEST(test_setters_before_parse_and_partial_attachments);
+   RUN_TEST(test_aggressive_integer_and_preset_retry_preserves_live_precon);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
    MPI_Finalize();
    return 0;

@@ -503,6 +503,43 @@ test_IntArray_unique_small_range(void)
    hypredrv_IntArrayDestroy(&array);
 }
 
+static void
+test_DofLabelMap(void)
+{
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(NULL, "v_x"), -1);
+
+   DofLabelMap *map = hypredrv_DofLabelMapCreate();
+   ASSERT_NOT_NULL(map);
+   ASSERT_EQ((int)map->size, 0);
+
+   hypredrv_DofLabelMapAdd(map, "v_x", 0);
+   hypredrv_DofLabelMapAdd(map, "v_y", 1);
+   hypredrv_DofLabelMapAdd(map, "P", 2);
+   ASSERT_EQ((int)map->size, 3);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "v_x"), 0);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "v_y"), 1);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "P"), 2);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "unknown"), -1);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, ""), -1);
+
+   /* Grow beyond initial capacity (8). */
+   char name[32];
+   for (int i = 0; i < 20; i++)
+   {
+      snprintf(name, sizeof(name), "label_%d", i);
+      hypredrv_DofLabelMapAdd(map, name, i + 10);
+   }
+   ASSERT_EQ((int)map->size, 23);
+   for (int i = 0; i < 20; i++)
+   {
+      snprintf(name, sizeof(name), "label_%d", i);
+      ASSERT_EQ(hypredrv_DofLabelMapLookup(map, name), i + 10);
+   }
+
+   hypredrv_DofLabelMapDestroy(&map);
+   ASSERT_NULL(map);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -512,6 +549,7 @@ main(int argc, char **argv)
    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
    if (rank == 0)
    {
+      RUN_TEST(test_DofLabelMap);
       RUN_TEST(test_StackIntArray_create);
       RUN_TEST(test_StrArrayEntryExists);
       RUN_TEST(test_StrIntMapArray_basic);

@@ -6194,10 +6194,132 @@ test_solver_queries_use_bound_runtime(void)
    ASSERT_EQ(HYPRE_IJMatrixDestroy(A), 0);
 }
 
+static void
+test_runtime_lifecycle_and_invalid_handles(void)
+{
+   reset_state();
+   setenv("HYPREDRV_LOG_LEVEL", "2", 1);
+   hypredrv_LogInitializeFromEnv();
+
+   HYPREDRV_t objects[3] = {NULL, NULL, NULL};
+   ASSERT_TRUE(HYPREDRV_Create(MPI_COMM_SELF, &objects[0]) &
+               ERROR_HYPREDRV_NOT_INITIALIZED);
+   ASSERT_NULL(objects[0]);
+   ASSERT_EQ_U32(HYPREDRV_Initialize(), ERROR_NONE);
+   ASSERT_TRUE(HYPREDRV_Create(MPI_COMM_SELF, NULL) & ERROR_INVALID_VAL);
+   ASSERT_TRUE(HYPREDRV_Destroy(NULL) & ERROR_INVALID_VAL);
+   ASSERT_TRUE(HYPREDRV_SetLibraryMode(NULL) & ERROR_UNKNOWN_HYPREDRV_OBJ);
+
+   HYPREDRV_t invalid = (HYPREDRV_t)(uintptr_t)1;
+   ASSERT_TRUE(HYPREDRV_SetLibraryMode(invalid) & ERROR_UNKNOWN_HYPREDRV_OBJ);
+   ASSERT_TRUE(HYPREDRV_Destroy(&invalid) & ERROR_UNKNOWN_HYPREDRV_OBJ);
+   ASSERT_PTR_EQ(invalid, (HYPREDRV_t)(uintptr_t)1);
+
+   for (int i = 0; i < 3; i++)
+   {
+      ASSERT_EQ_U32(HYPREDRV_Create(MPI_COMM_SELF, &objects[i]), ERROR_NONE);
+      ASSERT_NOT_NULL(objects[i]);
+   }
+
+   uintptr_t removed = (uintptr_t)objects[1];
+   ASSERT_EQ_U32(HYPREDRV_Destroy(&objects[1]), ERROR_NONE);
+   ASSERT_NULL(objects[1]);
+   ASSERT_TRUE(HYPREDRV_SetLibraryMode((HYPREDRV_t)removed) & ERROR_UNKNOWN_HYPREDRV_OBJ);
+   ASSERT_EQ_U32(HYPREDRV_Initialize(), ERROR_NONE);
+   ASSERT_EQ_U32(HYPREDRV_SetLibraryMode(objects[0]), ERROR_NONE);
+   ASSERT_EQ_U32(HYPREDRV_SetLibraryMode(objects[2]), ERROR_NONE);
+   ASSERT_EQ_U32(HYPREDRV_Destroy(&objects[0]), ERROR_NONE);
+   ASSERT_NULL(objects[0]);
+
+   uintptr_t finalized = (uintptr_t)objects[2];
+   ASSERT_EQ_U32(HYPREDRV_Finalize(), ERROR_NONE);
+   ASSERT_EQ_U32(HYPREDRV_Initialize(), ERROR_NONE);
+   invalid = (HYPREDRV_t)finalized;
+   ASSERT_TRUE(HYPREDRV_SetLibraryMode(invalid) & ERROR_UNKNOWN_HYPREDRV_OBJ);
+   ASSERT_TRUE(HYPREDRV_Destroy(&invalid) & ERROR_UNKNOWN_HYPREDRV_OBJ);
+   ASSERT_EQ_U32(HYPREDRV_Create(MPI_COMM_SELF, &objects[0]), ERROR_NONE);
+   ASSERT_EQ_U32(HYPREDRV_Destroy(&objects[0]), ERROR_NONE);
+   ASSERT_EQ_U32(HYPREDRV_Finalize(), ERROR_NONE);
+   ASSERT_EQ_U32(HYPREDRV_Finalize(), ERROR_NONE);
+   unsetenv("HYPREDRV_LOG_LEVEL");
+   hypredrv_LogReset();
+}
+
+#if HYPRE_CHECK_MIN_VERSION(23100, 0)
+static void
+run_initialize_finalize_for_runtime_test(void *context)
+{
+   (void)context;
+   ASSERT_EQ_U32(HYPREDRV_Initialize(), ERROR_NONE);
+   ASSERT_EQ_U32(HYPREDRV_Finalize(), ERROR_NONE);
+}
+
+static void
+test_RuntimeGpuAwareMPI_env_parsing(void)
+{
+   static const char *const env_names[] = {
+      "MV2_USE_CUDA",
+      "MV2_USE_HIP",
+      "MPIR_CVAR_ENABLE_GPU",
+      "MPICH_GPU_SUPPORT_ENABLED",
+   };
+   static const char *const disabled_values[] = {"", "0", "01", "true"};
+   char                     output[4096], expected[128];
+
+   /* Default (none set) -> disabled */
+   reset_state();
+   (void)HYPREDRV_Finalize();
+   for (size_t i = 0; i < sizeof(env_names) / sizeof(env_names[0]); i++)
+      unsetenv(env_names[i]);
+   setenv("HYPREDRV_LOG_LEVEL", "1", 1);
+   capture_stderr_output(run_initialize_finalize_for_runtime_test, NULL, output,
+                         sizeof(output));
+   ASSERT_NOT_NULL(strstr(
+      output, "GPU-aware MPI disabled (no recognized environment variable is set to 1)"));
+
+   /* Recognized env vars set to "1" -> enabled */
+   for (size_t i = 0; i < sizeof(env_names) / sizeof(env_names[0]); i++)
+   {
+      reset_state();
+      for (size_t j = 0; j < sizeof(env_names) / sizeof(env_names[0]); j++)
+         unsetenv(env_names[j]);
+      setenv("HYPREDRV_LOG_LEVEL", "1", 1);
+      setenv(env_names[i], "1", 1);
+      capture_stderr_output(run_initialize_finalize_for_runtime_test, NULL, output,
+                            sizeof(output));
+      snprintf(expected, sizeof(expected), "GPU-aware MPI enabled by %s=1", env_names[i]);
+      ASSERT_NOT_NULL(strstr(output, expected));
+   }
+
+   /* Non-"1" values stay disabled */
+   for (size_t i = 0; i < sizeof(disabled_values) / sizeof(disabled_values[0]); i++)
+   {
+      reset_state();
+      for (size_t j = 0; j < sizeof(env_names) / sizeof(env_names[0]); j++)
+         unsetenv(env_names[j]);
+      setenv("HYPREDRV_LOG_LEVEL", "1", 1);
+      setenv("MPICH_GPU_SUPPORT_ENABLED", disabled_values[i], 1);
+      capture_stderr_output(run_initialize_finalize_for_runtime_test, NULL, output,
+                            sizeof(output));
+      ASSERT_NOT_NULL(strstr(
+         output,
+         "GPU-aware MPI disabled (no recognized environment variable is set to 1)"));
+   }
+
+   for (size_t i = 0; i < sizeof(env_names) / sizeof(env_names[0]); i++)
+      unsetenv(env_names[i]);
+   unsetenv("HYPREDRV_LOG_LEVEL");
+}
+#endif
+
 int
 main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
+   RUN_TEST(test_runtime_lifecycle_and_invalid_handles);
+#if HYPRE_CHECK_MIN_VERSION(23100, 0)
+   RUN_TEST(test_RuntimeGpuAwareMPI_env_parsing);
+#endif
    RUN_TEST(test_HYPREDRV_LinearSolverSetRelativeTol);
    RUN_TEST(test_failed_native_precon_setup_is_rebuilt);
    RUN_TEST(test_solver_teardown_uses_creation_configuration);
