@@ -282,15 +282,6 @@ PrintUsage(void)
    return 0;
 }
 
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
-}
-
 /*--------------------------------------------------------------------------
  * Parse command line arguments
  *--------------------------------------------------------------------------*/
@@ -2251,20 +2242,6 @@ BuildNewtonSystem(HYPREDRV_t hypredrv, DistMesh2D *mesh, LidCavityParams *params
 /*--------------------------------------------------------------------------
  * Write vector VTK (RectilinearGrid, point vectors named "velocity")
  *--------------------------------------------------------------------------*/
-static void
-WriteCoordArray(FILE *fp, const char *name, double start, double delta, int count)
-{
-   fprintf(fp, "        <DataArray type=\"Float64\" Name=\"%s\" format=\"ascii\">\n",
-           name);
-   fprintf(fp, "          ");
-   for (int i = 0; i < count; i++)
-   {
-      fprintf(fp, "%.15g ", start + i * delta);
-      if ((i + 1) % 6 == 0) fprintf(fp, "\n          ");
-   }
-   fprintf(fp, "\n        </DataArray>\n");
-}
-
 int
 WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *sol_data,
                        GhostData *ghost, int time_step_idx)
@@ -2431,7 +2408,7 @@ WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *so
    else
    {
       /* Binary (bit 1 = 0 means binary) */
-      size_t   npts        = (size_t)nxg * nyg;
+      size_t   npts        = (size_t)nxg * (size_t)nyg;
       uint64_t vel_size    = npts * 3 * sizeof(double);
       uint64_t scalar_size = npts * sizeof(double);
       double  *pres_buf    = malloc(npts * sizeof(*pres_buf));

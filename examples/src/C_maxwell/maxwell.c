@@ -280,15 +280,6 @@ PrintUsage(void)
    return 0;
 }
 
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
-}
-
 /*--------------------------------------------------------------------------
  * Parse command line arguments
  *--------------------------------------------------------------------------*/
@@ -914,152 +905,19 @@ BuildMaxwellSystem(MaxwellMesh *m, MaxwellParams *params, MPI_Comm comm,
  * Each rank writes its cell block after exchanging the required interface data.
  *--------------------------------------------------------------------------*/
 
-/* Point extent [x0 x1 y0 y1 z0 z1] of the cell block owned by Cartesian rank
- * (px,py,pz): a rank owns the cells whose lower corner node it owns. */
-static void
-vtk_cell_extent(const MaxwellMesh *m, HYPRE_Int px, HYPRE_Int py, HYPRE_Int pz,
-                HYPRE_Int ext[6])
-{
-   HYPRE_BigInt x1 = m->pstarts[0][px + 1], y1 = m->pstarts[1][py + 1],
-                z1 = m->pstarts[2][pz + 1];
-   ext[0]          = (HYPRE_Int)m->pstarts[0][px];
-   ext[1]          = (HYPRE_Int)(x1 < m->gdims[0] ? x1 : m->gdims[0] - 1);
-   ext[2]          = (HYPRE_Int)m->pstarts[1][py];
-   ext[3]          = (HYPRE_Int)(y1 < m->gdims[1] ? y1 : m->gdims[1] - 1);
-   ext[4]          = (HYPRE_Int)m->pstarts[2][pz];
-   ext[5]          = (HYPRE_Int)(z1 < m->gdims[2] ? z1 : m->gdims[2] - 1);
-}
-
-static int
-vtk_write_piece(const char *fname, const HYPRE_Int ext[6], const HYPRE_Real sp[3],
-                const double *evec, const double *emag, size_t ncells)
-{
-   FILE *fp = fopen(fname, "wb");
-   if (!fp) return 1;
-   uint64_t eb = (uint64_t)ncells * 3 * sizeof(double);
-   uint64_t mb = (uint64_t)ncells * sizeof(double);
-   uint64_t eo = 0, mo = eo + sizeof(uint64_t) + eb;
-   fprintf(fp, "<?xml version=\"1.0\"?>\n");
-   fprintf(fp, "<VTKFile type=\"ImageData\" version=\"1.0\" byte_order=\"LittleEndian\" "
-               "header_type=\"UInt64\">\n");
-   fprintf(fp,
-           "  <ImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" Origin=\"0 0 0\" "
-           "Spacing=\"%.17g %.17g %.17g\">\n",
-           (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
-           (long long)ext[4], (long long)ext[5], (double)sp[0], (double)sp[1],
-           (double)sp[2]);
-   fprintf(fp, "    <Piece Extent=\"%lld %lld %lld %lld %lld %lld\">\n",
-           (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
-           (long long)ext[4], (long long)ext[5]);
-   fprintf(fp, "      <CellData Vectors=\"solution\" Scalars=\"magnitude\">\n");
-   fprintf(fp,
-           "        <DataArray type=\"Float64\" Name=\"solution\" "
-           "NumberOfComponents=\"3\" format=\"appended\" offset=\"%llu\"/>\n",
-           (unsigned long long)eo);
-   fprintf(fp,
-           "        <DataArray type=\"Float64\" Name=\"magnitude\" format=\"appended\" "
-           "offset=\"%llu\"/>\n",
-           (unsigned long long)mo);
-   fprintf(fp, "      </CellData>\n      <PointData></PointData>\n    </Piece>\n"
-               "  </ImageData>\n  <AppendedData encoding=\"raw\">\n   _");
-   fwrite(&eb, sizeof(uint64_t), 1, fp);
-   fwrite(evec, 1, (size_t)eb, fp);
-   fwrite(&mb, sizeof(uint64_t), 1, fp);
-   fwrite(emag, 1, (size_t)mb, fp);
-   fprintf(fp, "\n  </AppendedData>\n</VTKFile>\n");
-   int failed = ferror(fp);
-   return fclose(fp) != 0 || failed;
-}
-
-static int
-vtk_write_master(const char *fname, const char *piece_base, const MaxwellMesh *m,
-                 const HYPRE_Real sp[3])
-{
-   FILE *fp = fopen(fname, "w");
-   if (!fp) return 1;
-   HYPRE_Int whole[6] = {0, m->gdims[0] - 1, 0, m->gdims[1] - 1, 0, m->gdims[2] - 1};
-   fprintf(fp, "<?xml version=\"1.0\"?>\n<VTKFile type=\"PImageData\" version=\"1.0\" "
-               "byte_order=\"LittleEndian\" header_type=\"UInt64\">\n");
-   fprintf(fp,
-           "  <PImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" Origin=\"0 0 0\" "
-           "Spacing=\"%.17g %.17g %.17g\" GhostLevel=\"0\">\n",
-           (long long)whole[0], (long long)whole[1], (long long)whole[2],
-           (long long)whole[3], (long long)whole[4], (long long)whole[5], (double)sp[0],
-           (double)sp[1], (double)sp[2]);
-   fprintf(
-      fp,
-      "    <PCellData Vectors=\"solution\" Scalars=\"magnitude\">\n"
-      "      <PDataArray type=\"Float64\" Name=\"solution\" NumberOfComponents=\"3\"/>\n"
-      "      <PDataArray type=\"Float64\" Name=\"magnitude\"/>\n    </PCellData>\n");
-   for (int r = 0; r < m->nprocs; r++)
-   {
-      HYPRE_Int ext[6];
-      vtk_cell_extent(m, m->rank_coords[r][0], m->rank_coords[r][1], m->rank_coords[r][2],
-                      ext);
-      fprintf(
-         fp,
-         "    <Piece Extent=\"%lld %lld %lld %lld %lld %lld\" Source=\"%s_p%d.vti\"/>\n",
-         (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
-         (long long)ext[4], (long long)ext[5], piece_base, r);
-   }
-   fprintf(fp, "  </PImageData>\n</VTKFile>\n");
-   int failed = ferror(fp);
-   return fclose(fp) != 0 || failed;
-}
-
 /* Returns nonzero on every rank if any rank failed to write its file */
 static int
 WriteMaxwellVTK(const MaxwellMesh *m, const char *base, const HYPRE_Complex *sol_local)
 {
-   HYPRE_Int ext[6];
-   vtk_cell_extent(m, m->coords[0], m->coords[1], m->coords[2], ext);
-   HYPRE_Int cells[3] = {ext[1] - ext[0], ext[3] - ext[2], ext[5] - ext[4]};
-   size_t    ncells   = (size_t)cells[0] * cells[1] * cells[2];
-   double   *evec     = malloc((ncells ? ncells : 1) * 3 * sizeof(*evec));
-   double   *emag     = malloc((ncells ? ncells : 1) * sizeof(*emag));
-   if (!evec || !emag) MPI_Abort(m->cart_comm, 1);
-
-   int lower[3], upper[3];
-   for (int d = 0; d < 3; d++) MPI_Cart_shift(m->cart_comm, d, 1, &lower[d], &upper[d]);
-   for (int dir = 0; dir < 3; dir++)
-   {
-      const int   staggered[3] = {dir != 0, dir != 1, dir != 2};
-      HYPRE_Real *center =
-         CellCenterValues(m->cart_comm, lower, upper, cells, staggered, sol_local);
-      HYPRE_Real length = m->h[dir];
-      for (size_t i = 0; i < ncells; i++) evec[3 * i + dir] = center[i] / length;
-      free(center);
-      sol_local += block_edge_count(m, dir, m->coords[0], m->coords[1], m->coords[2]);
-   }
-   for (size_t i = 0; i < ncells; i++)
-   {
-      const double *v = &evec[3 * i];
-      emag[i]         = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-   }
-
-   char fname[512];
-   int  len    = m->nprocs == 1
-                    ? snprintf(fname, sizeof(fname), "%s.vti", base)
-                    : snprintf(fname, sizeof(fname), "%s_p%d.vti", base, (int)m->mypid);
-   int  failed = len < 0 || (size_t)len >= sizeof(fname) ||
-                vtk_write_piece(fname, ext, m->h, evec, emag, ncells);
-   free(evec);
-   free(emag);
-   MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, m->cart_comm);
-   if (!failed && m->nprocs > 1)
-   {
-      if (!m->mypid)
-      {
-         const char *slash = strrchr(base, '/');
-         len               = snprintf(fname, sizeof(fname), "%s.pvti", base);
-         failed            = len < 0 || (size_t)len >= sizeof(fname) ||
-                  vtk_write_master(fname, slash ? slash + 1 : base, m, m->h);
-      }
-      MPI_Bcast(&failed, 1, MPI_INT, 0, m->cart_comm);
-   }
-   if (failed && !m->mypid)
-      fprintf(stderr, "Error: could not write VTK output for '%s'\n", base);
-   return failed;
+   const HYPRE_Int comp_counts[3] = {
+      block_edge_count(m, 0, m->coords[0], m->coords[1], m->coords[2]),
+      block_edge_count(m, 1, m->coords[0], m->coords[1], m->coords[2]),
+      block_edge_count(m, 2, m->coords[0], m->coords[1], m->coords[2]),
+   };
+   const HYPRE_Real comp_scale[3] = {m->h[0], m->h[1], m->h[2]};
+   return WriteStaggeredVectorVTK(m->cart_comm, (int)m->mypid, m->nprocs, m->gdims,
+                                  m->coords, m->rank_coords, m->pstarts, m->h, base,
+                                  sol_local, comp_counts, comp_scale, 0);
 }
 
 /*--------------------------------------------------------------------------

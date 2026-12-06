@@ -658,15 +658,6 @@ print_usage(void)
    return 0;
 }
 
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
-}
-
 static int
 parse_args(int argc, char **argv, DarcyParams *params, int rank, int nprocs)
 {
