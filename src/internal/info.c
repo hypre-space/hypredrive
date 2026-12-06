@@ -5,26 +5,36 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 
-#ifdef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
+#define _GNU_SOURCE 1
+#endif
 
 #include "internal/info.h"
-#include "HYPREDRV_config.h"
-#include "HYPRE_config.h"
-#include "internal/utils.h"
-
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include "HYPREDRV_config.h"
+#include "HYPRE_config.h"
+#include "internal/utils.h"
 
 /* Format the current local time; returns 1 on success. */
 static int
 FormatLocalTime(char *buffer, size_t len)
 {
-   time_t     now    = time(NULL);
+   time_t now = time(NULL);
+#ifdef _WIN32
    struct tm *tm_now = localtime(&now);
 
    return tm_now && strftime(buffer, len, "%Y-%m-%d %H:%M:%S", tm_now);
+#else
+   struct tm tm_buf;
+
+   return localtime_r(&now, &tm_buf) &&
+          strftime(buffer, len, "%Y-%m-%d %H:%M:%S", &tm_buf);
+#endif
 }
+
+#ifdef _WIN32
 
 void
 hypredrv_PrintSystemInfo(MPI_Comm comm)
@@ -61,24 +71,15 @@ hypredrv_PrintExitInfo(MPI_Comm comm, const char *argv0)
 
 #else
 
-#ifndef __APPLE__
-#define _GNU_SOURCE 1
-#endif
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
-#include "HYPREDRV_config.h"
-#include "HYPRE_config.h"
-#include "internal/info.h"
-#include "internal/utils.h"
 #ifdef HYPRE_USING_OPENMP
 #include <omp.h>
 #endif
@@ -125,13 +126,13 @@ static void PrintLinuxNumaInformation(double bytes_to_gib);
 static void PrintNetworkInformation(void);
 static void PrintAcceleratorRuntimeInformation(void);
 static void PrintLinuxKernelTuningInformation(void);
+static int  ReadUllFromProcMeminfo(const char *field, unsigned long long *value);
 #endif
 static void BuildGpuBindingString(char *buffer, size_t len);
 static void PrintMpiRuntimeInformation(MPI_Comm comm);
 static void PrintCompilationInfo(void);
 static void PrintThreadingEnvironmentInformation(void);
 static void PrintCpuMemoryInformation(double bytes_to_gib);
-static int  ReadUllFromProcMeminfo(const char *field, unsigned long long *value);
 
 static void
 PrintCompilerOptimizationLevel(void)
@@ -279,9 +280,9 @@ static hwloc_topology_t topology = NULL;
 // Prototypes
 static int  InitHwlocTopology(void);
 static void CleanupHwlocTopology(void);
-static void hypredrv_PrintSystemInfoHwloc(MPI_Comm comm);
+static void PrintSystemInfoHwloc(MPI_Comm comm);
 #endif
-void hypredrv_PrintSystemInfoLegacy(MPI_Comm comm);
+static void PrintSystemInfoLegacy(MPI_Comm comm);
 
 static int
 CopyExecutablePathIfSafe(const char *candidate, char *resolved, size_t len)
@@ -1468,35 +1469,6 @@ QueryIntelXeMemoryByOrdinal(int gpu_ordinal, size_t *total, size_t *used)
 
    return QueryIntelXeMemoryFromDrmPath(drm_path, total, used);
 }
-#else
-static int
-GetIntelXeCardByOrdinal(int gpu_ordinal, char *drm_path, size_t len)
-{
-   (void)gpu_ordinal;
-   (void)drm_path;
-   (void)len;
-   return 0;
-}
-
-static int
-QueryIntelXeMemoryByBusId(const char *pci_busid, int *gpu_index, size_t *total,
-                          size_t *used)
-{
-   (void)pci_busid;
-   (void)gpu_index;
-   (void)total;
-   (void)used;
-   return 0;
-}
-
-static int
-QueryIntelXeMemoryByOrdinal(int gpu_ordinal, size_t *total, size_t *used)
-{
-   (void)gpu_ordinal;
-   (void)total;
-   (void)used;
-   return 0;
-}
 #endif
 
 static int
@@ -2084,6 +2056,65 @@ PrintDynamicLibrariesTree(void)
 
 #endif
 
+#ifndef HYPREDRV_HAVE_INTEL_XE_QUERY
+static int
+GetIntelXeCardByOrdinal(int gpu_ordinal, char *drm_path, size_t len)
+{
+   (void)gpu_ordinal;
+   (void)drm_path;
+   (void)len;
+   return 0;
+}
+
+static int HYPREDRV_MAYBE_UNUSED
+QueryIntelXeMemoryByBusId(const char *pci_busid, int *gpu_index, size_t *total,
+                          size_t *used)
+{
+   (void)pci_busid;
+   if (gpu_index)
+   {
+      *gpu_index = -1;
+   }
+   if (total)
+   {
+      *total = 0;
+   }
+   if (used)
+   {
+      *used = 0;
+   }
+   return 0;
+}
+
+static int
+QueryIntelXeMemoryByOrdinal(int gpu_ordinal, size_t *total, size_t *used)
+{
+   (void)gpu_ordinal;
+   if (total)
+   {
+      *total = 0;
+   }
+   if (used)
+   {
+      *used = 0;
+   }
+   return 0;
+}
+#endif
+
+#ifdef __APPLE__
+static int
+QueryIntelClinfoMemoryByOrdinal(int gpu_ordinal, size_t *total)
+{
+   (void)gpu_ordinal;
+   if (total)
+   {
+      *total = 0;
+   }
+   return 0;
+}
+#endif
+
 /*--------------------------------------------------------------------------
  * PrintSystemInfo
  *--------------------------------------------------------------------------*/
@@ -2103,12 +2134,12 @@ hypredrv_PrintSystemInfo(MPI_Comm comm)
    if (use_hwloc)
    {
 #ifdef HAVE_HWLOC
-      hypredrv_PrintSystemInfoHwloc(comm);
+      PrintSystemInfoHwloc(comm);
 #endif
    }
    else
    {
-      hypredrv_PrintSystemInfoLegacy(comm);
+      PrintSystemInfoLegacy(comm);
    }
 
 #ifdef HAVE_HWLOC
@@ -2211,16 +2242,13 @@ DetectCpuModelsFromLscpu(int *numPhysicalCPUs_out, char cpuModels[8][256])
    *numPhysicalCPUs_out = numPhysicalCPUs;
 }
 
-/* Parses /proc/cpuinfo for the per-package model strings and the physical /
- * logical processor counts. */
+/* Parses /proc/cpuinfo for the per-package model strings and physical socket count. */
 static void
 DetectCpuModelsFromProcInfo(FILE *fp, char *buffer, size_t buffer_size,
-                            int *numPhysicalCPUs_out, int *numCPUs_out,
-                            char cpuModels[8][256])
+                            int *numPhysicalCPUs_out, char cpuModels[8][256])
 {
    int physicalCPUSeen = 0;
    int numPhysicalCPUs = 0;
-   int numCPUs         = 0;
 
    if (buffer_size == 0 || buffer_size > (size_t)INT_MAX)
    {
@@ -2277,23 +2305,14 @@ DetectCpuModelsFromProcInfo(FILE *fp, char *buffer, size_t buffer_size,
    }
 
    *numPhysicalCPUs_out = numPhysicalCPUs;
-   *numCPUs_out         = numCPUs;
 }
 #endif
 
 static void
 DetectCpuModels(int *numPhysicalCPUs_out, int *numCPUs_out, char cpuModels[8][256])
 {
-   int   numPhysicalCPUs = 0;
-   int   numCPUs         = 0;
-   FILE *fp              = NULL;
-   char  buffer[32768];
-
-#ifdef __APPLE__
-   /* The /proc/cpuinfo scan below is the only user of these. */
-   (void)fp;
-   (void)buffer;
-#endif
+   int numPhysicalCPUs = 0;
+   int numCPUs         = 0;
 
 #ifdef __APPLE__
    size_t msize = sizeof(numCPUs);
@@ -2310,10 +2329,11 @@ DetectCpuModels(int *numPhysicalCPUs_out, int *numCPUs_out, char cpuModels[8][25
       sysctlbyname("machdep.cpu.brand_string", &cpuModels[i], &msize, NULL, 0);
    }
 #else
-   fp = fopen("/proc/cpuinfo", "r");
+   char  buffer[32768];
+   FILE *fp = fopen("/proc/cpuinfo", "r");
    if (fp != NULL)
    {
-      DetectCpuModelsFromProcInfo(fp, buffer, sizeof(buffer), &numPhysicalCPUs, &numCPUs,
+      DetectCpuModelsFromProcInfo(fp, buffer, sizeof(buffer), &numPhysicalCPUs,
                                   cpuModels);
    }
 
@@ -2328,68 +2348,53 @@ DetectCpuModels(int *numPhysicalCPUs_out, int *numCPUs_out, char cpuModels[8][25
 static void
 PrintDiscoveredGpuModels(void)
 {
+#ifndef __APPLE__
    int  gcount = 0;
    char gpuInfo[256];
-
-#ifdef __APPLE__
-   /* GPU discovery below is Linux-only. */
-   (void)gcount;
-   (void)gpuInfo;
-#endif
-
-#ifndef __APPLE__
-   gcount = 0;
+   char lspci_path[PATH_MAX];
+   if (FindExecutableInPath("lspci", lspci_path, sizeof(lspci_path)))
    {
-      char lspci_path[PATH_MAX];
-      if (FindExecutableInPath("lspci", lspci_path, sizeof(lspci_path)))
+      char  lspci_output[32768];
+      char *line    = NULL;
+      char *saveptr = NULL;
+      char *argv[]  = {lspci_path, NULL};
+      if (RunCommandCapture(lspci_path, argv, 1, lspci_output, sizeof(lspci_output)))
       {
-         char  lspci_output[32768];
-         char *line    = NULL;
-         char *saveptr = NULL;
-
+         line = strtok_r(lspci_output, "\n", &saveptr);
+         while (line)
          {
-            char *argv[] = {lspci_path, NULL};
-            if (RunCommandCapture(lspci_path, argv, 1, lspci_output,
-                                  sizeof(lspci_output)))
+            if ((strcasestr(line, "vga") || strcasestr(line, "3d") ||
+                 strcasestr(line, "2d") || strcasestr(line, "display") ||
+                 strcasestr(line, "accel")) &&
+                ParseGpuControllerLine(line, gpuInfo, sizeof(gpuInfo)))
             {
-               line = strtok_r(lspci_output, "\n", &saveptr);
-               while (line)
-               {
-                  if ((strcasestr(line, "vga") || strcasestr(line, "3d") ||
-                       strcasestr(line, "2d") || strcasestr(line, "display") ||
-                       strcasestr(line, "accel")) &&
-                      ParseGpuControllerLine(line, gpuInfo, sizeof(gpuInfo)))
-                  {
-                     printf("GPU Model #%d          : %s\n", gcount++, gpuInfo);
-                  }
-                  line = strtok_r(NULL, "\n", &saveptr);
-               }
+               printf("GPU Model #%d          : %s\n", gcount++, gpuInfo);
             }
+            line = strtok_r(NULL, "\n", &saveptr);
          }
       }
-      else
+   }
+   else
+   {
+      char nvidia_path[PATH_MAX];
+      if (FindExecutableInPath("nvidia-smi", nvidia_path, sizeof(nvidia_path)))
       {
-         char nvidia_path[PATH_MAX];
-         if (FindExecutableInPath("nvidia-smi", nvidia_path, sizeof(nvidia_path)))
+         char  nvidia_output[32768];
+         char *line    = NULL;
+         char *saveptr = NULL;
+         char *argv[]  = {nvidia_path, "--query-gpu=name", "--format=csv,noheader", NULL};
+         if (RunCommandCapture(nvidia_path, argv, 1, nvidia_output,
+                               sizeof(nvidia_output)))
          {
-            char  nvidia_output[32768];
-            char *line    = NULL;
-            char *saveptr = NULL;
-            char *argv[]  = {nvidia_path, "--query-gpu=name", "--format=csv,noheader",
-                             NULL};
-            if (RunCommandCapture(nvidia_path, argv, 1, nvidia_output,
-                                  sizeof(nvidia_output)))
+            line = strtok_r(nvidia_output, "\n", &saveptr);
+            while (line)
             {
-               line = strtok_r(nvidia_output, "\n", &saveptr);
-               while (line)
+               hypredrv_TrimTrailingWhitespace(line);
+               if (line[0] != '\0')
                {
-                  hypredrv_TrimTrailingWhitespace(line);
-                  if (line[0] != '\0')
-                  {
-                     printf("GPU Model #%d          : %s\n", gcount++, line);
-                  }
-                  line = strtok_r(NULL, "\n", &saveptr);
+                  printf("GPU Model #%d          : %s\n", gcount++, line);
                }
+               line = strtok_r(NULL, "\n", &saveptr);
             }
          }
       }
@@ -2781,8 +2786,49 @@ PrintDynamicLibrariesSection(void)
    printf("\n");
 }
 
-void
-hypredrv_PrintSystemInfoLegacy(MPI_Comm comm)
+/* Gather per-rank GPU binding strings onto rank 0; returns NULL on failure or non-root.
+ */
+static char *
+GatherGpuBindings(MPI_Comm comm, int myid, int nprocs)
+{
+   char  gpuBindingLocal[HYPRE_MAX_GPU_BINDING];
+   char *gpuBindingAll = NULL;
+
+   BuildGpuBindingString(gpuBindingLocal, sizeof(gpuBindingLocal));
+   if (!myid && nprocs > 0)
+   {
+      gpuBindingAll = (char *)malloc((size_t)nprocs * HYPRE_MAX_GPU_BINDING);
+   }
+
+   /* Agree on root allocation success before MPI_Gather; a NULL recvbuf on the
+    * root is erroneous per the MPI standard. */
+   int gather_ok = (myid || gpuBindingAll) ? 1 : 0;
+   MPI_Allreduce(MPI_IN_PLACE, &gather_ok, 1, MPI_INT, MPI_MIN, comm);
+   if (!gather_ok)
+   {
+      free(gpuBindingAll);
+      return NULL;
+   }
+
+   MPI_Gather(gpuBindingLocal, HYPRE_MAX_GPU_BINDING, MPI_CHAR, gpuBindingAll,
+              HYPRE_MAX_GPU_BINDING, MPI_CHAR, 0, comm);
+   return gpuBindingAll;
+}
+
+static void
+PrintRunningInfo(int nprocs)
+{
+   printf("Running on %d MPI rank%s\n", nprocs, nprocs > 1 ? "s" : "");
+
+#if defined(HYPRE_USING_OPENMP) && defined(_OPENMP)
+   int num_threads = omp_get_max_threads();
+   printf("Running on %d OpenMP thread%s per MPI rank\n", num_threads,
+          num_threads > 1 ? "s" : "");
+#endif
+}
+
+static void
+PrintSystemInfoLegacy(MPI_Comm comm)
 {
    int    myid = 0, nprocs = 0;
    double bytes_to_gib = (double)(1 << 30);
@@ -2798,16 +2844,7 @@ hypredrv_PrintSystemInfoLegacy(MPI_Comm comm)
       return;
    }
 
-   /* Gather per-rank GPU binding strings on rank 0 */
-   char gpuBindingLocal[HYPRE_MAX_GPU_BINDING];
-   BuildGpuBindingString(gpuBindingLocal, sizeof(gpuBindingLocal));
-   char *gpuBindingAll = NULL;
-   if (!myid && nprocs > 0)
-   {
-      gpuBindingAll = (char *)malloc((size_t)nprocs * HYPRE_MAX_GPU_BINDING);
-   }
-   MPI_Gather(gpuBindingLocal, HYPRE_MAX_GPU_BINDING, MPI_CHAR, gpuBindingAll,
-              HYPRE_MAX_GPU_BINDING, MPI_CHAR, 0, comm);
+   char *gpuBindingAll = GatherGpuBindings(comm, myid, nprocs);
 
    if (!myid)
    {
@@ -2835,14 +2872,7 @@ hypredrv_PrintSystemInfoLegacy(MPI_Comm comm)
 
       printf("\n================================== System Information "
              "=================================\n\n");
-      printf("Running on %d MPI rank%s\n", nprocs, nprocs > 1 ? "s" : "");
-
-      /* Number of OpenMP threads per rank used in hypre */
-#if defined(HYPRE_USING_OPENMP) && defined(_OPENMP)
-      int num_threads = omp_get_max_threads();
-      printf("Running on %d OpenMP thread%s per MPI rank\n", num_threads,
-             num_threads > 1 ? "s" : "");
-#endif
+      PrintRunningInfo(nprocs);
    }
 
    free(allHostnames);
@@ -4076,9 +4106,8 @@ PrintTopologyTree(void)
 }
 
 static void
-PrintMemoryInformation(double bytes_to_gib, double mib_to_gib)
+PrintMemoryInformation(double bytes_to_gib)
 {
-   (void)mib_to_gib;
    printf("Memory Information\n");
    printf("------------------\n");
    PrintCpuMemoryInformation(bytes_to_gib);
@@ -4086,63 +4115,20 @@ PrintMemoryInformation(double bytes_to_gib, double mib_to_gib)
 }
 
 static void
-PrintRunningInfo(MPI_Comm comm)
-{
-   int myid = 0, nprocs = 0;
-   MPI_Comm_rank(comm, &myid);
-   MPI_Comm_size(comm, &nprocs);
-
-   if (!myid)
-   {
-      printf("Running on %d MPI rank%s\n", nprocs, nprocs > 1 ? "s" : "");
-
-      /* Number of OpenMP threads per rank used in hypre */
-#if defined(HYPRE_USING_OPENMP) && defined(_OPENMP)
-      int num_threads = omp_get_max_threads();
-      printf("Running on %d OpenMP thread%s per MPI rank\n", num_threads,
-             num_threads > 1 ? "s" : "");
-#endif
-   }
-}
-
-static void
-hypredrv_PrintSystemInfoHwloc(MPI_Comm comm)
+PrintSystemInfoHwloc(MPI_Comm comm)
 {
    int myid = 0, nprocs = 0;
    MPI_Comm_rank(comm, &myid);
    MPI_Comm_size(comm, &nprocs);
 
    double bytes_to_gib = (double)(1 << 30);
-   double mib_to_gib   = (double)(1 << 10);
 
-   // Discover GPUs on all ranks (needed for thread affinity)
+   /* Discover GPUs on all ranks (needed for thread affinity). */
    GpuInfo *gpus      = NULL;
    int      gpu_count = 0;
    DiscoverGpus(&gpus, &gpu_count);
 
-   // Gather per-rank GPU binding strings on rank 0
-   char gpuBindingLocal[HYPRE_MAX_GPU_BINDING];
-   BuildGpuBindingString(gpuBindingLocal, sizeof(gpuBindingLocal));
-   char *gpuBindingAll = NULL;
-   if (!myid && nprocs > 0)
-   {
-      gpuBindingAll = (char *)malloc((size_t)nprocs * HYPRE_MAX_GPU_BINDING);
-   }
-   /* Ensure the root receive buffer allocation succeeded on all ranks before the
-    * collective; passing a NULL recvbuf on the root is erroneous per the MPI
-    * standard. */
-   int gpu_gather_ok = (myid || gpuBindingAll) ? 1 : 0;
-   MPI_Allreduce(MPI_IN_PLACE, &gpu_gather_ok, 1, MPI_INT, MPI_MIN, comm);
-   if (gpu_gather_ok)
-   {
-      MPI_Gather(gpuBindingLocal, HYPRE_MAX_GPU_BINDING, MPI_CHAR, gpuBindingAll,
-                 HYPRE_MAX_GPU_BINDING, MPI_CHAR, 0, comm);
-   }
-   else
-   {
-      free(gpuBindingAll);
-      gpuBindingAll = NULL;
-   }
+   char *gpuBindingAll = GatherGpuBindings(comm, myid, nprocs);
 
    if (!myid)
    {
@@ -4156,31 +4142,18 @@ hypredrv_PrintSystemInfoHwloc(MPI_Comm comm)
 
    if (!myid)
    {
-      // 3. GPU Information
       PrintGpuInfo(gpus, gpu_count);
-
-      // 4. Memory Information
-      PrintMemoryInformation(bytes_to_gib, mib_to_gib);
-
-      // 5. NUMA Information
+      PrintMemoryInformation(bytes_to_gib);
       PrintNumaInfo(bytes_to_gib, gpus, gpu_count);
-
-      // 6. Network Information
       PrintNetworkInfoHwloc();
-
-      // 7. Accelerator Runtime Information
 #ifndef __APPLE__
       PrintAcceleratorRuntimeInformation();
 #endif
-
-      // 8. Accelerator Binding (per rank)
       if (gpuBindingAll)
       {
          PrintAcceleratorBinding(gpuBindingAll, nprocs);
          printf("\n");
       }
-
-      // 9. Process Binding
       PrintProcessBinding();
    }
 
@@ -4190,33 +4163,17 @@ hypredrv_PrintSystemInfoHwloc(MPI_Comm comm)
 
    if (!myid)
    {
-      // 11. Topology Tree
       PrintTopologyTree();
-
-      // 12. Operating System
       PrintOsSection();
-
-      // 13. Compilation Information
       PrintCompilationInfo();
-
-      // 14. MPI Runtime Information
       PrintMpiRuntimeInformation(comm);
-
-      // 15. Threading Environment
       PrintThreadingEnvironmentInformation();
-
 #ifndef __APPLE__
-      // 16. Linux Kernel Tuning
       PrintLinuxKernelTuningInformation();
 #endif
-
-      // 17. Current Working Directory
       PrintCwdSection();
-
-      // 18. Dynamic Libraries
       PrintDynamicLibrariesSection();
 
-      // 19. hwloc Information
       printf("hwloc Information\n");
       printf("-----------------\n");
       unsigned version = hwloc_get_api_version();
@@ -4224,23 +4181,14 @@ hypredrv_PrintSystemInfoHwloc(MPI_Comm comm)
              (version >> 8) & 0xff, version & 0xff);
       printf("\n");
 
-      // 20. Running Information
-      PrintRunningInfo(comm);
-
-      if (gpuBindingAll)
-      {
-         free(gpuBindingAll);
-      }
+      PrintRunningInfo(nprocs);
 
       printf("================================ System Information (hwloc) "
              "================================\n\n");
    }
 
-   // Free GPUs on all ranks
-   if (gpus)
-   {
-      free(gpus);
-   }
+   free(gpuBindingAll);
+   free(gpus);
 }
 #endif
 
@@ -4836,76 +4784,7 @@ PrintAcceleratorRuntimeInformation(void)
    printf("\n");
 }
 
-#else /* __APPLE__ */
-
-/* Keep linker-visible Intel helper symbols on Apple and other non-Linux builds
- * where the DRM/XE query path is intentionally unavailable. */
-static int
-GetIntelXeCardByOrdinal(int gpu_ordinal, char *drm_path, size_t len)
-{
-   (void)gpu_ordinal;
-   (void)drm_path;
-   (void)len;
-   return 0;
-}
-
-static int
-QueryIntelClinfoMemoryByOrdinal(int gpu_ordinal, size_t *total)
-{
-   (void)gpu_ordinal;
-   if (total)
-   {
-      *total = 0;
-   }
-   return 0;
-}
-
-static int
-QueryIntelXeMemoryByBusId(const char *pci_busid, int *gpu_index, size_t *total,
-                          size_t *used)
-{
-   (void)pci_busid;
-   if (gpu_index)
-   {
-      *gpu_index = -1;
-   }
-   if (total)
-   {
-      *total = 0;
-   }
-   if (used)
-   {
-      *used = 0;
-   }
-   return 0;
-}
-
-static int
-QueryIntelXeMemoryByOrdinal(int gpu_ordinal, size_t *total, size_t *used)
-{
-   (void)gpu_ordinal;
-   if (total)
-   {
-      *total = 0;
-   }
-   if (used)
-   {
-      *used = 0;
-   }
-   return 0;
-}
-
 #endif /* __APPLE__ */
-
-/* Format the current local time; returns 1 on success. */
-static int
-FormatLocalTime(char *buffer, size_t len)
-{
-   time_t    t = time(NULL);
-   struct tm tm_buf;
-
-   return localtime_r(&t, &tm_buf) && strftime(buffer, len, "%Y-%m-%d %H:%M:%S", &tm_buf);
-}
 
 /*--------------------------------------------------------------------------
  * PrintExitInfo
