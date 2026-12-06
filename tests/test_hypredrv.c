@@ -1975,11 +1975,10 @@ test_hypredrv_mgr_reuse_and_component_refresh(void)
       setenv("HYPREDRV_LOG_LEVEL", "4", 1);
       hypredrv_LogInitializeFromEnv();
 
-      HYPRE_IJMatrix A = create_test_ijmatrix_2x2(4.0, 1.0, 1.0, 3.0);
-      HYPRE_IJVector b = create_test_ijvector_2x1(1.0, 2.0);
-
       /* 1. Selected component handles refreshed & invalidated by SetCoarseSchur */
-      HYPREDRV_t obj = create_initialized_obj();
+      HYPREDRV_t     obj = create_initialized_obj();
+      HYPRE_IJMatrix A   = create_test_ijmatrix_2x2(4.0, 1.0, 1.0, 3.0);
+      HYPRE_IJVector b   = create_test_ijvector_2x1(1.0, 2.0);
       ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
       parse_yaml_into_obj(
          obj,

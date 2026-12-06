@@ -791,8 +791,12 @@ run_nested_lifecycle_variant(solver_t method, int has_precon, precon_t precon_me
       if (precon_method == PRECON_BOOMERAMG) nk.precon.amg.max_iter = 1;
    }
 
-   IntArray *dofmap = NULL;
-   if (has_precon && precon_method != PRECON_SCHWARZ)
+   IntArray *dofmap       = NULL;
+   int       build_dofmap = has_precon;
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+   if (precon_method == PRECON_SCHWARZ) build_dofmap = 0;
+#endif
+   if (build_dofmap)
    {
       const int map[1] = {0};
       hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, map, &dofmap);

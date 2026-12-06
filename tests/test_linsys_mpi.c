@@ -1889,10 +1889,14 @@ test_solution_mpi_replacement(void)
       const hypredrv_VectorSlot retained[] = {obj->vec_b, obj->vec_x0, obj->vec_x, obj->vec_xref};
       for (size_t f = 0; f < 3; f++)
       {
-         const char *sel = rank == 1 ? file_prefixes[f] : prefix;
-         snprintf(obj->iargs->ls.rhs_filename, sizeof(obj->iargs->ls.rhs_filename), "%s", sel);
-         snprintf(obj->iargs->ls.x0_filename, sizeof(obj->iargs->ls.x0_filename), "%s", sel);
-         snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s", sel);
+         const char *sel       = rank == 1 ? file_prefixes[f] : prefix;
+         size_t      path_size = strlen(sel) + 1;
+         ASSERT_TRUE(path_size <= sizeof(obj->iargs->ls.rhs_filename) &&
+                     path_size <= sizeof(obj->iargs->ls.x0_filename) &&
+                     path_size <= sizeof(obj->iargs->ls.xref_filename));
+         memcpy(obj->iargs->ls.rhs_filename, sel, path_size);
+         memcpy(obj->iargs->ls.x0_filename, sel, path_size);
+         memcpy(obj->iargs->ls.xref_filename, sel, path_size);
          for (size_t i = 0; i < 3; i++)
          {
             ASSERT_TRUE(setters[i](obj, NULL) & ERROR_INVALID_VAL);
