@@ -47,31 +47,55 @@ capture_stderr_output(capture_fn fn, void *context, char *buffer, size_t buf_len
 }
 
 static void
+reset_log_env(void)
+{
+   hypredrv_LogReset();
+   unsetenv("HYPREDRV_LOG_LEVEL");
+   unsetenv("HYPREDRV_LOG_STREAM");
+}
+
+static void
 test_LogRankFromComm_before_MPI_Init(void)
 {
-   /* Reachable path: MPI not initialized yet. */
    ASSERT_EQ(hypredrv_LogRankFromComm(MPI_COMM_WORLD), -1);
 }
 
 static void
-test_LogRankFromComm_comm_null(void)
+test_LogRankFromComm_and_env_parsing(void)
 {
    ASSERT_EQ(hypredrv_LogRankFromComm(MPI_COMM_NULL), -1);
-}
-
-static void
-test_LogRankFromComm_cache_hit(void)
-{
-   MPI_Comm comm = MPI_COMM_SELF;
-   int      r0   = hypredrv_LogRankFromComm(comm);
-   int      r1   = hypredrv_LogRankFromComm(comm);
+   int r0 = hypredrv_LogRankFromComm(MPI_COMM_SELF);
+   int r1 = hypredrv_LogRankFromComm(MPI_COMM_SELF);
    ASSERT_EQ(r0, r1);
-}
 
-static void
-test_LogLevelGet_and_LogEnabled(void)
-{
-   hypredrv_LogReset();
+   static const struct
+   {
+      const char *level;
+      const char *stream;
+      int         expected;
+   } env_cases[] = {
+      {NULL, "stderr", HYPREDRV_LOG_LEVEL_OFF},
+      {"", "stderr", HYPREDRV_LOG_LEVEL_OFF},
+      {"not_a_number", "stderr", HYPREDRV_LOG_LEVEL_OFF},
+      {"3x", "stderr", HYPREDRV_LOG_LEVEL_OFF},
+      {"  2  ", "stderr", 2},
+      {"-5", "stderr", HYPREDRV_LOG_LEVEL_OFF},
+      {"99", "stderr", HYPREDRV_LOG_LEVEL_MAX},
+      {"1", "std", 1},
+      {"1", "stdoutx", 1},
+      {"1", "  StdOut  ", 1},
+      {"3", "stderr", 3},
+   };
+   for (size_t i = 0; i < sizeof(env_cases) / sizeof(env_cases[0]); i++)
+   {
+      reset_log_env();
+      if (env_cases[i].level) setenv("HYPREDRV_LOG_LEVEL", env_cases[i].level, 1);
+      if (env_cases[i].stream) setenv("HYPREDRV_LOG_STREAM", env_cases[i].stream, 1);
+      hypredrv_LogInitializeFromEnv();
+      ASSERT_EQ(hypredrv_LogLevelGet(), env_cases[i].expected);
+   }
+
+   reset_log_env();
    setenv("HYPREDRV_LOG_STREAM", "stderr", 1);
    setenv("HYPREDRV_LOG_LEVEL", "2", 1);
    hypredrv_LogInitializeFromEnv();
@@ -81,278 +105,123 @@ test_LogLevelGet_and_LogEnabled(void)
    ASSERT_FALSE(hypredrv_LogEnabled(3));
    ASSERT_TRUE(hypredrv_LogEnabled(1));
    ASSERT_TRUE(hypredrv_LogEnabled(2));
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
+   reset_log_env();
 }
 
 static void
-test_LogInitializeFromEnv_level_edge_cases(void)
+test_Log_disabled_early_returns_and_name_helpers(void)
 {
-   hypredrv_LogReset();
-
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   setenv("HYPREDRV_LOG_STREAM", "stderr", 1);
-   hypredrv_LogInitializeFromEnv();
-   ASSERT_EQ(hypredrv_LogLevelGet(), HYPREDRV_LOG_LEVEL_OFF);
-
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "", 1);
-   hypredrv_LogInitializeFromEnv();
-   ASSERT_EQ(hypredrv_LogLevelGet(), HYPREDRV_LOG_LEVEL_OFF);
-
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "not_a_number", 1);
-   hypredrv_LogInitializeFromEnv();
-   ASSERT_EQ(hypredrv_LogLevelGet(), HYPREDRV_LOG_LEVEL_OFF);
-
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "3x", 1);
-   hypredrv_LogInitializeFromEnv();
-   ASSERT_EQ(hypredrv_LogLevelGet(), HYPREDRV_LOG_LEVEL_OFF);
-
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "  2  ", 1);
-   hypredrv_LogInitializeFromEnv();
-   ASSERT_EQ(hypredrv_LogLevelGet(), 2);
-
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "-5", 1);
-   hypredrv_LogInitializeFromEnv();
-   ASSERT_EQ(hypredrv_LogLevelGet(), HYPREDRV_LOG_LEVEL_OFF);
-
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "99", 1);
-   hypredrv_LogInitializeFromEnv();
-   ASSERT_EQ(hypredrv_LogLevelGet(), HYPREDRV_LOG_LEVEL_MAX);
-
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
-}
-
-static void
-test_LogToStdoutParse_prefix_and_suffix_mismatch(void)
-{
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "1", 1);
-   /* Shorter than "stdout": hits *expected != '\\0' after common prefix */
-   setenv("HYPREDRV_LOG_STREAM", "std", 1);
-   hypredrv_LogInitializeFromEnv();
-   ASSERT_EQ(hypredrv_LogLevelGet(), 1);
-
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_STREAM", "stdoutx", 1);
-   hypredrv_LogInitializeFromEnv();
-
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
-}
-
-static void
-test_LogObjectf_disabled_early_return(void)
-{
-   hypredrv_LogReset();
+   reset_log_env();
    setenv("HYPREDRV_LOG_LEVEL", "0", 1);
    setenv("HYPREDRV_LOG_STREAM", "stderr", 1);
    hypredrv_LogInitializeFromEnv();
+
    hypredrv_LogObjectf(3, NULL, "off");
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
-}
-
-static void
-test_LogInitializeFromEnv_stream_stdout(void)
-{
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "1", 1);
-   setenv("HYPREDRV_LOG_STREAM", "  StdOut  ", 1);
-   hypredrv_LogInitializeFromEnv();
-   ASSERT_EQ(hypredrv_LogLevelGet(), 1);
-
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "3", 1);
-   setenv("HYPREDRV_LOG_STREAM", "stderr", 1);
-   hypredrv_LogInitializeFromEnv();
-
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
-}
-
-static void
-run_log_commf_ls_branch(void *ctx)
-{
-   (void)ctx;
-   hypredrv_LogCommf(3, MPI_COMM_SELF, "commobj", 2, "ls branch");
-}
-
-static void
-test_LogCommf_ls_id_positive(void)
-{
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "3", 1);
-   setenv("HYPREDRV_LOG_STREAM", "stderr", 1);
-   hypredrv_LogInitializeFromEnv();
-
-   char buf[1024];
-   capture_stderr_output(run_log_commf_ls_branch, NULL, buf, sizeof(buf));
-
-   ASSERT_NOT_NULL(strstr(buf, "[ls=2]"));
-   ASSERT_NOT_NULL(strstr(buf, "ls branch"));
-
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
-}
-
-static void
-test_LogCommf_Logf_early_return_when_disabled(void)
-{
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "0", 1);
-   setenv("HYPREDRV_LOG_STREAM", "stderr", 1);
-   hypredrv_LogInitializeFromEnv();
-
    hypredrv_LogCommf(2, MPI_COMM_SELF, "n", 0, "should not print");
    hypredrv_Logf(2, 0, "n", 0, "should not print");
+   reset_log_env();
 
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
+   char name[32] = "";
+   ASSERT_NULL(hypredrv_FormatLogObjectId(0, name, sizeof(name)));
+   ASSERT_NULL(hypredrv_ResolveLogObjectName(NULL, name, sizeof(name)));
+   ASSERT_STREQ(hypredrv_FormatLogObjectId(7, name, sizeof(name)), "obj-7");
 }
 
-struct objectf_ctx
+struct log_emit_ctx
 {
-   int mode;
-};
-
-static void
-run_log_objectf_cases(void *ctx)
-{
-   struct objectf_ctx *c = (struct objectf_ctx *)ctx;
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "3", 1);
-   setenv("HYPREDRV_LOG_STREAM", "stderr", 1);
-   hypredrv_LogInitializeFromEnv();
-
-   if (c->mode == 0)
-   {
-      hypredrv_LogObjectf(3, NULL, "null handle");
-   }
-   else if (c->mode == 1)
-   {
-      hypredrv_t stub;
-      memset(&stub, 0, sizeof(stub));
-      stub.mypid              = 0;
-      stub.stats              = NULL;
-      stub.runtime_object_id  = 0;
-      hypredrv_LogObjectf(3, &stub, "stats NULL");
-   }
-   else
-   {
-      hypredrv_t stub;
-      memset(&stub, 0, sizeof(stub));
-      stub.mypid             = 0;
-      stub.stats             = NULL;
-      stub.runtime_object_id = 7;
-      hypredrv_LogObjectf(3, &stub, "obj id fallback");
-   }
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
-}
-
-static void
-test_LogObjectf_branches(void)
-{
-   char               buf[2048];
-   struct objectf_ctx ctx;
-
-   ctx.mode = 0;
-   capture_stderr_output(run_log_objectf_cases, &ctx, buf, sizeof(buf));
-   /* NULL handle: mypid stays -1; LogVf suppresses output on rank != 0 */
-   ASSERT_STREQ(buf, "");
-
-   ctx.mode = 1;
-   capture_stderr_output(run_log_objectf_cases, &ctx, buf, sizeof(buf));
-   ASSERT_NOT_NULL(strstr(buf, "stats NULL"));
-
-   ctx.mode = 2;
-   capture_stderr_output(run_log_objectf_cases, &ctx, buf, sizeof(buf));
-   ASSERT_NOT_NULL(strstr(buf, "obj-7"));
-}
-
-struct textblock_ctx
-{
+   int         kind;
+   int         mode;
    const char *header;
    const char *text;
    int         mypid;
 };
 
 static void
-run_log_textblock(void *ctx)
+run_log_emit(void *ctx)
 {
-   struct textblock_ctx *t = (struct textblock_ctx *)ctx;
+   struct log_emit_ctx *c = (struct log_emit_ctx *)ctx;
    hypredrv_LogReset();
    setenv("HYPREDRV_LOG_LEVEL", "3", 1);
    setenv("HYPREDRV_LOG_STREAM", "stderr", 1);
    hypredrv_LogInitializeFromEnv();
-   hypredrv_LogTextBlock(3, t->mypid, "obj", 0, t->header, t->text);
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
+
+   if (c->kind == 0)
+   {
+      hypredrv_LogCommf(3, MPI_COMM_SELF, "commobj", 2, "ls branch");
+   }
+   else if (c->kind == 1)
+   {
+      if (c->mode == 0)
+      {
+         hypredrv_LogObjectf(3, NULL, "null handle");
+      }
+      else
+      {
+         hypredrv_t stub;
+         memset(&stub, 0, sizeof(stub));
+         stub.mypid             = 0;
+         stub.stats             = NULL;
+         stub.runtime_object_id = (c->mode == 1) ? 0 : 7;
+         hypredrv_LogObjectf(3, &stub,
+                             (c->mode == 1) ? "stats NULL" : "obj id fallback");
+      }
+   }
+   else
+   {
+      hypredrv_LogTextBlock(3, c->mypid, "obj", 0, c->header, c->text);
+   }
+   reset_log_env();
 }
 
 static void
-test_LogTextBlock_variants(void)
+test_Log_formatting_and_text_block(void)
 {
-   char               buf[4096];
-   struct textblock_ctx t;
+   char                buf[4096];
+   struct log_emit_ctx ctx = {0};
 
-   t.header = "Header line";
-   t.text   = "line1\nline2\n";
-   t.mypid  = 0;
-   capture_stderr_output(run_log_textblock, &t, buf, sizeof(buf));
+   ctx.kind = 0;
+   capture_stderr_output(run_log_emit, &ctx, buf, sizeof(buf));
+   ASSERT_NOT_NULL(strstr(buf, "[ls=2]"));
+   ASSERT_NOT_NULL(strstr(buf, "ls branch"));
+
+   ctx.kind = 1;
+   ctx.mode = 0;
+   capture_stderr_output(run_log_emit, &ctx, buf, sizeof(buf));
+   ASSERT_STREQ(buf, "");
+
+   ctx.mode = 1;
+   capture_stderr_output(run_log_emit, &ctx, buf, sizeof(buf));
+   ASSERT_NOT_NULL(strstr(buf, "stats NULL"));
+
+   ctx.mode = 2;
+   capture_stderr_output(run_log_emit, &ctx, buf, sizeof(buf));
+   ASSERT_NOT_NULL(strstr(buf, "obj-7"));
+
+   ctx.kind   = 2;
+   ctx.header = "Header line";
+   ctx.text   = "line1\nline2\n";
+   ctx.mypid  = 0;
+   capture_stderr_output(run_log_emit, &ctx, buf, sizeof(buf));
    ASSERT_NOT_NULL(strstr(buf, "Header line"));
    ASSERT_NOT_NULL(strstr(buf, "line1"));
 
-   t.header = NULL;
-   t.text   = "only\nno final newline";
-   t.mypid  = 0;
-   capture_stderr_output(run_log_textblock, &t, buf, sizeof(buf));
+   ctx.header = NULL;
+   ctx.text   = "only\nno final newline";
+   ctx.mypid  = 0;
+   capture_stderr_output(run_log_emit, &ctx, buf, sizeof(buf));
    ASSERT_NOT_NULL(strstr(buf, "no final newline"));
 
-   t.header = "H";
-   t.text   = "x";
-   t.mypid  = 1;
-   capture_stderr_output(run_log_textblock, &t, buf, sizeof(buf));
-   /* Rank != 0: no output to rank-0 capture */
+   ctx.header = "H";
+   ctx.text   = "x";
+   ctx.mypid  = 1;
+   capture_stderr_output(run_log_emit, &ctx, buf, sizeof(buf));
    ASSERT_STREQ(buf, "");
-}
 
-static void
-test_LogTextBlock_null_text_guard(void)
-{
-   hypredrv_LogReset();
-   setenv("HYPREDRV_LOG_LEVEL", "3", 1);
-   setenv("HYPREDRV_LOG_STREAM", "stderr", 1);
-   hypredrv_LogInitializeFromEnv();
-   hypredrv_LogTextBlock(3, 0, "o", 0, "h", NULL);
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   unsetenv("HYPREDRV_LOG_STREAM");
-}
-
-static void
-test_LogObjectNameHelpers_null_inputs(void)
-{
-   char name[32] = "";
-   ASSERT_NULL(hypredrv_FormatLogObjectId(0, name, sizeof(name)));
-   ASSERT_NULL(hypredrv_ResolveLogObjectName(NULL, name, sizeof(name)));
-   ASSERT_STREQ(hypredrv_FormatLogObjectId(7, name, sizeof(name)), "obj-7");
+   ctx.header = "h";
+   ctx.text   = NULL;
+   ctx.mypid  = 0;
+   capture_stderr_output(run_log_emit, &ctx, buf, sizeof(buf));
+   ASSERT_STREQ(buf, "");
 }
 
 int
@@ -363,19 +232,9 @@ main(int argc, char **argv)
 
    MPI_Init(&argc, &argv);
 
-   RUN_TEST(test_LogRankFromComm_comm_null);
-   RUN_TEST(test_LogRankFromComm_cache_hit);
-   RUN_TEST(test_LogLevelGet_and_LogEnabled);
-   RUN_TEST(test_LogInitializeFromEnv_level_edge_cases);
-   RUN_TEST(test_LogToStdoutParse_prefix_and_suffix_mismatch);
-   RUN_TEST(test_LogObjectf_disabled_early_return);
-   RUN_TEST(test_LogInitializeFromEnv_stream_stdout);
-   RUN_TEST(test_LogCommf_ls_id_positive);
-   RUN_TEST(test_LogCommf_Logf_early_return_when_disabled);
-   RUN_TEST(test_LogObjectf_branches);
-   RUN_TEST(test_LogTextBlock_variants);
-   RUN_TEST(test_LogTextBlock_null_text_guard);
-   RUN_TEST(test_LogObjectNameHelpers_null_inputs);
+   RUN_TEST(test_LogRankFromComm_and_env_parsing);
+   RUN_TEST(test_Log_disabled_early_returns_and_name_helpers);
+   RUN_TEST(test_Log_formatting_and_text_block);
 
    MPI_Finalize();
    return 0;

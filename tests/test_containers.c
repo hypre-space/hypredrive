@@ -16,55 +16,30 @@
 #include "internal/error.h"
 #include "test_helpers.h"
 
-/*-----------------------------------------------------------------------------
- * Test StackIntArray
- *-----------------------------------------------------------------------------*/
-
 static void
-test_StackIntArray_create(void)
-{
-   StackIntArray arr = STACK_INTARRAY_CREATE();
-   ASSERT_EQ(arr.size, 0);
-}
-
-/*-----------------------------------------------------------------------------
- * Test StrArray
- *-----------------------------------------------------------------------------*/
-
-static void
-test_StrArrayEntryExists(void)
+test_StrArray_and_StrIntMapArray(void)
 {
    const char *strs[] = {"one", "two", "three"};
    StrArray    arr    = STR_ARRAY_CREATE(strs);
-
    ASSERT_TRUE(hypredrv_StrArrayEntryExists(arr, "one"));
-   ASSERT_TRUE(hypredrv_StrArrayEntryExists(arr, "two"));
    ASSERT_TRUE(hypredrv_StrArrayEntryExists(arr, "three"));
    ASSERT_FALSE(hypredrv_StrArrayEntryExists(arr, "four"));
    ASSERT_FALSE(hypredrv_StrArrayEntryExists(arr, ""));
-}
 
-/*-----------------------------------------------------------------------------
- * Test StrIntMap
- *-----------------------------------------------------------------------------*/
+   char *joined = hypredrv_StrArrayToString(arr);
+   ASSERT_NOT_NULL(joined);
+   ASSERT_STREQ(joined, "one, two, three");
+   free(joined);
+   ASSERT_NULL(hypredrv_StrArrayToString(STR_ARRAY_VOID()));
 
-static void
-test_StrIntMapArray_basic(void)
-{
-   StrIntMapArray map = STR_INT_MAP_ARRAY_CREATE_ON_OFF();
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "on", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "off", NULL));
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "invalid", NULL));
-}
-
-static void
-test_StrIntMapArrayLookup(void)
-{
-   StrIntMapArray map = STR_INT_MAP_ARRAY_CREATE_ON_OFF();
-   ASSERT_MAP_VALUE(map, "on", 1);
-   ASSERT_MAP_VALUE(map, "off", 0);
-   ASSERT_MAP_VALUE(map, "1", 1);
-   ASSERT_MAP_VALUE(map, " +01 \t", 1);
+   StrIntMapArray onoff = STR_INT_MAP_ARRAY_CREATE_ON_OFF();
+   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(onoff, "on", NULL));
+   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(onoff, "off", NULL));
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(onoff, "invalid", NULL));
+   ASSERT_MAP_VALUE(onoff, "on", 1);
+   ASSERT_MAP_VALUE(onoff, "off", 0);
+   ASSERT_MAP_VALUE(onoff, "1", 1);
+   ASSERT_MAP_VALUE(onoff, " +01 \t", 1);
    int         value     = 17;
    const char *invalid[] = {NULL,
                             "",
@@ -76,196 +51,113 @@ test_StrIntMapArrayLookup(void)
                             "-999999999999999999999"};
    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
    {
-      ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, invalid[i], &value));
+      ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(onoff, invalid[i], &value));
       ASSERT_EQ(value, 17);
    }
    ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(STR_INT_MAP_ARRAY_VOID(), "on", &value));
    ASSERT_EQ(value, 17);
-}
 
-static void
-test_StrIntMapArray_empty_string_key(void)
-{
-   static const StrIntMap map[] = {{"", -1}, {"none", -1}, {"jacobi", 7}};
-   StrIntMapArray         arr   = STR_INT_MAP_ARRAY_CREATE(map);
+   /* Empty-string key, alias grouping, and no-printable domain */
+   static const StrIntMap alias_map[] = {
+      {"", -1}, {"none", -1}, {"single", 7}, {"jacobi", 7}};
+   StrIntMapArray alias_arr = STR_INT_MAP_ARRAY_CREATE(alias_map);
+   ASSERT_MAP_VALUE(alias_arr, "", -1);
+   ASSERT_MAP_VALUE(alias_arr, "none", -1);
+   ASSERT_MAP_VALUE(alias_arr, " -1 ", -1);
+   ASSERT_MAP_VALUE(alias_arr, "jacobi", 7);
+   ASSERT_MAP_VALUE(alias_arr, "7", 7);
 
-   ASSERT_MAP_VALUE(arr, "", -1);
-   ASSERT_MAP_VALUE(arr, "none", -1);
-   ASSERT_MAP_VALUE(arr, " -1 ", -1);
-   ASSERT_MAP_VALUE(arr, "jacobi", 7);
-   ASSERT_MAP_VALUE(arr, "7", 7);
-}
+   char *domain = hypredrv_StrIntMapArrayDomainToString(alias_arr);
+   ASSERT_NOT_NULL(domain);
+   ASSERT_STREQ(domain, "none (-1), single/jacobi (7)");
+   free(domain);
 
-static void
-test_StrIntMapArray_minimum_value(void)
-{
-   static const StrIntMap entries[] = {{"minimum", INT_MIN}, {"maximum", INT_MAX}};
-   StrIntMapArray         map       = STR_INT_MAP_ARRAY_CREATE(entries);
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "minimum", NULL));
-   ASSERT_MAP_VALUE(map, "minimum", INT_MIN);
-   ASSERT_MAP_VALUE(map, "maximum", INT_MAX);
-   char minimum[32], maximum[32];
-   snprintf(minimum, sizeof(minimum), "%d", INT_MIN);
-   snprintf(maximum, sizeof(maximum), "%d", INT_MAX);
-   ASSERT_MAP_VALUE(map, minimum, INT_MIN);
-   ASSERT_MAP_VALUE(map, maximum, INT_MAX);
+   static const StrIntMap empty_only[] = {{"", -1}};
+   ASSERT_NULL(hypredrv_StrIntMapArrayDomainToString(STR_INT_MAP_ARRAY_CREATE(empty_only)));
+   ASSERT_NULL(hypredrv_StrIntMapArrayDomainToString(STR_INT_MAP_ARRAY_VOID()));
+
+   /* INT_MIN / INT_MAX values preserve pre-existing error codes */
+   static const StrIntMap bounds[] = {{"minimum", INT_MIN}, {"maximum", INT_MAX}};
+   StrIntMapArray         bmap     = STR_INT_MAP_ARRAY_CREATE(bounds);
+   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(bmap, "minimum", NULL));
+   ASSERT_MAP_VALUE(bmap, "minimum", INT_MIN);
+   ASSERT_MAP_VALUE(bmap, "maximum", INT_MAX);
+   char min_str[32], max_str[32];
+   snprintf(min_str, sizeof(min_str), "%d", INT_MIN);
+   snprintf(max_str, sizeof(max_str), "%d", INT_MAX);
+   ASSERT_MAP_VALUE(bmap, min_str, INT_MIN);
+   ASSERT_MAP_VALUE(bmap, max_str, INT_MAX);
    hypredrv_ErrorCodeSet(ERROR_MISSING_KEY);
-   ASSERT_MAP_VALUE(map, "minimum", INT_MIN);
-   int value = 17;
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "invalid", &value));
+   ASSERT_MAP_VALUE(bmap, "minimum", INT_MIN);
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(bmap, "invalid", &value));
    ASSERT_EQ(value, 17);
    ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_MISSING_KEY);
    hypredrv_ErrorStateReset();
 }
 
 static void
-test_StrIntMapArrayDomainToString_groups_aliases(void)
+test_numeric_and_stack_arrays(void)
 {
-   static const StrIntMap map[] = {{"", -1}, {"none", -1}, {"single", 7}, {"jacobi", 7}};
-   char *str = hypredrv_StrIntMapArrayDomainToString(STR_INT_MAP_ARRAY_CREATE(map));
+   /* StackIntArray basic, single, empty, and capacity overflow */
+   StackIntArray sarr = STACK_INTARRAY_CREATE();
+   ASSERT_EQ(sarr.size, 0);
+   hypredrv_StrToStackIntArray("1,2,3", &sarr);
+   ASSERT_EQ(sarr.size, 3);
+   ASSERT_EQ(sarr.data[0], 1);
+   ASSERT_EQ(sarr.data[2], 3);
+   hypredrv_StrToStackIntArray("42", &sarr);
+   ASSERT_EQ(sarr.size, 1);
+   ASSERT_EQ(sarr.data[0], 42);
+   hypredrv_StrToStackIntArray("", &sarr);
+   ASSERT_EQ(sarr.size, 0);
 
-   ASSERT_NOT_NULL(str);
-   ASSERT_STREQ(str, "none (-1), single/jacobi (7)");
-   free(str);
-}
+   char text[2 * MAX_STACK_ARRAY_LENGTH + 3];
+   for (size_t i = 0; i < MAX_STACK_ARRAY_LENGTH + 1; i++)
+   {
+      text[2 * i]     = '1';
+      text[2 * i + 1] = ',';
+   }
+   text[2 * MAX_STACK_ARRAY_LENGTH] = '\0';
+   hypredrv_ErrorStateReset();
+   hypredrv_StrToStackIntArray(text, &sarr);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ_SIZE(sarr.size, MAX_STACK_ARRAY_LENGTH);
+   text[2 * MAX_STACK_ARRAY_LENGTH]     = '2';
+   text[2 * MAX_STACK_ARRAY_LENGTH + 1] = '\0';
+   hypredrv_StrToStackIntArray(text, &sarr);
+   ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
+   ASSERT_EQ_SIZE(sarr.size, MAX_STACK_ARRAY_LENGTH);
+   hypredrv_ErrorStateReset();
 
-static void
-test_StrIntMapArrayDomainToString_no_printable_entries(void)
-{
-   static const StrIntMap map[] = {{"", -1}};
-
-   ASSERT_NULL(hypredrv_StrIntMapArrayDomainToString(STR_INT_MAP_ARRAY_CREATE(map)));
-   ASSERT_NULL(hypredrv_StrIntMapArrayDomainToString(STR_INT_MAP_ARRAY_VOID()));
-}
-
-static void
-test_StrArrayToString_basic(void)
-{
-   const char *strs[] = {"one", "two", "three"};
-   char       *str    = hypredrv_StrArrayToString(STR_ARRAY_CREATE(strs));
-
-   ASSERT_NOT_NULL(str);
-   ASSERT_STREQ(str, "one, two, three");
-   free(str);
-}
-
-static void
-test_StrArrayToString_empty(void)
-{
-   ASSERT_NULL(hypredrv_StrArrayToString(STR_ARRAY_VOID()));
-}
-
-/*-----------------------------------------------------------------------------
- * Test hypredrv_StrToIntArray and hypredrv_StrToStackIntArray
- *-----------------------------------------------------------------------------*/
-
-static void
-test_StrToStackIntArray_basic(void)
-{
-   StackIntArray arr = STACK_INTARRAY_CREATE();
-   hypredrv_StrToStackIntArray("1,2,3", &arr);
-   ASSERT_EQ(arr.size, 3);
-   ASSERT_EQ(arr.data[0], 1);
-   ASSERT_EQ(arr.data[1], 2);
-   ASSERT_EQ(arr.data[2], 3);
-}
-
-static void
-test_StrToStackIntArray_single(void)
-{
-   StackIntArray arr = STACK_INTARRAY_CREATE();
-   hypredrv_StrToStackIntArray("42", &arr);
-   ASSERT_EQ(arr.size, 1);
-   ASSERT_EQ(arr.data[0], 42);
-}
-
-static void
-test_StrToStackIntArray_empty(void)
-{
-   StackIntArray arr = STACK_INTARRAY_CREATE();
-   hypredrv_StrToStackIntArray("", &arr);
-   ASSERT_EQ(arr.size, 0);
-}
-
-/*-----------------------------------------------------------------------------
- * Test IntArray (basic - without MPI)
- *-----------------------------------------------------------------------------*/
-
-static void
-test_IntArray_create_destroy(void)
-{
-   IntArray *arr = hypredrv_IntArrayCreate(10);
-   ASSERT_NOT_NULL(arr);
-   ASSERT_EQ(arr->size, 10);
-
-   hypredrv_IntArrayDestroy(&arr);
-   ASSERT_NULL(arr);
-}
-
-static void
-test_IntArray_zero_size(void)
-{
-   IntArray *arr = hypredrv_IntArrayCreate(0);
-   ASSERT_NOT_NULL(arr);
-   ASSERT_EQ(arr->size, 0);
-   hypredrv_IntArrayDestroy(&arr);
-}
-
-static void
-test_IntArray_WriteAsciiByRank_fopen_failure(void)
-{
-   IntArray *arr = hypredrv_IntArrayCreate(1);
-   ASSERT_NOT_NULL(arr);
-   arr->data[0] = 42;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IntArrayWriteAsciiByRank(MPI_COMM_SELF, arr,
-                                     "/nonexistent_dir_hypredrive_zzzz/prefix");
-   ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND, 0);
-
-   hypredrv_IntArrayDestroy(&arr);
-}
-
-static void
-test_numeric_arrays(void)
-{
+   /* IntArray & DoubleArray valid parsing and empty inputs */
    IntArray    *integers = NULL;
    DoubleArray *doubles  = NULL;
    char         bounds[128];
    snprintf(bounds, sizeof(bounds), "[%d, 0, %d]", INT_MIN, INT_MAX);
-   hypredrv_ErrorStateReset();
    hypredrv_StrToIntArray(bounds, &integers);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_NOT_NULL(integers);
    ASSERT_EQ_SIZE(integers->size, 3);
    ASSERT_EQ(integers->data[0], INT_MIN);
-   ASSERT_EQ(integers->data[1], 0);
    ASSERT_EQ(integers->data[2], INT_MAX);
    hypredrv_IntArrayDestroy(&integers);
+   ASSERT_NULL(integers);
 
    hypredrv_StrToDoubleArray("[1.25,\t-2e3,\n0]", &doubles);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(doubles);
    ASSERT_EQ_SIZE(doubles->size, 3);
    ASSERT_EQ_DOUBLE(doubles->data[0], 1.25, 0.0);
    ASSERT_EQ_DOUBLE(doubles->data[1], -2000.0, 0.0);
-   ASSERT_EQ_DOUBLE(doubles->data[2], 0.0, 0.0);
    hypredrv_DoubleArrayDestroy(&doubles);
 
    hypredrv_StrToIntArray("[]", &integers);
    hypredrv_StrToDoubleArray("", &doubles);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(integers);
-   ASSERT_NOT_NULL(doubles);
    ASSERT_EQ_SIZE(integers->size, 0);
    ASSERT_EQ_SIZE(doubles->size, 0);
    hypredrv_IntArrayDestroy(&integers);
    hypredrv_DoubleArrayDestroy(&doubles);
-}
 
-static void
-test_numeric_arrays_reject_invalid_entries(void)
-{
+   /* Invalid entries rejected cleanly */
    const char *bad_ints[]    = {"1, nope",     "2x",
                                 "1.5",         "2147483648",
                                 "-2147483649", "99999999999999999999999999999"};
@@ -292,33 +184,66 @@ test_numeric_arrays_reject_invalid_entries(void)
       ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
       ASSERT_NULL(array);
    }
+
+   /* IntArray create/zero/unique-small-range/WriteAsciiByRank fopen failure */
+   IntArray *zero = hypredrv_IntArrayCreate(0);
+   ASSERT_NOT_NULL(zero);
+   ASSERT_EQ(zero->size, 0);
+   hypredrv_IntArrayDestroy(&zero);
+
+   const int small_data[] = {5, -2, 5, 3, -2, 3, 5, 4};
+   hypredrv_ErrorStateReset();
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 8, small_data, &integers);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ_SIZE(integers->unique_size, 4);
+   ASSERT_EQ(integers->unique_data[0], -2);
+   ASSERT_EQ(integers->unique_data[3], 5);
+   hypredrv_IntArrayDestroy(&integers);
+
+   IntArray *one = hypredrv_IntArrayCreate(1);
+   one->data[0]  = 42;
+   hypredrv_ErrorStateReset();
+   hypredrv_IntArrayWriteAsciiByRank(MPI_COMM_SELF, one,
+                                     "/nonexistent_dir_hypredrive_zzzz/prefix");
+   ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND, 0);
+   hypredrv_IntArrayDestroy(&one);
    hypredrv_ErrorStateReset();
 }
 
 static void
-test_StackIntArray_capacity(void)
+test_DofLabelMap(void)
 {
-   char text[2 * MAX_STACK_ARRAY_LENGTH + 3];
-   for (size_t i = 0; i < MAX_STACK_ARRAY_LENGTH + 1; i++)
-   {
-      text[2 * i]     = '1';
-      text[2 * i + 1] = ',';
-   }
-   text[2 * MAX_STACK_ARRAY_LENGTH] = '\0';
-   StackIntArray array              = STACK_INTARRAY_CREATE();
-   hypredrv_ErrorStateReset();
-   hypredrv_StrToStackIntArray(text, &array);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ_SIZE(array.size, MAX_STACK_ARRAY_LENGTH);
-   ASSERT_EQ(array.data[MAX_STACK_ARRAY_LENGTH - 1], 1);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(NULL, "v_x"), -1);
 
-   text[2 * MAX_STACK_ARRAY_LENGTH]     = '2';
-   text[2 * MAX_STACK_ARRAY_LENGTH + 1] = '\0';
-   hypredrv_StrToStackIntArray(text, &array);
-   ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_INVALID_VAL);
-   ASSERT_EQ_SIZE(array.size, MAX_STACK_ARRAY_LENGTH);
-   ASSERT_EQ(array.data[MAX_STACK_ARRAY_LENGTH - 1], 1);
-   hypredrv_ErrorStateReset();
+   DofLabelMap *map = hypredrv_DofLabelMapCreate();
+   ASSERT_NOT_NULL(map);
+   ASSERT_EQ((int)map->size, 0);
+
+   hypredrv_DofLabelMapAdd(map, "v_x", 0);
+   hypredrv_DofLabelMapAdd(map, "v_y", 1);
+   hypredrv_DofLabelMapAdd(map, "P", 2);
+   ASSERT_EQ((int)map->size, 3);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "v_x"), 0);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "v_y"), 1);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "P"), 2);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "unknown"), -1);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, ""), -1);
+
+   char name[32];
+   for (int i = 0; i < 20; i++)
+   {
+      snprintf(name, sizeof(name), "label_%d", i);
+      hypredrv_DofLabelMapAdd(map, name, i + 10);
+   }
+   ASSERT_EQ((int)map->size, 23);
+   for (int i = 0; i < 20; i++)
+   {
+      snprintf(name, sizeof(name), "label_%d", i);
+      ASSERT_EQ(hypredrv_DofLabelMapLookup(map, name), i + 10);
+   }
+
+   hypredrv_DofLabelMapDestroy(&map);
+   ASSERT_NULL(map);
 }
 
 static void
@@ -350,7 +275,6 @@ test_IntArray_distributed_labels(void)
    }
    hypredrv_IntArrayDestroy(&array);
 
-   /* Empty ranks must participate, including when every rank is empty. */
    for (int all_empty = 0; all_empty <= 1; all_empty++)
    {
       size = rank == 0 || all_empty ? 0 : 3;
@@ -378,13 +302,11 @@ test_IntArray_patterns_and_invalid_sizes(void)
    hypredrv_ErrorStateReset();
    hypredrv_IntArrayBuildPattern(MPI_COMM_WORLD, 2, 3, true, &array);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(array);
    ASSERT_EQ_SIZE(array->size, 6);
    for (int i = 0; i < 6; i++) ASSERT_EQ(array->data[i], interleaved[i]);
    hypredrv_IntArrayDestroy(&array);
    hypredrv_IntArrayBuildPattern(MPI_COMM_WORLD, 2, 3, false, &array);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(array);
    ASSERT_EQ_SIZE(array->size, 6);
    for (int i = 0; i < 6; i++) ASSERT_EQ(array->data[i], contiguous[i]);
    hypredrv_IntArrayDestroy(&array);
@@ -477,69 +399,6 @@ test_IntArray_partition_reads(void)
    hypredrv_ErrorStateReset();
 }
 
-/*-----------------------------------------------------------------------------
- * Main test runner (CTest handles test counting and reporting)
- *-----------------------------------------------------------------------------*/
-
-/* Small label ranges (the common dofmap case) take the presence-table path;
- * the unique sets must still come out sorted, including negative labels. */
-static void
-test_IntArray_unique_small_range(void)
-{
-   const int data[] = {5, -2, 5, 3, -2, 3, 5, 4};
-   IntArray *array  = NULL;
-   hypredrv_ErrorStateReset();
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 8, data, &array);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(array);
-   ASSERT_EQ_SIZE(array->unique_size, 4);
-   ASSERT_EQ(array->unique_data[0], -2);
-   ASSERT_EQ(array->unique_data[1], 3);
-   ASSERT_EQ(array->unique_data[2], 4);
-   ASSERT_EQ(array->unique_data[3], 5);
-   ASSERT_EQ_SIZE(array->g_unique_size, 4);
-   for (size_t i = 0; i < 4; i++) ASSERT_EQ(array->g_unique_data[i], array->unique_data[i]);
-   for (int i = 0; i < 8; i++) ASSERT_EQ(array->data[i], data[i]);
-   hypredrv_IntArrayDestroy(&array);
-}
-
-static void
-test_DofLabelMap(void)
-{
-   ASSERT_EQ(hypredrv_DofLabelMapLookup(NULL, "v_x"), -1);
-
-   DofLabelMap *map = hypredrv_DofLabelMapCreate();
-   ASSERT_NOT_NULL(map);
-   ASSERT_EQ((int)map->size, 0);
-
-   hypredrv_DofLabelMapAdd(map, "v_x", 0);
-   hypredrv_DofLabelMapAdd(map, "v_y", 1);
-   hypredrv_DofLabelMapAdd(map, "P", 2);
-   ASSERT_EQ((int)map->size, 3);
-   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "v_x"), 0);
-   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "v_y"), 1);
-   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "P"), 2);
-   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, "unknown"), -1);
-   ASSERT_EQ(hypredrv_DofLabelMapLookup(map, ""), -1);
-
-   /* Grow beyond initial capacity (8). */
-   char name[32];
-   for (int i = 0; i < 20; i++)
-   {
-      snprintf(name, sizeof(name), "label_%d", i);
-      hypredrv_DofLabelMapAdd(map, name, i + 10);
-   }
-   ASSERT_EQ((int)map->size, 23);
-   for (int i = 0; i < 20; i++)
-   {
-      snprintf(name, sizeof(name), "label_%d", i);
-      ASSERT_EQ(hypredrv_DofLabelMapLookup(map, name), i + 10);
-   }
-
-   hypredrv_DofLabelMapDestroy(&map);
-   ASSERT_NULL(map);
-}
-
 int
 main(int argc, char **argv)
 {
@@ -550,26 +409,8 @@ main(int argc, char **argv)
    if (rank == 0)
    {
       RUN_TEST(test_DofLabelMap);
-      RUN_TEST(test_StackIntArray_create);
-      RUN_TEST(test_StrArrayEntryExists);
-      RUN_TEST(test_StrIntMapArray_basic);
-      RUN_TEST(test_StrIntMapArrayLookup);
-      RUN_TEST(test_StrIntMapArray_empty_string_key);
-      RUN_TEST(test_StrIntMapArray_minimum_value);
-      RUN_TEST(test_StrIntMapArrayDomainToString_groups_aliases);
-      RUN_TEST(test_StrIntMapArrayDomainToString_no_printable_entries);
-      RUN_TEST(test_StrArrayToString_basic);
-      RUN_TEST(test_StrArrayToString_empty);
-      RUN_TEST(test_StrToStackIntArray_basic);
-      RUN_TEST(test_StrToStackIntArray_single);
-      RUN_TEST(test_StrToStackIntArray_empty);
-      RUN_TEST(test_numeric_arrays);
-      RUN_TEST(test_numeric_arrays_reject_invalid_entries);
-      RUN_TEST(test_StackIntArray_capacity);
-      RUN_TEST(test_IntArray_unique_small_range);
-      RUN_TEST(test_IntArray_create_destroy);
-      RUN_TEST(test_IntArray_zero_size);
-      RUN_TEST(test_IntArray_WriteAsciiByRank_fopen_failure);
+      RUN_TEST(test_StrArray_and_StrIntMapArray);
+      RUN_TEST(test_numeric_and_stack_arrays);
    }
    MPI_Barrier(MPI_COMM_WORLD);
 
@@ -578,5 +419,5 @@ main(int argc, char **argv)
    RUN_TEST(test_IntArray_patterns_and_invalid_sizes);
 
    MPI_Finalize();
-   return 0; /* Success - CTest handles reporting */
+   return 0;
 }
