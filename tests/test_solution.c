@@ -816,21 +816,27 @@ main(int argc, char **argv)
    ASSERT_EQ(HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST), 0);
    ASSERT_EQ(HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST), 0);
 #endif
-   RUN_TEST(test_failed_default_solution_preserves_borrowed_buffer);
-   RUN_TEST(test_failed_guess_preserves_installed_vectors);
-   RUN_TEST(test_reference_alias_survives_solution_replacement);
-   RUN_TEST(test_previous_mode_preserves_borrowed_vectors);
-   RUN_TEST(test_alias_ownership_transfers);
-   RUN_TEST(test_input_validation_preserves_vectors);
-   RUN_TEST(test_generated_and_file_guesses);
-   RUN_TEST(test_supplied_guess_before_parsing);
-   RUN_TEST(test_private_solution_operations_preserve_diagnostics);
-   RUN_TEST(test_rhs_replacement_preserves_retained_aliases);
-   RUN_TEST(test_known_borrowed_handles_keep_their_ownership);
-   RUN_TEST(test_rhs_and_reference_validate_input_once);
-   RUN_TEST(test_configured_rhs_and_reference_storage);
-   RUN_TEST(test_configured_vectors_require_arguments);
-   RUN_TEST(test_solution_values_preserve_storage);
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (rank == 0)
+   {
+      RUN_TEST(test_failed_default_solution_preserves_borrowed_buffer);
+      RUN_TEST(test_failed_guess_preserves_installed_vectors);
+      RUN_TEST(test_reference_alias_survives_solution_replacement);
+      RUN_TEST(test_previous_mode_preserves_borrowed_vectors);
+      RUN_TEST(test_alias_ownership_transfers);
+      RUN_TEST(test_input_validation_preserves_vectors);
+      RUN_TEST(test_generated_and_file_guesses);
+      RUN_TEST(test_supplied_guess_before_parsing);
+      RUN_TEST(test_private_solution_operations_preserve_diagnostics);
+      RUN_TEST(test_rhs_replacement_preserves_retained_aliases);
+      RUN_TEST(test_known_borrowed_handles_keep_their_ownership);
+      RUN_TEST(test_rhs_and_reference_validate_input_once);
+      RUN_TEST(test_configured_rhs_and_reference_storage);
+      RUN_TEST(test_configured_vectors_require_arguments);
+      RUN_TEST(test_solution_values_preserve_storage);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
    RUN_TEST(test_distributed_solution_replacement);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
    MPI_Finalize();

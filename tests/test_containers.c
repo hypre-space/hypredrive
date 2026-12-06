@@ -508,33 +508,36 @@ main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
 
-   RUN_TEST(test_StackIntArray_create);
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (rank == 0)
+   {
+      RUN_TEST(test_StackIntArray_create);
+      RUN_TEST(test_StrArrayEntryExists);
+      RUN_TEST(test_StrIntMapArray_basic);
+      RUN_TEST(test_StrIntMapArrayLookup);
+      RUN_TEST(test_StrIntMapArray_empty_string_key);
+      RUN_TEST(test_StrIntMapArray_minimum_value);
+      RUN_TEST(test_StrIntMapArrayDomainToString_groups_aliases);
+      RUN_TEST(test_StrIntMapArrayDomainToString_no_printable_entries);
+      RUN_TEST(test_StrArrayToString_basic);
+      RUN_TEST(test_StrArrayToString_empty);
+      RUN_TEST(test_StrToStackIntArray_basic);
+      RUN_TEST(test_StrToStackIntArray_single);
+      RUN_TEST(test_StrToStackIntArray_empty);
+      RUN_TEST(test_numeric_arrays);
+      RUN_TEST(test_numeric_arrays_reject_invalid_entries);
+      RUN_TEST(test_StackIntArray_capacity);
+      RUN_TEST(test_IntArray_unique_small_range);
+      RUN_TEST(test_IntArray_create_destroy);
+      RUN_TEST(test_IntArray_zero_size);
+      RUN_TEST(test_IntArray_WriteAsciiByRank_fopen_failure);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
 
-   RUN_TEST(test_StrArrayEntryExists);
-
-   RUN_TEST(test_StrIntMapArray_basic);
-   RUN_TEST(test_StrIntMapArrayLookup);
-   RUN_TEST(test_StrIntMapArray_empty_string_key);
-   RUN_TEST(test_StrIntMapArray_minimum_value);
-   RUN_TEST(test_StrIntMapArrayDomainToString_groups_aliases);
-   RUN_TEST(test_StrIntMapArrayDomainToString_no_printable_entries);
-   RUN_TEST(test_StrArrayToString_basic);
-   RUN_TEST(test_StrArrayToString_empty);
-
-   RUN_TEST(test_StrToStackIntArray_basic);
-   RUN_TEST(test_StrToStackIntArray_single);
-   RUN_TEST(test_StrToStackIntArray_empty);
-
-   RUN_TEST(test_numeric_arrays);
-   RUN_TEST(test_numeric_arrays_reject_invalid_entries);
-   RUN_TEST(test_StackIntArray_capacity);
    RUN_TEST(test_IntArray_distributed_labels);
-   RUN_TEST(test_IntArray_unique_small_range);
    RUN_TEST(test_IntArray_partition_reads);
    RUN_TEST(test_IntArray_patterns_and_invalid_sizes);
-   RUN_TEST(test_IntArray_create_destroy);
-   RUN_TEST(test_IntArray_zero_size);
-   RUN_TEST(test_IntArray_WriteAsciiByRank_fopen_failure);
 
    MPI_Finalize();
    return 0; /* Success - CTest handles reporting */

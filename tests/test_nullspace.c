@@ -327,9 +327,15 @@ main(int argc, char **argv)
    ASSERT_EQ(HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST), 0);
    ASSERT_EQ(HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST), 0);
 #endif
-   RUN_TEST(test_failed_replacement_preserves_modes);
-   RUN_TEST(test_private_modes_preserve_diagnostics);
-   RUN_TEST(test_storage_copy_and_projection);
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (rank == 0)
+   {
+      RUN_TEST(test_failed_replacement_preserves_modes);
+      RUN_TEST(test_private_modes_preserve_diagnostics);
+      RUN_TEST(test_storage_copy_and_projection);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
    RUN_TEST(test_distributed_validation_and_empty_rank);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
    MPI_Finalize();

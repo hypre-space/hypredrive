@@ -450,12 +450,18 @@ main(int argc, char **argv)
    ASSERT_EQ(HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST), 0);
    ASSERT_EQ(HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST), 0);
 #endif
-   RUN_TEST(test_changed_operators_invalidate_consumers);
-   RUN_TEST(test_invalid_replacements_preserve_registered_objects);
-   RUN_TEST(test_coordinates_retain_linear_system_aliases);
-   RUN_TEST(test_borrowed_coordinates_keep_original_ownership);
-   RUN_TEST(test_matrix_aliases_survive_replacement);
-   RUN_TEST(test_private_operator_registration_preserves_diagnostics);
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (rank == 0)
+   {
+      RUN_TEST(test_changed_operators_invalidate_consumers);
+      RUN_TEST(test_invalid_replacements_preserve_registered_objects);
+      RUN_TEST(test_coordinates_retain_linear_system_aliases);
+      RUN_TEST(test_borrowed_coordinates_keep_original_ownership);
+      RUN_TEST(test_matrix_aliases_survive_replacement);
+      RUN_TEST(test_private_operator_registration_preserves_diagnostics);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
    RUN_TEST(test_distributed_operator_registration);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
    MPI_Finalize();

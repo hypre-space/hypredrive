@@ -299,9 +299,15 @@ main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
    ASSERT_EQ(HYPREDRV_Initialize(), ERROR_NONE);
-   RUN_TEST(test_changed_labels_invalidate_consumers);
-   RUN_TEST(test_rejected_inputs_keep_map_and_consumers);
-   RUN_TEST(test_file_replacement_and_recovery);
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (rank == 0)
+   {
+      RUN_TEST(test_changed_labels_invalidate_consumers);
+      RUN_TEST(test_rejected_inputs_keep_map_and_consumers);
+      RUN_TEST(test_file_replacement_and_recovery);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
    RUN_TEST(test_distributed_construction_and_failures);
    RUN_TEST(test_distributed_label_changes_invalidate_every_consumer);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);

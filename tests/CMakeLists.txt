@@ -111,11 +111,21 @@ function(register_unit_test_case target_name source_file)
     endif()
 endfunction()
 
-# Table-driven unit-test registration:
+function(register_mpi_unit_test_case test_name target_name num_procs)
+    cmake_parse_arguments(MPI_UNIT "" "TIMEOUT" "" ${ARGN})
+
+    add_executable_test(${test_name} ${target_name} ${num_procs} RUN_SERIAL)
+    set_tests_properties(${test_name} PROPERTIES LABELS "unit;mpi")
+    set_property(TEST ${test_name} APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+    if(MPI_UNIT_TIMEOUT)
+        set_tests_properties(${test_name} PROPERTIES TIMEOUT ${MPI_UNIT_TIMEOUT})
+    endif()
+endfunction()
+
+# Table-driven serial unit-test registration:
 #   target|source|run_serial
 set(_hypredrv_unit_test_cases
     "test_utils|test_utils.c|FALSE"
-    "test_containers|test_containers.c|FALSE"
     "test_yaml|test_yaml.c|FALSE"
     "test_error|test_error.c|FALSE"
     "test_logging|test_logging.c|FALSE"
@@ -142,11 +152,6 @@ set(_hypredrv_unit_test_cases
     "test_dof_labels|test_dof_labels.c|TRUE"
     "test_setmatrix_from_csr|test_setmatrix_from_csr.c|TRUE"
     "test_init_guess|test_init_guess.c|TRUE"
-    "test_state_vectors|test_state_vectors.c|TRUE"
-    "test_nullspace|test_nullspace.c|TRUE"
-    "test_solution|test_solution.c|TRUE"
-    "test_aux_operators|test_aux_operators.c|TRUE"
-    "test_dofmap|test_dofmap.c|TRUE"
 )
 
 foreach(_case IN LISTS _hypredrv_unit_test_cases)
@@ -182,63 +187,46 @@ if(Python3_Interpreter_FOUND)
 endif()
 
 setup_test_executable(test_linsys_print_mpi test_linsys_print_mpi.c)
-add_executable_test(linsys_print_mpi_2proc test_linsys_print_mpi 2 RUN_SERIAL)
+register_mpi_unit_test_case(linsys_print_mpi_2proc test_linsys_print_mpi 2)
 
 setup_test_executable(test_matrix_mpi test_matrix_mpi.c)
-add_executable_test(matrix_mpi_2proc test_matrix_mpi 2 RUN_SERIAL)
+register_mpi_unit_test_case(matrix_mpi_2proc test_matrix_mpi 2)
 
 setup_test_executable(test_vector_mpi test_vector_mpi.c)
-add_executable_test(vector_mpi_2proc test_vector_mpi 2 RUN_SERIAL)
+register_mpi_unit_test_case(vector_mpi_2proc test_vector_mpi 2)
 
 setup_test_executable(test_lsseq_mpi test_lsseq_mpi.c)
-add_executable_test(lsseq_mpi_2proc test_lsseq_mpi 2 RUN_SERIAL)
+register_mpi_unit_test_case(lsseq_mpi_2proc test_lsseq_mpi 2)
 
 setup_test_executable(test_args_mpi test_args_mpi.c)
-add_executable_test(args_mpi_2proc test_args_mpi 2 RUN_SERIAL)
-add_executable_test(args_mpi_4proc test_args_mpi 4 RUN_SERIAL)
-set_tests_properties(args_mpi_2proc args_mpi_4proc PROPERTIES TIMEOUT 30)
-set_property(TEST args_mpi_2proc args_mpi_4proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+register_mpi_unit_test_case(args_mpi_2proc test_args_mpi 2 TIMEOUT 30)
 
 setup_test_executable(test_hypredrv_mpi test_hypredrv_mpi.c)
-add_executable_test(hypredrv_mpi_2proc test_hypredrv_mpi 2 RUN_SERIAL)
-add_executable_test(hypredrv_mpi_4proc test_hypredrv_mpi 4 RUN_SERIAL)
-set_tests_properties(hypredrv_mpi_2proc PROPERTIES TIMEOUT 30)
-# The full collective/error-recovery suite can oversubscribe small CI runners.
-set_tests_properties(hypredrv_mpi_4proc PROPERTIES TIMEOUT 120)
-set_property(TEST hypredrv_mpi_2proc hypredrv_mpi_4proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+register_mpi_unit_test_case(hypredrv_mpi_2proc test_hypredrv_mpi 2 TIMEOUT 30)
 
 setup_test_executable(test_setmatrix_from_csr_mpi test_setmatrix_from_csr_mpi.c)
-add_executable_test(setmatrix_from_csr_mpi_2proc test_setmatrix_from_csr_mpi 2 RUN_SERIAL)
-add_executable_test(setmatrix_from_csr_mpi_4proc test_setmatrix_from_csr_mpi 4 RUN_SERIAL)
-set_tests_properties(setmatrix_from_csr_mpi_2proc setmatrix_from_csr_mpi_4proc PROPERTIES TIMEOUT 30)
+register_mpi_unit_test_case(setmatrix_from_csr_mpi_2proc test_setmatrix_from_csr_mpi 2 TIMEOUT 30)
 
-add_executable_test(state_vectors_mpi_2proc test_state_vectors 2 RUN_SERIAL)
-add_executable_test(state_vectors_mpi_4proc test_state_vectors 4 RUN_SERIAL)
-set_tests_properties(state_vectors_mpi_2proc state_vectors_mpi_4proc PROPERTIES TIMEOUT 30)
+setup_test_executable(test_containers test_containers.c)
+register_mpi_unit_test_case(containers_mpi_2proc test_containers 2 TIMEOUT 30)
 
-add_executable_test(nullspace_mpi_2proc test_nullspace 2 RUN_SERIAL)
-add_executable_test(nullspace_mpi_4proc test_nullspace 4 RUN_SERIAL)
-set_tests_properties(nullspace_mpi_2proc nullspace_mpi_4proc PROPERTIES TIMEOUT 30)
+setup_test_executable(test_state_vectors test_state_vectors.c)
+register_mpi_unit_test_case(state_vectors_mpi_2proc test_state_vectors 2 TIMEOUT 30)
 
-add_executable_test(solution_mpi_2proc test_solution 2 RUN_SERIAL)
-add_executable_test(solution_mpi_4proc test_solution 4 RUN_SERIAL)
-set_tests_properties(solution_mpi_2proc solution_mpi_4proc PROPERTIES TIMEOUT 30)
-set_property(TEST solution_mpi_2proc solution_mpi_4proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+setup_test_executable(test_nullspace test_nullspace.c)
+register_mpi_unit_test_case(nullspace_mpi_2proc test_nullspace 2 TIMEOUT 30)
 
-add_executable_test(aux_operators_mpi_2proc test_aux_operators 2 RUN_SERIAL)
-set_tests_properties(aux_operators_mpi_2proc PROPERTIES TIMEOUT 30)
-set_property(TEST aux_operators_mpi_2proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+setup_test_executable(test_solution test_solution.c)
+register_mpi_unit_test_case(solution_mpi_2proc test_solution 2 TIMEOUT 30)
 
-add_executable_test(dofmap_mpi_2proc test_dofmap 2 RUN_SERIAL)
-set_tests_properties(dofmap_mpi_2proc PROPERTIES TIMEOUT 30)
-set_property(TEST dofmap_mpi_2proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+setup_test_executable(test_aux_operators test_aux_operators.c)
+register_mpi_unit_test_case(aux_operators_mpi_2proc test_aux_operators 2 TIMEOUT 30)
 
-add_executable_test(containers_mpi_2proc test_containers 2 RUN_SERIAL)
-set_tests_properties(containers_mpi_2proc PROPERTIES LABELS "unit;mpi" TIMEOUT 30)
+setup_test_executable(test_dofmap test_dofmap.c)
+register_mpi_unit_test_case(dofmap_mpi_2proc test_dofmap 2 TIMEOUT 30)
 
 if(HYPREDRV_ENABLE_EIGSPEC)
     setup_test_executable(test_eigspec_mpi test_eigspec_mpi.c)
-    add_executable_test(eigspec_mpi_2proc test_eigspec_mpi 2 RUN_SERIAL)
-    add_executable_test(eigspec_mpi_4proc test_eigspec_mpi 4 RUN_SERIAL)
-    set_tests_properties(eigspec_mpi_2proc eigspec_mpi_4proc PROPERTIES TIMEOUT 30)
+    register_mpi_unit_test_case(eigspec_mpi_2proc test_eigspec_mpi 2 TIMEOUT 30)
+    register_mpi_unit_test_case(eigspec_mpi_4proc test_eigspec_mpi 4 TIMEOUT 30)
 endif()

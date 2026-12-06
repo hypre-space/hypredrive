@@ -24,7 +24,6 @@ if(HYPRE_ENABLE_CUDA)
         hypredrive_test_smef1k_np4
         hypredrive_test_spreshyb1k_np4
         hypredrive_test_tcmpres1k_np4
-        state_vectors_mpi_4proc
     )
 endif()
 

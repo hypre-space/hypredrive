@@ -302,12 +302,18 @@ main(int argc, char **argv)
    ASSERT_EQ(HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST), 0);
    ASSERT_EQ(HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST), 0);
 #endif
-   RUN_TEST(test_correction_uses_solution_storage);
-   RUN_TEST(test_data_access_preserves_requested_storage);
-   RUN_TEST(test_registration_rotation_and_replacement);
-   RUN_TEST(test_private_state_operations_preserve_diagnostics);
-   RUN_TEST(test_uninitialized_solution_is_rejected);
-   RUN_TEST(test_incompatible_layouts_are_rejected);
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (rank == 0)
+   {
+      RUN_TEST(test_correction_uses_solution_storage);
+      RUN_TEST(test_data_access_preserves_requested_storage);
+      RUN_TEST(test_registration_rotation_and_replacement);
+      RUN_TEST(test_private_state_operations_preserve_diagnostics);
+      RUN_TEST(test_uninitialized_solution_is_rejected);
+      RUN_TEST(test_incompatible_layouts_are_rejected);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
    RUN_TEST(test_distributed_states_with_empty_rank);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
    MPI_Finalize();
