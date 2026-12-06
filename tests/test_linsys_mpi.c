@@ -1139,7 +1139,7 @@ test_nullspace_serial(void)
       ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, modes), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 1, modes), ERROR_NONE);
       HYPRE_IJVector exact = obj->vec_ns, near_m = obj->vec_nn;
-      int            gen = obj->iargs->precon.mgr.rbm_input_generation;
+      uint64_t       gen = obj->iargs->precon.mgr.rbm_input_generation;
 
       HYPRE_Complex zero[] = {0.0, 0.0}, invalid[] = {NAN, 1.0};
       ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, NULL) & ERROR_INVALID_VAL);
@@ -1508,8 +1508,8 @@ static void
 test_dofmap_serial(void)
 {
    /* Changed labels invalidate MGR and multi-DOF AMG, keep scalar AMG */
-   const char *methods[] = {"  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
-                            "    coarsest_level: amg",
+   const char *methods[] = {("  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
+                             "    coarsest_level: amg"),
                             "  amg:\n    coarsening:\n      num_functions: 2", "  amg: {}"};
    const int locations[] = {
       0,

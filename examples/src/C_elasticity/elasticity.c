@@ -213,10 +213,6 @@ typedef struct
 /*--------------------------------------------------------------------------
  * Prototypes
  *--------------------------------------------------------------------------*/
-static inline HYPRE_BigInt grid2idx(const HYPRE_BigInt gcoords[3],
-                                    const HYPRE_Int bcoords[3], const HYPRE_Int gdims[3],
-                                    HYPRE_BigInt **pstarts);
-
 int      PrintUsage(void);
 int      CreateDistMesh(MPI_Comm, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int,
                         HYPRE_Int, DistMesh **);
@@ -289,15 +285,6 @@ PrintUsage(void)
    printf("\n");
 
    return 0;
-}
-
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
 }
 
 /*--------------------------------------------------------------------------
@@ -721,24 +708,6 @@ ValidateSolverPreset(const char *preset, int myid)
 /*--------------------------------------------------------------------------
  * Compute global index from global grid coordinates
  *--------------------------------------------------------------------------*/
-static inline HYPRE_BigInt
-grid2idx(const HYPRE_BigInt gcoords[3], const HYPRE_Int bcoords[3],
-         const HYPRE_Int gdims[3], HYPRE_BigInt **pstarts)
-{
-   /* Blocks are numbered in MPI Cartesian rank order (row-major, z fastest) so
-    * that each rank's row range is ascending with rank, as required by hypre */
-   return pstarts[0][bcoords[0]] * (HYPRE_BigInt)gdims[1] * (HYPRE_BigInt)gdims[2] +
-          pstarts[1][bcoords[1]] * (HYPRE_BigInt)gdims[2] *
-             (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) +
-          pstarts[2][bcoords[2]] * (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) *
-             (pstarts[1][bcoords[1] + 1] - pstarts[1][bcoords[1]]) +
-          ((gcoords[2] - pstarts[2][bcoords[2]]) *
-              (pstarts[1][bcoords[1] + 1] - pstarts[1][bcoords[1]]) +
-           (gcoords[1] - pstarts[1][bcoords[1]])) *
-             (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) +
-          (gcoords[0] - pstarts[0][bcoords[0]]);
-}
-
 /* Largest block c in [0,P-1] with starts[c] <= idx */
 static inline HYPRE_Int
 FindBlock(const HYPRE_BigInt *starts, HYPRE_Int P, HYPRE_BigInt idx)
@@ -799,9 +768,9 @@ CreateDistMesh(MPI_Comm comm, HYPRE_Int Nx, HYPRE_Int Ny, HYPRE_Int Nz, HYPRE_In
    HYPRE_BigInt gcoords[3] = {mesh->pstarts[0][mesh->coords[0]],
                               mesh->pstarts[1][mesh->coords[1]],
                               mesh->pstarts[2][mesh->coords[2]]};
-   mesh->ilower            = grid2idx(gcoords, mesh->coords, mesh->gdims, mesh->pstarts);
-   mesh->local_size        = mesh->nlocal[0] * mesh->nlocal[1] * mesh->nlocal[2];
-   mesh->iupper            = mesh->ilower + mesh->local_size - 1;
+   mesh->ilower     = Grid2Idx3D(gcoords, mesh->coords, mesh->gdims, mesh->pstarts);
+   mesh->local_size = mesh->nlocal[0] * mesh->nlocal[1] * mesh->nlocal[2];
+   mesh->iupper     = mesh->ilower + mesh->local_size - 1;
 
    MPI_Cart_shift(mesh->cart_comm, 0, 1, &mesh->nbrs[0], &mesh->nbrs[1]);
    MPI_Cart_shift(mesh->cart_comm, 1, 1, &mesh->nbrs[2], &mesh->nbrs[3]);
@@ -1603,7 +1572,7 @@ BuildElasticitySystem_Q1Hex(DistMesh *mesh, ElasticParams *params, HYPRE_IJMatri
                   HYPRE_Int owner_bc[3];
                   for (int d = 0; d < 3; d++)
                      owner_bc[d] = FindBlock(mesh->pstarts[d], mesh->pdims[d], ng[a][d]);
-                  node_gid[a]        = grid2idx(ng[a], owner_bc, gdims, pstarts);
+                  node_gid[a]        = Grid2Idx3D(ng[a], owner_bc, gdims, pstarts);
                   dof_gid[3 * a + 0] = 3 * node_gid[a] + 0;
                   dof_gid[3 * a + 1] = 3 * node_gid[a] + 1;
                   dof_gid[3 * a + 2] = 3 * node_gid[a] + 2;
@@ -1748,7 +1717,7 @@ BuildElasticitySystem_Q1Hex(DistMesh *mesh, ElasticParams *params, HYPRE_IJMatri
          /* Every node on this rank's part of the x=0 plane is owned locally */
          HYPRE_BigInt ncoords[3] = {0, pstarts[1][p[1]] + node_idx / nz_plane,
                                     pstarts[2][p[2]] + node_idx % nz_plane};
-         HYPRE_BigInt n_gid      = grid2idx(ncoords, p, gdims, pstarts);
+         HYPRE_BigInt n_gid      = Grid2Idx3D(ncoords, p, gdims, pstarts);
          HYPRE_Int    local_idx  = node_idx * 3;
          for (int c = 0; c < 3; c++)
          {
@@ -2107,20 +2076,6 @@ BuildMixedTwoMaterialSystem(DistMesh *mesh, ElasticParams *params, HYPRE_IJMatri
  * Write vector VTK (RectilinearGrid, point vectors named "displacement")
  *   - Simpler than Laplacian's: no ghost exchanges, non-overlapping pieces
  *--------------------------------------------------------------------------*/
-static void
-WriteCoordArray(FILE *fp, const char *name, double start, double delta, int count)
-{
-   fprintf(fp, "        <DataArray type=\"Float64\" Name=\"%s\" format=\"ascii\">\n",
-           name);
-   fprintf(fp, "          ");
-   for (int i = 0; i < count; i++)
-   {
-      fprintf(fp, "%.15g ", start + i * delta);
-      if ((i + 1) % 6 == 0) fprintf(fp, "\n          ");
-   }
-   fprintf(fp, "\n        </DataArray>\n");
-}
-
 int
 WriteVTKsolutionVector(DistMesh *mesh, ElasticParams *params, HYPRE_Real *sol_data)
 {
@@ -2611,7 +2566,7 @@ WriteVTKMixedSolution(DistMesh *mesh, ElasticParams *params, HYPRE_Real *mixed_s
             HYPRE_Int    bc[3];
             for (int d = 0; d < 3; d++)
                bc[d] = FindBlock(mesh->pstarts[d], mesh->pdims[d], ng[d]);
-            HYPRE_BigInt nid = grid2idx(ng, bc, gdims, pstarts);
+            HYPRE_BigInt nid = Grid2Idx3D(ng, bc, gdims, pstarts);
             for (int i = 0; i < 3; i++)
             {
                HYPRE_BigInt sg  = 3 * nid + i;

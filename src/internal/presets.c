@@ -43,7 +43,7 @@ static size_t  g_cap_user_presets = 0;
  *-----------------------------------------------------------------------------*/
 
 static void
-normalize_preset_name(char *s)
+NormalizePresetName(char *s)
 {
    for (; *s; ++s)
    {
@@ -103,7 +103,7 @@ hypredrv_PresetRegisterTyped(const char *name, const char *yaml_text, const char
       hypredrv_AllocationFailure("Failed to allocate preset name");
       return ERROR_ALLOCATION;
    }
-   normalize_preset_name(norm);
+   NormalizePresetName(norm);
 
    /* Reserve method names and numeric aliases accepted by the solver parser,
     * including spellings that normalize to a reserved name. */
@@ -254,7 +254,7 @@ hypredrv_PresetLoadTypeNode(const char *preset_name, hypredrv_PresetKind kind,
       hypredrv_AllocationFailure("Failed to allocate preset lookup name");
       return NULL;
    }
-   normalize_preset_name(norm);
+   NormalizePresetName(norm);
    const Preset *preset =
       PresetFindIn(g_presets, sizeof(g_presets) / sizeof(g_presets[0]), norm, (int)kind);
    if (!preset)

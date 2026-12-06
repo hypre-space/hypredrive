@@ -302,7 +302,7 @@ hypredrv_BinaryPathPrefixIsSafe(const char *prefix)
       return 0;
    }
    len = strlen(prefix);
-   if (len == 0 || len >= (size_t)MAX_FILENAME_LENGTH)
+   if (len >= (size_t)MAX_FILENAME_LENGTH)
    {
       return 0;
    }
@@ -580,12 +580,7 @@ hypredrv_SplitFilename(const char *filename, char **dirname_ptr, char **basename
          snprintf(dirname, (size_t)dirname_length + 1, "%.*s", dirname_length, filename);
       }
 
-      /* Allocate memory and copy basename */
-      basename = (char *)malloc(strlen(last_slash + 1) + 1);
-      if (basename)
-      {
-         snprintf(basename, strlen(last_slash + 1) + 1, "%s", last_slash + 1);
-      }
+      basename = strdup(last_slash + 1);
    }
    else
    {
@@ -606,30 +601,16 @@ hypredrv_SplitFilename(const char *filename, char **dirname_ptr, char **basename
 void
 hypredrv_CombineFilename(const char *dirname, const char *basename, char **filename_ptr)
 {
-   size_t length   = 0;
-   char  *filename = NULL;
+   size_t dir_len     = strlen(dirname);
+   int    needs_slash = (dir_len > 0 && dirname[dir_len - 1] != '/');
+   size_t length      = dir_len + strlen(basename) + (size_t)needs_slash + 1;
+   char  *filename    = (char *)malloc(length);
 
-   /* Compute filename length. +2 for the slash and null terminator */
-   length = strlen(dirname) + strlen(basename) + 2;
-
-   /* Allocate space for the filename */
-   filename = (char *)malloc(length);
-
-   /* Combine dirname and basename */
    if (filename != NULL)
    {
-      snprintf(filename, length, "%s", dirname);
-
-      /* Add a slash only if dirname is not empty and does not already end in a slash */
-      if (dirname[0] != '\0' && dirname[strlen(dirname) - 1] != '/')
-      {
-         strncat(filename, "/", length - strlen(filename) - 1);
-      }
-
-      strncat(filename, basename, length - strlen(filename) - 1);
+      snprintf(filename, length, "%s%s%s", dirname, needs_slash ? "/" : "", basename);
    }
 
-   /* Set output pointer */
    *filename_ptr = filename;
 }
 

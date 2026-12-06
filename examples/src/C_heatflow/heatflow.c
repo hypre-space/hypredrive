@@ -168,10 +168,8 @@ static const HYPRE_Real gauss_x[2] = {-0.5773502691896257, 0.5773502691896257};
 static const HYPRE_Real gauss_w[2] = {1.0, 1.0};
 
 /* Prototypes */
-static inline HYPRE_BigInt grid2idx(const HYPRE_BigInt g[3], const HYPRE_Int c[3],
-                                    const HYPRE_Int gd[3], HYPRE_BigInt **ps);
-int                        PrintUsage(void);
-int                        ParseArguments(int, char **, HeatParams *, int, int);
+int           PrintUsage(void);
+int           ParseArguments(int, char **, HeatParams *, int, int);
 static double ComputeTotalEnergyLumped(DistMesh *, HeatParams *, const HYPRE_Real *);
 int  CreateDistMesh(MPI_Comm, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int,
                     HYPRE_Int, DistMesh **);
@@ -287,15 +285,6 @@ PrintUsage(void)
    printf("                         0x4: Print linear system matrices\n");
    printf("  -h|--help         : This help\n\n");
    return 0;
-}
-
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
 }
 
 int
@@ -534,22 +523,6 @@ find_owner(const HYPRE_BigInt g[3], const HYPRE_Int pd[3], HYPRE_BigInt **ps,
 
 /* Compute global DOF ID for node at grid coordinates g.
  * This MUST be called with the correct owner processor coordinates. */
-static inline HYPRE_BigInt
-grid2idx(const HYPRE_BigInt g[3], const HYPRE_Int c[3], const HYPRE_Int gd[3],
-         HYPRE_BigInt **ps)
-{
-   /* Blocks are numbered in MPI Cartesian rank order (row-major, z fastest) so
-    * that each rank's row range is ascending with rank, as required by hypre */
-   return ps[0][c[0]] * gd[1] * gd[2] +
-          ps[1][c[1]] * gd[2] * (ps[0][c[0] + 1] - ps[0][c[0]]) +
-          ps[2][c[2]] * (ps[0][c[0] + 1] - ps[0][c[0]]) *
-             (ps[1][c[1] + 1] - ps[1][c[1]]) +
-          ((g[2] - ps[2][c[2]]) * (ps[1][c[1] + 1] - ps[1][c[1]]) +
-           (g[1] - ps[1][c[1]])) *
-             (ps[0][c[0] + 1] - ps[0][c[0]]) +
-          (g[0] - ps[0][c[0]]);
-}
-
 /* Compute global DOF ID for any node, finding the correct owner first */
 static inline HYPRE_BigInt
 grid2idx_any(const HYPRE_BigInt g[3], const HYPRE_Int pd[3], const HYPRE_Int gd[3],
@@ -557,7 +530,7 @@ grid2idx_any(const HYPRE_BigInt g[3], const HYPRE_Int pd[3], const HYPRE_Int gd[
 {
    HYPRE_Int owner_c[3];
    find_owner(g, pd, ps, owner_c);
-   return grid2idx(g, owner_c, gd, ps);
+   return Grid2Idx3D(g, owner_c, gd, ps);
 }
 
 int
@@ -606,7 +579,7 @@ CreateDistMesh(MPI_Comm comm, HYPRE_Int Nx, HYPRE_Int Ny, HYPRE_Int Nz, HYPRE_In
 
    HYPRE_BigInt g0[3] = {m->pstarts[0][m->coords[0]], m->pstarts[1][m->coords[1]],
                          m->pstarts[2][m->coords[2]]};
-   m->ilower          = grid2idx(g0, m->coords, m->gdims, m->pstarts);
+   m->ilower          = Grid2Idx3D(g0, m->coords, m->gdims, m->pstarts);
    m->local_size      = m->nlocal[0] * m->nlocal[1] * m->nlocal[2];
    m->iupper          = m->ilower + m->local_size - 1;
 
@@ -785,7 +758,7 @@ InitializeTemperatureField(DistMesh *mesh, HeatParams *params, HYPRE_Real *T_now
       for (HYPRE_BigInt gy = ps[1][c[1]]; gy < ps[1][c[1] + 1]; gy++)
          for (HYPRE_BigInt gx = ps[0][c[0]]; gx < ps[0][c[0] + 1]; gx++)
          {
-            HYPRE_BigInt gid = grid2idx((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
+            HYPRE_BigInt gid = Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
             HYPRE_BigInt li  = gid - mesh->ilower;
             T_now[li]        = MMS_ExactSolution(gx * hx, gy * hy, gz * hz, 0.0, params);
          }
@@ -912,7 +885,7 @@ ComputeMMSError(DistMesh *m, HeatParams *p, HYPRE_Real *T, double t, double *L2_
       for (HYPRE_BigInt gy = ps[1][c[1]]; gy < ps[1][c[1] + 1]; gy++)
          for (HYPRE_BigInt gx = ps[0][c[0]]; gx < ps[0][c[0] + 1]; gx++)
          {
-            HYPRE_BigInt gid = grid2idx((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
+            HYPRE_BigInt gid = Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
             HYPRE_BigInt li  = gid - m->ilower;
 
             HYPRE_Real x = gx * hx;
@@ -1491,7 +1464,7 @@ BuildNonlinearSystem_Heat(HYPREDRV_t hypredrv, DistMesh *m, HeatParams *p,
          for (HYPRE_BigInt gz = ps[2][c[2]]; gz < ps[2][c[2] + 1]; gz++)
             for (HYPRE_BigInt gx = ps[0][c[0]]; gx < ps[0][c[0] + 1]; gx++)
             {
-               HYPRE_BigInt gid = grid2idx((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
+               HYPRE_BigInt gid = Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
                HYPRE_IJMatrixSetValues(A, 1, &one, &gid, &gid, &onev);
                HYPRE_IJVectorSetValues(b, 1, &gid, &zero_rhs);
             }

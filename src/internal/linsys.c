@@ -1287,7 +1287,6 @@ LinearSystemMatrixMarketCopyRows(HYPRE_ParCSRMatrix par_A, HYPRE_BigInt num_rows
                                  HYPRE_BigInt *col_indices, HYPRE_Complex *values)
 {
    HYPRE_BigInt cursor = 0;
-   HYPRE_Int    ierr   = 0;
 
    indptr[0] = 0;
    for (HYPRE_BigInt row = 0; row < num_rows; row++)
@@ -1296,7 +1295,8 @@ LinearSystemMatrixMarketCopyRows(HYPRE_ParCSRMatrix par_A, HYPRE_BigInt num_rows
       HYPRE_BigInt  *row_cols = NULL;
       HYPRE_Complex *row_vals = NULL;
 
-      ierr = HYPRE_ParCSRMatrixGetRow(par_A, row, &row_size, &row_cols, &row_vals);
+      HYPRE_Int ierr =
+         HYPRE_ParCSRMatrixGetRow(par_A, row, &row_size, &row_cols, &row_vals);
       if (ierr || row_size < 0 || (HYPRE_BigInt)row_size > num_nonzeros - cursor)
       {
          if (!ierr)
@@ -1866,7 +1866,7 @@ LinearSystemIJMatrixReadFromFile(MPI_Comm comm, const LS_args *args,
 /* set_suffix and init_suffix/last_suffix are mutually exclusive, and the
  * precmat sequence options are only meaningful together. */
 static void
-LinearSystemValidateSuffixAndSequence(LS_args *args)
+LinearSystemValidateSuffixAndSequence(const LS_args *args)
 {
    /* set_suffix and init_suffix/last_suffix are mutually exclusive */
    /* GCOVR_EXCL_BR_START */
@@ -4298,15 +4298,14 @@ hypredrv_LinearSystemComputeVectorNorm(HYPRE_IJVector vec, const char *norm_type
    }
    /* GCOVR_EXCL_STOP */
 
-   double   global_norm = 0.0;
-   MPI_Comm comm        = hypre_ParVectorComm(par_vec);
+   MPI_Comm comm = hypre_ParVectorComm(par_vec);
 
    /* GCOVR_EXCL_BR_START */
    if (!strcmp(norm_type, "L2") || !strcmp(norm_type, "l2")) /* GCOVR_EXCL_BR_STOP */
    {
       /* hypre_ParVectorInnerProd is GPU-aware - no migration needed */
-      global_norm = (double)hypre_ParVectorInnerProd(par_vec, par_vec);
-      *norm       = sqrt(global_norm);
+      double global_norm = (double)hypre_ParVectorInnerProd(par_vec, par_vec);
+      *norm              = sqrt(global_norm);
    }
    else
    {

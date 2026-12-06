@@ -78,10 +78,9 @@ void     hypredrv_ObjectFinalize(void);
 uint32_t hypredrv_ObjectCreate(MPI_Comm, hypredrv_t **);
 uint32_t hypredrv_ObjectDestroy(hypredrv_t **);
 void     hypredrv_ObjectDestroySolvers(hypredrv_t *);
-void     hypredrv_ObjectApplyRuntimeSettings(hypredrv_t *);
+void     hypredrv_ObjectApplyRuntimeSettings(const hypredrv_t *);
 void     hypredrv_ObjectPrepareExecution(hypredrv_t *, void *, int);
 void     hypredrv_ObjectPrintStats(hypredrv_t *, int);
-void     hypredrv_ObjectDumpLinearSystem(hypredrv_t *, int);
 
 /* Registration validates and copies initialized, borrowed state handles. Other
  * state operations receive indices checked at the public boundary; correction

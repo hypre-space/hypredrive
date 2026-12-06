@@ -145,22 +145,10 @@ hypredrv_PreconReuseDestroyArgs(PreconReuse_args *args)
       return;
    }
 
-   if (args->linear_system_ids)
-   {
-      hypredrv_IntArrayDestroy(&args->linear_system_ids);
-   }
-
-   if (args->guards.rebuild_on_new_level)
-   {
-      hypredrv_IntArrayDestroy(&args->guards.rebuild_on_new_level);
-   }
-
-   if (args->adaptive.components)
-   {
-      free(args->adaptive.components);
-      args->adaptive.components = NULL;
-   }
-
+   hypredrv_IntArrayDestroy(&args->linear_system_ids);
+   hypredrv_IntArrayDestroy(&args->guards.rebuild_on_new_level);
+   free(args->adaptive.components);
+   args->adaptive.components     = NULL;
    args->adaptive.num_components = 0;
    args->frequency               = 0;
    args->per_timestep            = 0;
@@ -277,13 +265,6 @@ PreconReuseApplyAdaptiveImplicitDefaults(PreconReuse_args *args,
    {
       args->guards.max_iteration_ratio = PRECON_REUSE_DEFAULT_MAX_ITERATION_RATIO;
    }
-}
-
-static void
-PreconReuseApplyAdaptiveShorthandDefaults(PreconReuse_args *args)
-{
-   /* Unconditional defaults — equivalent to implicit with neither field seen. */
-   PreconReuseApplyAdaptiveImplicitDefaults(args, 0, 0, 0);
 }
 
 static const StrIntMap k_direction_map[] = {
@@ -900,7 +881,6 @@ PreconReuseCollectSamples(const PreconReuseScoreComponent_args *component,
            idx--) /* GCOVR_EXCL_BR_LINE */
       {
          LevelEntry entry;
-         int        entry_id     = 0;
          int        num_solves   = 0;
          int        linear_iters = 0;
          double     setup_time   = 0.0;
@@ -923,7 +903,7 @@ PreconReuseCollectSamples(const PreconReuseScoreComponent_args *component,
          }
          if (hypredrv_StatsLevelGetEntrySummary(
                 stats, component->history.level, idx, /* GCOVR_EXCL_BR_LINE */
-                &entry_id, &num_solves, &linear_iters, &setup_time,
+                NULL, &num_solves, &linear_iters, &setup_time,
                 &solve_time) != /* GCOVR_EXCL_BR_LINE */
              0)                 /* GCOVR_EXCL_BR_LINE */
          {
@@ -931,7 +911,6 @@ PreconReuseCollectSamples(const PreconReuseScoreComponent_args *component,
             hypredrv_ErrorCodeResetAll();
             continue;
          }
-         (void)entry_id;
          samples[count].num_solves = num_solves;
          samples[count].iterations = linear_iters;
          samples[count].setup_time = setup_time;
@@ -1224,7 +1203,7 @@ PreconReuseNormalizedDistance(PreconReuseDirection direction, double aggregate,
 static int
 PreconReuseAdaptiveTimestepGuard(const PreconReuse_args *args,
                                  const IntArray *timestep_starts, const Stats *stats,
-                                 PreconReuseState *state, int next_ls_id,
+                                 const PreconReuseState *state, int next_ls_id,
                                  PreconReuseDecision *decision, int *rebuild)
 {
    if (args->guards.rebuild_on_new_timestep && state->count > 0) /* GCOVR_EXCL_BR_LINE */
@@ -1251,9 +1230,9 @@ PreconReuseAdaptiveTimestepGuard(const PreconReuse_args *args,
    return 0;
 }
 
-/* First half of the guard cascade: event-driven rules that force a rebuild
- * regardless of the recorded history. Returns 1 when a decision was reached
- * (stored in *rebuild), or 0 to continue evaluating. */
+/* Event-driven guard rules that force a rebuild regardless of recorded
+ * history. Returns 1 when a decision was reached (stored in *rebuild), or 0 to
+ * continue evaluating. */
 static int
 PreconReuseAdaptiveEventGuards(const PreconReuse_args *args,
                                const IntArray *timestep_starts, const Stats *stats,
@@ -1320,8 +1299,8 @@ PreconReuseAdaptiveEventGuards(const PreconReuse_args *args,
    return 0;
 }
 
-/* Second half of the guard cascade: rules that depend on the recorded baseline
- * and on how long the current preconditioner has already been reused. */
+/* Guard rules that depend on the recorded baseline and on how long the current
+ * preconditioner has already been reused. */
 static int
 PreconReuseAdaptiveBaselineGuards(const PreconReuse_args *args, PreconReuseState *state,
                                   int next_ls_id, PreconReuseDecision *decision,
@@ -1955,6 +1934,23 @@ PreconReuseParseComponentNode(YAMLnode *node, PreconReuseScoreComponent_args *co
    return 1;
 }
 
+/* Counts the "-" entries of a YAML sequence node. */
+static size_t
+PreconReuseCountSequenceItems(const YAMLnode *node)
+{
+   size_t count = 0;
+
+   for (const YAMLnode *item = node->children; item != NULL; item = item->next)
+   {                               /* GCOVR_EXCL_BR_LINE */
+      if (!strcmp(item->key, "-")) /* GCOVR_EXCL_BR_LINE */
+      {
+         count++;
+      }
+   }
+
+   return count;
+}
+
 /* rebuild_on_new_level accepts either an inline list or a sequence of mappings
  * carrying a `level:` key. */
 static int
@@ -1964,16 +1960,9 @@ PreconReuseParseRebuildOnNewLevel(YAMLnode *child, const char *value,
    IntArray *levels = NULL;
    if (child->children)
    {
-      size_t count = 0;
-      for (YAMLnode *item = child->children; item != NULL; item = item->next)
-      {                               /* GCOVR_EXCL_BR_LINE */
-         if (!strcmp(item->key, "-")) /* GCOVR_EXCL_BR_LINE */
-         {
-            count++;
-         }
-      }
-      levels = hypredrv_IntArrayCreate(count); /* GCOVR_EXCL_BR_LINE */
-      if (!levels)                             /* GCOVR_EXCL_BR_LINE */
+      size_t count = PreconReuseCountSequenceItems(child);
+      levels       = hypredrv_IntArrayCreate(count); /* GCOVR_EXCL_BR_LINE */
+      if (!levels)                                   /* GCOVR_EXCL_BR_LINE */
       {
          hypredrv_AllocationFailure("Failed to allocate guard levels");
          return 0;
@@ -2175,13 +2164,8 @@ PreconReuseParseAdaptiveNode(YAMLnode *node, PreconReuseAdaptive_args *adaptive)
          if (!hypredrv_ParseDouble(value,
                                    &adaptive->rebuild_threshold)) /* GCOVR_EXCL_BR_LINE */
          {
-            hypredrv_ErrorCodeSet(ERROR_INVALID_VAL); /* GCOVR_EXCL_BR_LINE */
-            hypredrv_ErrorMsgAdd(                     /* GCOVR_EXCL_BR_LINE */
-                                 "Invalid "
-                                 "preconditioner.reuse.adaptive.rebuild_threshold: '%s'",
-                                 value ? value : "");
-            YAML_NODE_SET_INVALID_VAL(child);
-            return 0;
+            return PreconReuseRejectValue(
+               child, "preconditioner.reuse.adaptive.rebuild_threshold", value);
          }
          YAML_NODE_SET_VALID(child);
       } /* GCOVR_EXCL_BR_LINE */
@@ -2190,26 +2174,14 @@ PreconReuseParseAdaptiveNode(YAMLnode *node, PreconReuseAdaptive_args *adaptive)
          if (!hypredrv_ParseDouble(value, &adaptive->positive_floor) ||
              adaptive->positive_floor <= 0.0) /* GCOVR_EXCL_BR_LINE */
          {
-            hypredrv_ErrorCodeSet(ERROR_INVALID_VAL); /* GCOVR_EXCL_BR_LINE */
-            hypredrv_ErrorMsgAdd(                     /* GCOVR_EXCL_BR_LINE */
-                                 "Invalid preconditioner.reuse.adaptive.positive_floor: "
-                                 "'%s'",
-                                 value ? value : "");
-            YAML_NODE_SET_INVALID_VAL(child);
-            return 0;
+            return PreconReuseRejectValue(
+               child, "preconditioner.reuse.adaptive.positive_floor", value);
          }
          YAML_NODE_SET_VALID(child);
       }
       else if (!strcmp(child->key, "components"))
       {
-         size_t count = 0;
-         for (YAMLnode *item = child->children; item != NULL; item = item->next)
-         {                               /* GCOVR_EXCL_BR_LINE */
-            if (!strcmp(item->key, "-")) /* GCOVR_EXCL_BR_LINE */
-            {
-               count++;
-            }
-         }
+         size_t count = PreconReuseCountSequenceItems(child);
          if (count == 0)
          {
             hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
@@ -2275,56 +2247,48 @@ typedef struct
 } PreconReuseSeenKeys;
 
 /* A scalar preconditioner.reuse node is shorthand for a frequency, the literal
- * "always", or a policy name. */
+ * "always", or a policy name. Caller ensures parent has a non-empty scalar value. */
 static void
 PreconReuseSetArgsFromScalar(PreconReuse_args *args, YAMLnode *parent)
 {
-   if (!parent->children && parent->val &&
-       strcmp(parent->val, "") != 0) /* GCOVR_EXCL_BR_LINE */
+   if (hypredrv_ParseInt(parent->val, &args->frequency))
    {
-      if (hypredrv_ParseInt(parent->val, &args->frequency))
-      {
-         args->enabled = 1;
-         args->policy  = PRECON_REUSE_POLICY_STATIC;
-         YAML_NODE_SET_VALID(parent);
-         return;
-      }
+      args->enabled = 1;
+      args->policy  = PRECON_REUSE_POLICY_STATIC;
+      YAML_NODE_SET_VALID(parent);
+      return;
+   }
 
-      if (PreconReuseValueIsAlways(parent->val))
-      {
-         args->enabled = 1;
-         args->policy  = PRECON_REUSE_POLICY_STATIC;
-         if (!PreconReuseSetAlwaysLinearSystemIDs(args))
-         {
-            YAML_NODE_SET_INVALID_VAL(parent);
-            return;
-         }
-         YAML_NODE_SET_VALID(parent);
-         return;
-      }
-
-      if (!PreconReuseParsePolicy(parent->val, &args->policy))
-      {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-         hypredrv_ErrorMsgAdd("Invalid preconditioner.reuse value: '%s'", parent->val);
-         YAML_NODE_SET_INVALID_VAL(parent);
-         return;
-      }
-
-      args->enabled = 1;                                  /* GCOVR_EXCL_BR_LINE */
-      if (args->policy == PRECON_REUSE_POLICY_ADAPTIVE && /* GCOVR_EXCL_BR_LINE */
-          !PreconReuseInstallDefaultAdaptiveComponents(&args->adaptive))
+   if (PreconReuseValueIsAlways(parent->val))
+   {
+      args->enabled = 1;
+      args->policy  = PRECON_REUSE_POLICY_STATIC;
+      if (!PreconReuseSetAlwaysLinearSystemIDs(args))
       {
          YAML_NODE_SET_INVALID_VAL(parent);
          return;
-      } /* GCOVR_EXCL_BR_LINE */
-      if (args->policy == PRECON_REUSE_POLICY_ADAPTIVE) /* GCOVR_EXCL_BR_LINE */
-      {
-         PreconReuseApplyAdaptiveShorthandDefaults(args);
       }
       YAML_NODE_SET_VALID(parent);
       return;
    }
+
+   if (!PreconReuseParsePolicy(parent->val, &args->policy))
+   {
+      (void)PreconReuseRejectValue(parent, "preconditioner.reuse value", parent->val);
+      return;
+   }
+
+   args->enabled = 1;                                /* GCOVR_EXCL_BR_LINE */
+   if (args->policy == PRECON_REUSE_POLICY_ADAPTIVE) /* GCOVR_EXCL_BR_LINE */
+   {
+      if (!PreconReuseInstallDefaultAdaptiveComponents(&args->adaptive))
+      {
+         YAML_NODE_SET_INVALID_VAL(parent);
+         return;
+      }
+      PreconReuseApplyAdaptiveImplicitDefaults(args, 0, 0, 0);
+   }
+   YAML_NODE_SET_VALID(parent);
 }
 
 /* A few guard keys also gate cross-field rules on the enclosing reuse block, so
@@ -2349,10 +2313,8 @@ PreconReuseNoteGuardKeysSeen(YAMLnode *guards_node, PreconReuseSeenKeys *seen)
    }
 }
 
-/* Applies one child key of the reuse mapping. Returns zero when parsing failed;
- * the node has already been marked and the error state populated. */
-/* The structural reuse keys: the policy selector and the nested `guards:` and
- * `adaptive:` blocks. Returns 1 handled, 0 on a parse or unknown-key error. */
+/* Applies the structural reuse keys: the policy selector and the nested
+ * `guards:` and `adaptive:` blocks. Returns 1 when handled, 0 on error. */
 static int
 PreconReuseApplyStructuralChild(PreconReuse_args *args, YAMLnode *child,
                                 const char *value, PreconReuseSeenKeys *seen)
@@ -2367,13 +2329,8 @@ PreconReuseApplyStructuralChild(PreconReuse_args *args, YAMLnode *child,
       } /* GCOVR_EXCL_BR_LINE */
       else if (!PreconReuseParsePolicy(value, &args->policy)) /* GCOVR_EXCL_BR_LINE */
       {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL); /* GCOVR_EXCL_BR_LINE */
-         hypredrv_ErrorMsgAdd(
-            "Invalid value for preconditioner.reuse.type: '%s'", /* GCOVR_EXCL_BR_LINE
-                                                                  */
-            value ? value : "");
-         YAML_NODE_SET_INVALID_VAL(child);
-         return 0;
+         return PreconReuseRejectValue(child, "value for preconditioner.reuse.type",
+                                       value);
       }
       seen->policy = 1;
       YAML_NODE_SET_VALID(child);
@@ -2405,6 +2362,8 @@ PreconReuseApplyStructuralChild(PreconReuse_args *args, YAMLnode *child,
    return 1;
 }
 
+/* Applies one child key of the reuse mapping. Returns 0 when parsing failed,
+ * with the node already marked and the error state populated. */
 static int
 PreconReuseApplyChild(PreconReuse_args *args, YAMLnode *child, PreconReuseSeenKeys *seen)
 {
@@ -2415,13 +2374,8 @@ PreconReuseApplyChild(PreconReuse_args *args, YAMLnode *child, PreconReuseSeenKe
       if (!hypredrv_StrIntMapArrayLookup(hypredrv_OnOffMapArray, value,
                                          &args->enabled)) /* GCOVR_EXCL_BR_LINE */
       {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL); /* GCOVR_EXCL_BR_LINE */
-         hypredrv_ErrorMsgAdd(
-            "Invalid value for preconditioner.reuse.enabled: '%s'", /* GCOVR_EXCL_BR_LINE
-                                                                     */
-            value ? value : "");
-         YAML_NODE_SET_INVALID_VAL(child);
-         return 0;
+         return PreconReuseRejectValue(child, "value for preconditioner.reuse.enabled",
+                                       value);
       }
       seen->enabled = 1;
       YAML_NODE_SET_VALID(child);
@@ -2431,13 +2385,8 @@ PreconReuseApplyChild(PreconReuse_args *args, YAMLnode *child, PreconReuseSeenKe
       if (!hypredrv_ParseInt(value, &args->frequency) ||
           args->frequency < 0) /* GCOVR_EXCL_BR_LINE */
       {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL); /* GCOVR_EXCL_BR_LINE */
-         hypredrv_ErrorMsgAdd(
-            "Invalid value for preconditioner.reuse.frequency: '%s'", /* GCOVR_EXCL_BR_LINE
-                                                                       */
-            value ? value : "");
-         YAML_NODE_SET_INVALID_VAL(child);
-         return 0;
+         return PreconReuseRejectValue(child, "value for preconditioner.reuse.frequency",
+                                       value);
       }
       seen->frequency = 1;
       YAML_NODE_SET_VALID(child);
@@ -2464,13 +2413,8 @@ PreconReuseApplyChild(PreconReuse_args *args, YAMLnode *child, PreconReuseSeenKe
       if (!hypredrv_StrIntMapArrayLookup(hypredrv_OnOffMapArray, value,
                                          &args->per_timestep)) /* GCOVR_EXCL_BR_LINE */
       {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL); /* GCOVR_EXCL_BR_LINE */
-         hypredrv_ErrorMsgAdd(                     /* GCOVR_EXCL_BR_LINE */
-                              "Invalid value for preconditioner.reuse.per_timestep: "
-                              "'%s'",
-                              value ? value : "");
-         YAML_NODE_SET_INVALID_VAL(child);
-         return 0;
+         return PreconReuseRejectValue(
+            child, "value for preconditioner.reuse.per_timestep", value);
       }
       seen->per_timestep = args->per_timestep ? 1 : 0;
       YAML_NODE_SET_VALID(child);
@@ -2482,11 +2426,11 @@ PreconReuseApplyChild(PreconReuse_args *args, YAMLnode *child, PreconReuseSeenKe
 
    return 1;
 }
-/* Presence-driven defaulting and the mutual-exclusion rules between the
- * enabled/always/policy keys. */
+
+/* Presence-driven defaulting and mutual-exclusion rules between enabled/always/policy. */
 static int
 PreconReuseValidateEnabledRules(PreconReuse_args *args, YAMLnode *parent,
-                                PreconReuseSeenKeys *seen)
+                                const PreconReuseSeenKeys *seen)
 {
    if (!seen->enabled)
    {
@@ -2531,11 +2475,10 @@ PreconReuseValidateEnabledRules(PreconReuse_args *args, YAMLnode *parent,
    return 1;
 }
 
-/* Policy-specific rules: what the static and adaptive policies each accept.
- * Split from the defaulting rules above so both stay readable. */
+/* Policy-specific rules for static and adaptive reuse configurations. */
 static int
-PreconReuseValidatePolicyRules(PreconReuse_args *args, YAMLnode *parent,
-                               PreconReuseSeenKeys *seen)
+PreconReuseValidatePolicyRules(const PreconReuse_args *args, YAMLnode *parent,
+                               const PreconReuseSeenKeys *seen)
 {
    if (args->policy == PRECON_REUSE_POLICY_STATIC && seen->always_requested &&
        (seen->frequency || seen->linear_system_ids || seen->per_timestep))
@@ -2562,11 +2505,10 @@ PreconReuseValidatePolicyRules(PreconReuse_args *args, YAMLnode *parent,
    return 1;
 }
 
-/* Second half: applies the shorthand expansions and policy defaults that depend
- * on the fully-parsed block. */
+/* Applies shorthand expansions and policy defaults once all keys are validated. */
 static int
 PreconReuseApplyPolicyDefaults(PreconReuse_args *args, YAMLnode *parent,
-                               PreconReuseSeenKeys *seen)
+                               const PreconReuseSeenKeys *seen)
 {
    if (seen->always_requested && !PreconReuseSetAlwaysLinearSystemIDs(args))
    {
@@ -2574,16 +2516,14 @@ PreconReuseApplyPolicyDefaults(PreconReuse_args *args, YAMLnode *parent,
       return 0;
    }
 
-   if (args->policy == PRECON_REUSE_POLICY_ADAPTIVE && /* GCOVR_EXCL_BR_LINE */
-       args->adaptive.num_components == 0 &&           /* GCOVR_EXCL_BR_LINE */
-       !PreconReuseInstallDefaultAdaptiveComponents(&args->adaptive))
-   {
-      YAML_NODE_SET_INVALID_VAL(parent);
-      return 0;
-   }
-
    if (args->policy == PRECON_REUSE_POLICY_ADAPTIVE)
    {
+      if (args->adaptive.num_components == 0 && /* GCOVR_EXCL_BR_LINE */
+          !PreconReuseInstallDefaultAdaptiveComponents(&args->adaptive))
+      {
+         YAML_NODE_SET_INVALID_VAL(parent);
+         return 0;
+      }
       PreconReuseApplyAdaptiveImplicitDefaults(args, seen->min_history_points,
                                                seen->bad_decisions_to_rebuild,
                                                seen->max_iteration_ratio);
@@ -2602,11 +2542,8 @@ PreconReuseApplyPolicyDefaults(PreconReuse_args *args, YAMLnode *parent,
 /* Cross-field rules applied once every child key has been parsed. */
 static void
 PreconReuseValidateCombination(PreconReuse_args *args, YAMLnode *parent,
-                               PreconReuseSeenKeys *seen)
+                               const PreconReuseSeenKeys *seen)
 {
-   /* Short-circuit: the original single function returned at the first
-    * violation, so later rules must not run (and must not mutate args) once
-    * one has rejected the configuration. */
    if (!PreconReuseValidateEnabledRules(args, parent, seen) ||
        !PreconReuseValidatePolicyRules(args, parent, seen))
    {
@@ -2629,7 +2566,7 @@ hypredrv_PreconReuseSetArgsFromYAML(PreconReuse_args *args, YAMLnode *parent)
       return;
    }
 
-   PreconReuseSeenKeys seen = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+   PreconReuseSeenKeys seen = {0};
 
    YAML_NODE_ITERATE(parent, child)
    {

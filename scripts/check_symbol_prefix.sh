@@ -148,7 +148,7 @@ for sym in "${SYMBOLS[@]}"; do
     HYPREDRV_*|hypredrv_*)
       # Properly prefixed
       ;;
-    __odr_asan.*|__asan_*|__ubsan_*|__tsan_*|__msan_*)
+    __odr_asan*|__asan_*|__ubsan_*|__tsan_*|__msan_*)
       # Compiler sanitizer instrumentation symbols
       ;;
     *)
