@@ -187,6 +187,49 @@ function(_hypredrv_make_package_relative_list out_var)
     set(${out_var} "${_result}" PARENT_SCOPE)
 endfunction()
 
+# Installed form of a link closure. Libraries that this project builds stay in
+# its library output directories until installation, so such a path, as for a
+# bundled library that HYPRE links by path, becomes the installed library under
+# the package prefix. Other absolute paths belong to external installations and
+# stay as they are, even under CMAKE_INSTALL_PREFIX, which `cmake --install
+# --prefix` can change.
+# Whether a path names a library in this project's library output directories.
+function(_hypredrv_built_library out_var path)
+    get_filename_component(_dir "${path}" DIRECTORY)
+    set(_built FALSE)
+    foreach(_output IN ITEMS "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}"
+                             "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}")
+        if(_output)
+            cmake_path(COMPARE "${_dir}" EQUAL "${_output}" _same)
+            if(_same)
+                set(_built TRUE)
+            endif()
+        endif()
+    endforeach()
+    set(${out_var} ${_built} PARENT_SCOPE)
+endfunction()
+
+function(_hypredrv_make_installed_link_list out_var)
+    set(_result "")
+    foreach(_item IN LISTS ARGN)
+        if("${_item}" MATCHES "^\\$<LINK_ONLY:(.*)>$")
+            _hypredrv_make_installed_link_list(_inner_result "${CMAKE_MATCH_1}")
+            list(APPEND _result "$<LINK_ONLY:${_inner_result}>")
+        elseif(NOT "${_item}" MATCHES "^\\$<" AND IS_ABSOLUTE "${_item}")
+            _hypredrv_built_library(_built "${_item}")
+            if(_built)
+                get_filename_component(_name "${_item}" NAME)
+                list(APPEND _result "\${PACKAGE_PREFIX_DIR}/${CMAKE_INSTALL_LIBDIR}/${_name}")
+            else()
+                list(APPEND _result "${_item}")
+            endif()
+        else()
+            list(APPEND _result "${_item}")
+        endif()
+    endforeach()
+    set(${out_var} "${_result}" PARENT_SCOPE)
+endfunction()
+
 function(_hypredrv_get_imported_location out_var target)
     set(_location "")
     get_target_property(_imported ${target} IMPORTED)
@@ -263,8 +306,8 @@ if(_hypredrv_hypredrv_links_mpi OR _hypredrv_hypre_links_mpi OR HYPREDRV_ENABLE_
     set(HYPREDRV_CONFIG_NEEDS_MPI ON)
 endif()
 
-_hypredrv_make_package_relative_list(HYPREDRV_CONFIG_DSUPERLU_LIBRARIES ${HYPREDRV_CONFIG_DSUPERLU_LIBRARIES})
-_hypredrv_make_package_relative_list(HYPREDRV_CONFIG_MUMPS_LIBRARIES ${HYPREDRV_CONFIG_MUMPS_LIBRARIES})
+_hypredrv_make_installed_link_list(HYPREDRV_CONFIG_DSUPERLU_LIBRARIES ${HYPREDRV_CONFIG_DSUPERLU_LIBRARIES})
+_hypredrv_make_installed_link_list(HYPREDRV_CONFIG_MUMPS_LIBRARIES ${HYPREDRV_CONFIG_MUMPS_LIBRARIES})
 
 set(_hypredrv_install_config_file
     "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/install-config/HYPREDRVConfig.cmake")
@@ -292,7 +335,7 @@ foreach(_item IN LISTS _hypredrv_pc_items)
     endif()
 endforeach()
 _hypredrv_direct_external_links(_hypredrv_pc_links ${_hypredrv_pc_targets})
-_hypredrv_make_package_relative_list(_hypredrv_pc_links ${_hypredrv_pc_links})
+_hypredrv_make_installed_link_list(_hypredrv_pc_links ${_hypredrv_pc_links})
 set(HYPREDRV_PC_PRIVATE_LIBRARIES "")
 foreach(_item IN LISTS _hypredrv_pc_links)
     if(_item STREQUAL "MPI::MPI_C")
@@ -323,12 +366,11 @@ endif()
 file(RELATIVE_PATH HYPREDRV_PC_PREFIX_RELATIVE
     "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "${CMAKE_INSTALL_PREFIX}")
 set(HYPREDRV_PC_HYPRE_INCLUDES "")
-_hypredrv_make_package_relative_list(_hypredrv_pc_include_dirs
-    ${_hypredrv_build_hypre_include_dirs} ${MPI_C_INCLUDE_DIRS})
+# These directories belong to external installations; see the link closure.
+set(_hypredrv_pc_include_dirs ${_hypredrv_build_hypre_include_dirs} ${MPI_C_INCLUDE_DIRS})
 list(REMOVE_DUPLICATES _hypredrv_pc_include_dirs)
 foreach(_include IN LISTS _hypredrv_pc_include_dirs)
     if(NOT _include MATCHES "^\\$<")
-        string(REPLACE "\${PACKAGE_PREFIX_DIR}" "\${prefix}" _include "${_include}")
         string(APPEND HYPREDRV_PC_HYPRE_INCLUDES " -I${_include}")
     endif()
 endforeach()

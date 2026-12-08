@@ -664,7 +664,8 @@ hypredrv_DirectSolve(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
          hypredrv_ErrorMsgAdd("%s solve failed or produced nonfinite values",
                               ctx->backend->name);
       }
-      DirectReset(ctx);
+      /* Fail this apply only. The factors are still valid, and a nested solver
+       * whose setup MGR reuse skips relies on them for later applies. */
       return -1;
    }
    if (rows)

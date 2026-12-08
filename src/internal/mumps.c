@@ -464,8 +464,9 @@ MUMPSCheck(MUMPSState *state, const char *phase)
    return hypredrv_DirectCollectiveOK(state->comm, ok);
 }
 
-static bool
-MUMPSCall(MUMPSState *state, int job, const char *phase)
+/* Run one phase without judging its status. */
+static void
+MUMPSRun(MUMPSState *state, int job, const char *phase)
 {
    state->id.job = job;
    double start  = MPI_Wtime();
@@ -476,7 +477,23 @@ MUMPSCall(MUMPSState *state, int job, const char *phase)
    HYPREDRV_LOG_COMMF(3, state->comm, "direct", 0,
                       "MUMPS phase=%s status=%lld seconds=%.9g", phase,
                       (long long)state->id.infog[0], maximum);
+}
+
+static bool
+MUMPSCall(MUMPSState *state, int job, const char *phase)
+{
+   MUMPSRun(state, job, phase);
    return MUMPSCheck(state, phase);
+}
+
+/* Under tree parallelism (ICNTL(48)), factorization and solve fail with
+ * INFO(1)=-58 when the OpenMP thread count differs from the one at analysis.
+ * The host application may change that count between calls. */
+static bool
+MUMPSThreadsChanged(const MUMPSState *state)
+{
+   bool changed = state->id.info[0] == -58 || state->id.infog[0] == -58;
+   return !hypredrv_DirectCollectiveOK(state->comm, !changed);
 }
 
 static void
@@ -718,7 +735,16 @@ MUMPSSetup(void **vstate, MPI_Comm comm, const void *vargs, const DirectMatrix *
       }
       if (!hypredrv_DirectCollectiveOK(comm, ok && rc == MPI_SUCCESS)) return false;
    }
-   if (!MUMPSCall(state, 2, "factorization")) return false;
+   MUMPSRun(state, 2, "factorization");
+   if (action != DIRECT_FRESH && MUMPSThreadsChanged(state))
+   {
+      /* Tree parallelism is fixed at analysis, so only a new analysis can
+       * adopt the current thread count. */
+      HYPREDRV_LOG_COMMF(1, comm, "mumps", -1,
+                         "OpenMP thread count changed since analysis; analyzing again");
+      return MUMPSSetup(vstate, comm, vargs, matrix, DIRECT_FRESH, device);
+   }
+   if (!MUMPSCheck(state, "factorization")) return false;
    if (MUMPSVersion() >= 50900 && state->id.icntl[50] > 0)
    {
       /* RINFOG(22)/RINFOG(23): factorization flops and seconds on GPUs. Both stay
@@ -874,7 +900,21 @@ MUMPSSolve(void *vstate, MPI_Comm comm, const double *rhs, double *solution)
 {
    MUMPSState *state = vstate;
    memcpy(state->id.rhs_loc, rhs, (size_t)state->rows * sizeof(double));
-   if (!MUMPSCall(state, 3, "solve")) return false;
+   MUMPSRun(state, 3, "solve");
+   if (MUMPSThreadsChanged(state))
+   {
+      /* MUMPS reads ICNTL(48) again at each solve. Solve once without tree
+       * parallelism instead of discarding factors that are still valid. */
+      HYPREDRV_LOG_COMMF(1, comm, "mumps", -1,
+                         "OpenMP thread count changed since analysis; solving "
+                         "without tree parallelism (ICNTL(48)=0)");
+      MUMPS_INT tree_parallelism = state->id.icntl[47];
+      state->id.icntl[47]        = 0;
+      memcpy(state->id.rhs_loc, rhs, (size_t)state->rows * sizeof(double));
+      MUMPSRun(state, 3, "solve");
+      state->id.icntl[47] = tree_parallelism;
+   }
+   if (!MUMPSCheck(state, "solve")) return false;
    if (!state->route_valid && !MUMPSBuildRoute(state)) return false;
    int count = state->solution_count;
    for (int i = 0; i < count; i++)

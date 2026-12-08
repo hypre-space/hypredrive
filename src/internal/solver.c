@@ -8,6 +8,7 @@
 #include "internal/solver.h"
 
 #include <math.h>
+#include <string.h>
 #include "_hypre_IJ_mv.h"
 /* The BiCGSTAB convergence query is only declared in hypre's internal headers. */
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)
@@ -731,6 +732,16 @@ SolverSetScalarDefaults(const SolverOps *ops, solver_t method, solver_args *args
    }
 }
 
+/* MGR treats a nested solver's arguments as a hypre_Solver and reads fields of
+ * hypre's solver data from them. Those reads land past the active member of the
+ * union, so every byte must be defined. A {0} initializer need not clear the
+ * bytes past a union's first member. */
+static void
+SolverArgsClear(solver_args *args)
+{
+   memset(args, 0, sizeof(*args));
+}
+
 bool
 hypredrv_SolverSetArgsFromYAML(solver_t *method, solver_args *args, YAMLnode *node,
                                const YAMLnode *ignored_child)
@@ -766,10 +777,11 @@ hypredrv_SolverSetArgsFromYAML(solver_t *method, solver_args *args, YAMLnode *no
 
    const SolverOps *ops = &solver_ops[selected];
    solver_args      parsed;
+   SolverArgsClear(&parsed);
    if (scalar) SolverSetScalarDefaults(ops, (solver_t)selected, &parsed);
    else if (!SolverParseBody(ops, &parsed, body, ignored_child)) return false;
    *method = (solver_t)selected;
-   *args   = parsed;
+   memcpy(args, &parsed, sizeof(*args));
    return true;
 }
 
@@ -787,6 +799,7 @@ hypredrv_SolverArgsFromPreset(const char *name, solver_t *method, solver_args *a
    int         selected;
    solver_args parsed;
    bool        valid = true;
+   SolverArgsClear(&parsed);
    if (hypredrv_StrIntMapArrayLookup(hypredrv_SolverGetValidTypeIntMap(), name,
                                      &selected))
    {
@@ -804,7 +817,7 @@ hypredrv_SolverArgsFromPreset(const char *name, solver_t *method, solver_args *a
    }
    if (!valid || hypredrv_ErrorCodeActive()) return false;
    *method = (solver_t)selected;
-   *args   = parsed;
+   memcpy(args, &parsed, sizeof(*args));
    return true;
 }
 
@@ -1182,13 +1195,13 @@ hypredrv_SolverDestroy(hypredrv_Solver **solver_ptr)
    *solver_ptr = NULL;
 }
 
+/* Withdraw readiness only. The last solve's convergence flag and residual stay
+ * queryable, as they do for Krylov solvers; SolverSolve resets them. */
 void
 hypredrv_SolverInvalidate(hypredrv_Solver *solver)
 {
    if (!solver || !hypredrv_SolverIsDirect(solver->method)) return;
    hypredrv_DirectRelease(solver->native);
-   solver->converged_by_residual = false;
-   solver->verified_rel_norm     = -1.0;
 }
 
 void
@@ -1198,7 +1211,10 @@ hypredrv_SolverRelease(hypredrv_Solver **active, hypredrv_Solver **kept)
    if (!solver) return;
    if (hypredrv_SolverIsDirect(solver->method) && hypredrv_DirectRelease(solver->native))
    {
-      hypredrv_SolverInvalidate(solver);
+      /* Create hands the kept solver back as a new one, without the results of
+       * the system it last solved. */
+      solver->converged_by_residual = false;
+      solver->verified_rel_norm     = -1.0;
       hypredrv_SolverDestroy(kept);
       *kept   = solver;
       *active = NULL;
@@ -1352,7 +1368,9 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
       return;
 
    precon_t    parsed_method = PRECON_NONE;
-   precon_args parsed_precon = {0};
+   precon_args parsed_precon;
+   /* A {0} initializer need not clear union bytes past the first member. */
+   memset(&parsed_precon, 0, sizeof(parsed_precon));
    if (precon_node)
    {
       StrIntMapArray types = hypredrv_PreconGetValidTypeIntMap();
@@ -1428,11 +1446,11 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
          hypredrv_PreconArgsDestroyOwnedConfig(args->precon_method, &args->precon);
       args->has_precon    = 1;
       args->precon_method = parsed_method;
-      args->precon        = parsed_precon;
+      memcpy(&args->precon, &parsed_precon, sizeof(args->precon));
    }
    args->is_set        = 1;
    args->solver_method = method;
-   args->solver        = parsed;
+   memcpy(&args->solver, &parsed, sizeof(args->solver));
    return;
 
 precon_failure:

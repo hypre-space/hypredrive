@@ -581,6 +581,11 @@ if(HYPREDRV_BUILD_DSUPERLU AND NOT HYPREDRV_HYPRE_DSUPERLU_USER_SET)
     set(HYPREDRV_HYPRE_DSUPERLU_FORCED ON CACHE INTERNAL
         "HYPREDRV_BUILD_DSUPERLU enabled HYPRE_ENABLE_DSUPERLU")
 else()
+    # Withdraw the value that an earlier HYPREDRV_BUILD_DSUPERLU=ON forced, as
+    # a first configure without that option would leave hypre's default.
+    if(HYPREDRV_HYPRE_DSUPERLU_FORCED AND NOT HYPREDRV_HYPRE_DSUPERLU_USER_SET)
+        set(HYPRE_ENABLE_DSUPERLU OFF CACHE BOOL "Use TPL SuperLU_DIST" FORCE)
+    endif()
     set(HYPREDRV_HYPRE_DSUPERLU_FORCED OFF CACHE INTERNAL
         "HYPREDRV_BUILD_DSUPERLU enabled HYPRE_ENABLE_DSUPERLU")
 endif()
@@ -789,6 +794,33 @@ if(HYPREDRV_ENABLE_MUMPS)
         set(TPL_BLAS_LIBRARIES "${BLAS_LIBRARIES}" CACHE STRING "BLAS shared by direct solvers" FORCE)
         set(TPL_ENABLE_INTERNAL_BLASLIB OFF CACHE BOOL "Build SuperLU_DIST internal BLAS" FORCE)
     endif()
+endif()
+
+# Turning HYPREDRV_BUILD_DSUPERLU off drops the bundled SuperLU_DIST of an
+# earlier configure, including the TPL_DSUPERLU_* values forced to it, so that
+# the external search runs again. Values given for this configure stay.
+if(NOT HYPREDRV_BUILD_DSUPERLU AND HYPREDRV_DSUPERLU_BUNDLED)
+    message(STATUS "HYPREDRV_BUILD_DSUPERLU=OFF: no longer using the bundled SuperLU_DIST")
+    if(TPL_DSUPERLU_INCLUDE_DIRS STREQUAL DSUPERLU_INCLUDE_DIR_FOR_HYPRE)
+        unset(TPL_DSUPERLU_INCLUDE_DIRS CACHE)
+        unset(TPL_DSUPERLU_INCLUDE_DIRS)
+    endif()
+    # The bundled library lives in this build's library output directory.
+    if(TPL_DSUPERLU_LIBRARIES)
+        list(GET TPL_DSUPERLU_LIBRARIES 0 _hypredrv_dsuperlu_first)
+        get_filename_component(_hypredrv_dsuperlu_first "${_hypredrv_dsuperlu_first}"
+                               DIRECTORY)
+        cmake_path(COMPARE "${_hypredrv_dsuperlu_first}" EQUAL "${CMAKE_BINARY_DIR}/lib"
+                   _hypredrv_dsuperlu_bundled)
+        if(_hypredrv_dsuperlu_bundled)
+            unset(TPL_DSUPERLU_LIBRARIES CACHE)
+            unset(TPL_DSUPERLU_LIBRARIES)
+        endif()
+        unset(_hypredrv_dsuperlu_first)
+        unset(_hypredrv_dsuperlu_bundled)
+    endif()
+    unset(HYPREDRV_DSUPERLU_BUNDLED CACHE)
+    unset(DSUPERLU_INCLUDE_DIR_FOR_HYPRE CACHE)
 endif()
 
 if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)

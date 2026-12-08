@@ -169,6 +169,13 @@ hypredrv_DSuperLUValidate(const void *options)
    }
    if (args->parallel_symbolic && args->common.reuse != DIRECT_REUSE_NONE)
       return DSuperLUInvalid("parallel_symbolic requires reuse: none");
+   /* pdgssvx builds the separator tree for parallel symbolic factorization only
+    * for these orderings. Others leave its arrays unset. */
+   if (args->parallel_symbolic && DSuperLUProvided(args, "column_permutation") &&
+       args->column_permutation != COL_NATURAL &&
+       args->column_permutation != COL_PARMETIS)
+      return DSuperLUInvalid(
+         "parallel_symbolic requires column_permutation: natural or parmetis");
    if (DSuperLUProvided(args, "relaxed_supernode_size") &&
        DSuperLUProvided(args, "max_supernode_size") &&
        args->relaxed_supernode_size > args->max_supernode_size)
@@ -343,6 +350,7 @@ DSuperLUOptions(DSuperLUState *state, const DSuperLU_args *args, bool device)
    set_default_options_dist(&state->options);
    if (DSuperLUProvided(args, "column_permutation"))
       state->options.ColPerm = columns[args->column_permutation];
+   else if (args->parallel_symbolic) state->options.ColPerm = PARMETIS;
    if (DSuperLUProvided(args, "row_permutation"))
       state->options.RowPerm = rows[args->row_permutation];
 #define SLU_OPTION(key, native) \
@@ -422,6 +430,11 @@ DSuperLUSetup(void **state_ptr, MPI_Comm comm, const void *options,
    int                  nprow = 0, npcol = 0;
    bool                 valid =
       hypredrv_DSuperLUValidate(args) && DSuperLUGrid(comm, args, &nprow, &npcol);
+   /* The vendor HWPM warns about other grids but still hands them to CombBLAS,
+    * which aborts the job on a non-square communicator. */
+   if (valid && DSuperLUProvided(args, "row_permutation") &&
+       args->row_permutation == ROW_HWPM && nprow != npcol)
+      valid = DSuperLUInvalid("row_permutation: hwpm requires a square process grid");
    uint64_t local_nnz = (uint64_t)matrix->nnz, global_nnz = 0;
    MPI_Allreduce(&local_nnz, &global_nnz, 1, MPI_UINT64_T, MPI_SUM, comm);
    /* pdgssvx gathers the global matrix with int MPI counts and displacements,

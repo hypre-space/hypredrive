@@ -120,6 +120,10 @@ if(HYPREDRV_BUILD_MUMPS)
     # Scope find-module and required-package changes to the vendor build.
     # REQUIRED stops FetchContent before its unhashed fallback downloads.
     block()
+        # The installed link closure below reads the ordering, ScaLAPACK and
+        # OpenMP targets that the vendor directory finds. Promote them so that
+        # they are visible outside it.
+        set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL ON)
         list(PREPEND CMAKE_MODULE_PATH "${hypredrv_mumps_cmake_SOURCE_DIR}/cmake")
         set(CMAKE_REQUIRE_FIND_PACKAGE_METIS ON)
         set(CMAKE_REQUIRE_FIND_PACKAGE_PARMETIS ON)

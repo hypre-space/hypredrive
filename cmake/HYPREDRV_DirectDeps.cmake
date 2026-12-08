@@ -17,7 +17,9 @@ endfunction()
 
 # Convert external imported targets to concrete C link requirements. Installed
 # direct dependencies use this closure without loading vendor package configs
-# that would enable Fortran in a C-only consuming project.
+# that would enable Fortran in a C-only consuming project. With
+# _hypredrv_direct_build_tree set by the caller, libraries this project builds
+# appear as their build-tree files instead of their installed paths.
 function(_hypredrv_direct_external_links out_var)
     set(_result "")
     foreach(_item IN LISTS ARGN)
@@ -61,18 +63,33 @@ function(_hypredrv_direct_external_links out_var)
                     endif()
                 endforeach()
             elseif(NOT _imported AND NOT _type STREQUAL "INTERFACE_LIBRARY")
-                get_target_property(_output "${_item}" OUTPUT_NAME)
-                if(NOT _output)
-                    set(_output "${_item}")
+                if(_hypredrv_direct_build_tree)
+                    # A link in this build uses the library it produces.
+                    list(APPEND _result "$<TARGET_LINKER_FILE:${_item}>")
+                else()
+                    get_target_property(_output "${_item}" OUTPUT_NAME)
+                    if(NOT _output)
+                        set(_output "${_item}")
+                    endif()
+                    _hypredrv_direct_link_filename(_filename "${_output}" "${_type}")
+                    list(APPEND _result "\${PACKAGE_PREFIX_DIR}/${CMAKE_INSTALL_LIBDIR}/${_filename}")
                 endif()
-                _hypredrv_direct_link_filename(_filename "${_output}" "${_type}")
-                list(APPEND _result "\${PACKAGE_PREFIX_DIR}/${CMAKE_INSTALL_LIBDIR}/${_filename}")
             endif()
             get_target_property(_links "${_item}" INTERFACE_LINK_LIBRARIES)
             if(_links)
                 _hypredrv_direct_external_links(_closure ${_links})
                 list(APPEND _result ${_closure})
             endif()
+        elseif(_item MATCHES "^OpenMP::OpenMP_(C|CXX|Fortran)$")
+            # A vendor directory found OpenMP for its own targets. Find the same
+            # runtime here, so the closure names its libraries rather than a
+            # target that the consuming project does not define.
+            find_package(OpenMP REQUIRED COMPONENTS ${CMAKE_MATCH_1})
+            if(NOT TARGET "${_item}")
+                message(FATAL_ERROR "FindOpenMP did not define ${_item}")
+            endif()
+            _hypredrv_direct_external_links(_closure "${_item}")
+            list(APPEND _result ${_closure})
         elseif(_item MATCHES "^\\$<LINK_ONLY:(.*)>$")
             _hypredrv_direct_external_links(_closure "${CMAKE_MATCH_1}")
             list(APPEND _result ${_closure})

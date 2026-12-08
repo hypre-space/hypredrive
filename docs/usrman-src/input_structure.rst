@@ -639,6 +639,11 @@ Available keywords:
 Scaling requires hypre 3.0.0 or newer. On older builds, YAML parsing succeeds,
 but hypredrive logs a message and disables scaling at run time.
 
+With ``solver: dsuperlu`` or ``solver: mumps``, hypredrive skips this scaling
+and factors the unscaled system. Scaling does not change a direct solution, and
+both libraries equilibrate the matrix themselves. Direct solvers nested in MGR
+work on the system that the enclosing Krylov solver scaled.
+
 Example configuration with RHS L2 scaling:
 
 .. code-block:: yaml
@@ -901,7 +906,8 @@ A successful apply preserves the RHS and returns the solution in the solution
 vector's memory location. ``relative_tol`` (default ``1e-8``) controls the
 verified relative L2 residual, and direct solves report zero iterations.
 A residual above tolerance reports nonconvergence with the computed solution
-still available. Native backend failures return a solver error.
+still available. Native backend failures return a solver error. A failed apply
+keeps the factors for later applies.
 
 Repeat ``LinearSolverApply`` with a new RHS to use the current factors, even
 with ``reuse: none``. Call setup after attaching a different matrix or modifying
@@ -947,6 +953,9 @@ dimensions and checks whether the installed library supplies the requested
 permutations and optional algorithms. Some tuning parameters can be overridden
 by the native ``SUPERLU_*`` environment variables. ``print_statistics: on``
 prints the native phase times after each setup and apply.
+``parallel_symbolic: on`` requires ``column_permutation: natural`` or
+``parmetis``, and selects ``parmetis`` when no column permutation is given.
+``row_permutation: hwpm`` requires a square process grid.
 
 MUMPS accepts named controls and allowlisted one-based ``icntl`` and ``cntl``
 indices. A native control may be set once, using its name or its index.
@@ -959,6 +968,10 @@ MUMPS reads its ``MUMPS_OOC_TMPDIR`` or ``MUMPS_OOC_PREFIX`` environment
 variable. For complete null-pivot diagnostics, use
 key ``13: 1`` inside the ``icntl`` mapping to disable the ScaLAPACK root.
 MUMPS distributed RHS mode does not offer native iterative refinement.
+With tree parallelism (key ``48`` in ``icntl``), MUMPS requires the OpenMP
+thread count of its analysis. If the application changes that count, setup
+analyzes the matrix again, and an apply with the retained factors runs without
+tree parallelism.
 
 With ``general.exec_policy: device``, each adapter enables the native GPU
 offload of a library built with GPU support, and logs the effective setting at

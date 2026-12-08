@@ -287,7 +287,12 @@ default Makefile generator or an existing Caliper installation.
 
 Each build option enables its adapter only while it is on. Turning it off in an
 existing build tree disables the adapter again, unless the matching
-``HYPREDRV_ENABLE_`` option is also set.
+``HYPREDRV_ENABLE_`` option is also set. In that case the next configure
+searches for an installed library, using the search hints above.
+
+The installed hypredrive library and executables record the directories of
+external shared direct solver libraries in their run path, so the loader finds
+those libraries without ``LD_LIBRARY_PATH``.
 
 Both independent adapters are optional and disabled by default. Use the same
 MPI implementation for hypre, hypredrive, and the direct solver libraries.

@@ -1217,6 +1217,17 @@ static bool
 ScaleSystemForSetup(hypredrv_t *hypredrv)
 {
    if (!hypredrv->iargs->scaling.enabled) return true;
+   /* Scaling does not change a direct solution, and the backends equilibrate
+    * the matrix themselves. Factoring the caller's operator keeps the RHS
+    * intact, lets factor reuse compare unchanged values, and leaves no scaled
+    * factors behind for an unscaled apply. */
+   if (hypredrv_SolverIsDirect(hypredrv->iargs->solver_method))
+   {
+      hypredrv_ScalingContextDestroy(&hypredrv->scaling_ctx);
+      HYPREDRV_LOG_OBJECTF(2, hypredrv,
+                           "scaling skipped: direct solvers factor the unscaled system");
+      return true;
+   }
    if (!hypredrv_ScalingPrepare(hypredrv->comm, &hypredrv->iargs->scaling,
                                 &hypredrv->scaling_ctx, hypredrv->mat_A.handle,
                                 hypredrv->vec_b.handle, hypredrv->dofmap))

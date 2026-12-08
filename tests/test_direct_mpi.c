@@ -9,6 +9,7 @@
 #include "_hypre_parcsr_mv.h"
 #include "object.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -86,9 +87,11 @@ CopyToHost(HYPRE_IJVector vector, HYPRE_Int rows, HYPRE_Complex *host)
                     hypre_ParVectorMemoryLocation(par));
 }
 
+/* Direct solvers skip system scaling, so an apply returns the RHS unchanged
+ * even when scaling is configured. */
 static void
 CheckSolve(HYPREDRV_t obj, HYPRE_BigInt first, HYPRE_Int rows, const HYPRE_Real *expected,
-           int rhs_id, bool scaling)
+           int rhs_id)
 {
    HYPRE_Complex       *x_data, *b_data, x[2], b[2];
    HYPRE_MemoryLocation location;
@@ -110,13 +113,22 @@ CheckSolve(HYPREDRV_t obj, HYPRE_BigInt first, HYPRE_Int rows, const HYPRE_Real 
    for (HYPRE_Int i = 0; i < rows; i++)
    {
       REQUIRE(fabs((double)x[i] - ExactSolution(first + i, rhs_id)) < 1e-12);
-      REQUIRE(fabs((double)b[i] - expected[i]) <= (scaling ? 1e-12 : 0.0));
+      REQUIRE((double)b[i] == expected[i]);
    }
 }
 
 /* Execution policy for every cycle. Device runs exercise native accelerator
  * offload where the dependency supports it and host staging of operands. */
 static const char *exec_policy = "host";
+
+/* GPU builds default IJ objects to device memory, whose first allocation
+ * reserves hypre's device pool on every rank. Host runs stay in host memory;
+ * device runs request a small pool through dev_pool_size. */
+static HYPRE_MemoryLocation
+ObjectLocation(void)
+{
+   return strcmp(exec_policy, "device") ? HYPRE_MEMORY_HOST : HYPRE_MEMORY_DEVICE;
+}
 
 static void
 RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
@@ -136,7 +148,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
       options = "    matrix_type: spd\n  scaling:\n    enabled: yes\n    type: rhs_l2\n";
    else if (!strcmp(method, "dsuperlu")) options = "    iterative_refinement: double\n";
    snprintf(yaml, sizeof(yaml),
-            "general:\n  exec_policy: %s\nsolver:\n  %s:\n"
+            "general:\n  exec_policy: %s\n  dev_pool_size: 0.25\nsolver:\n  %s:\n"
             "    reuse: %s\n%s",
             exec_policy, method, reuse, options);
    char *argv[] = {yaml};
@@ -148,7 +160,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
    HYPRE_IJMatrix M;
    REQUIRE(!HYPRE_IJMatrixCreate(comm, first, last, first, last, &M));
    REQUIRE(!HYPRE_IJMatrixSetObjectType(M, HYPRE_PARCSR));
-   REQUIRE(!HYPRE_IJMatrixInitialize(M));
+   REQUIRE(!HYPRE_IJMatrixInitialize_v2(M, ObjectLocation()));
    for (HYPRE_BigInt row = first; row <= last; row++)
    {
       HYPRE_Complex value = 100.0;
@@ -165,7 +177,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
       HYPRE_Int      widths[2]     = {0};
       REQUIRE(!HYPRE_IJMatrixCreate(comm, first, last, first, last, &A));
       REQUIRE(!HYPRE_IJMatrixSetObjectType(A, HYPRE_PARCSR));
-      REQUIRE(!HYPRE_IJMatrixInitialize(A));
+      REQUIRE(!HYPRE_IJMatrixInitialize_v2(A, ObjectLocation()));
       for (HYPRE_Int i = 0; i < rows; i++)
       {
          HYPRE_BigInt row   = first + i;
@@ -203,7 +215,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
       REQUIRE(!HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
       REQUIRE(!HYPRE_IJVectorCreate(comm, first, last, &b));
       REQUIRE(!HYPRE_IJVectorSetObjectType(b, HYPRE_PARCSR));
-      REQUIRE(!HYPRE_IJVectorInitialize(b));
+      REQUIRE(!HYPRE_IJVectorInitialize_v2(b, ObjectLocation()));
       if (symmetric)
       {
          for (HYPRE_BigInt row = first; row <= last; row++)
@@ -219,6 +231,16 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
       hypredrv_Solver *kept = obj->kept_solver;
       REQUIRE(!HYPREDRV_LinearSolverCreate(obj));
       REQUIRE(!kept || obj->solver == kept);
+      if (kept)
+      {
+         /* A kept solver returns from create without the last system's results,
+          * as a new solver would. */
+         int    converged = 1;
+         double residual  = 0.0;
+         REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged) && converged == 0);
+         REQUIRE(!HYPREDRV_LinearSolverGetFinalRelativeResidualNorm(obj, &residual));
+         REQUIRE(residual == -1.0);
+      }
       if (cycle > 0) REQUIRE(HYPREDRV_LinearSolverApply(obj) & ERROR_INVALID_SOLVER);
       if (cycle == 0)
       {
@@ -230,7 +252,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
          REQUIRE(!HYPRE_SetGlobalPrecision(HYPRE_REAL_SINGLE));
          REQUIRE(!HYPRE_IJVectorCreate(comm, first, last, &single_rhs));
          REQUIRE(!HYPRE_IJVectorSetObjectType(single_rhs, HYPRE_PARCSR));
-         REQUIRE(!HYPRE_IJVectorInitialize(single_rhs));
+         REQUIRE(!HYPRE_IJVectorInitialize_v2(single_rhs, ObjectLocation()));
          REQUIRE(!HYPRE_IJVectorAssemble(single_rhs));
          REQUIRE(!HYPRE_SetGlobalPrecision(HYPRE_REAL_DOUBLE));
          REQUIRE(!HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)single_rhs));
@@ -248,7 +270,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
             {
                REQUIRE(!HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &local));
                REQUIRE(!HYPRE_IJMatrixSetObjectType(local, HYPRE_PARCSR));
-               REQUIRE(!HYPRE_IJMatrixInitialize(local));
+               REQUIRE(!HYPRE_IJMatrixInitialize_v2(local, ObjectLocation()));
                REQUIRE(!HYPRE_IJMatrixAssemble(local));
                REQUIRE(!HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)local));
             }
@@ -270,6 +292,9 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
          REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged) && converged == 0);
       }
       else REQUIRE(!setup);
+      /* A standalone preconditioner setup between solver setup and apply must
+       * leave the factors consistent with the unscaled apply. */
+      if (symmetric && !singular) REQUIRE(!HYPREDRV_PreconSetup(obj));
       if (cycle == 0 && size > 1)
       {
          const char *different =
@@ -292,7 +317,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
          HYPRE_Real expected[2] = {0};
          /* Every rank re-initializes, sets and assembles: device IJ vectors apply
           * set values only at a collective assembly. */
-         REQUIRE(!HYPRE_IJVectorInitialize(b));
+         REQUIRE(!HYPRE_IJVectorInitialize_v2(b, ObjectLocation()));
          for (HYPRE_Int i = 0; i < rows; i++)
          {
             HYPRE_BigInt row = first + i;
@@ -302,13 +327,24 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
             SetVectorValue(b, row, value);
          }
          REQUIRE(!HYPRE_IJVectorAssemble(b));
-         CheckSolve(obj, first, rows, expected, rhs, symmetric);
+         CheckSolve(obj, first, rows, expected, rhs);
       }
       if (cycle == 0)
       {
          REQUIRE(!HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)b));
          REQUIRE(HYPREDRV_LinearSolverApply(obj) & ERROR_INVALID_VAL);
          REQUIRE(!HYPREDRV_LinearSystemSetSolution(obj, NULL));
+      }
+      if (!singular && cycle > 0)
+      {
+         /* Attaching a matrix withdraws the factors but, as for Krylov solvers,
+          * keeps the last solve's results queryable. */
+         int    converged = 0;
+         double residual  = -1.0;
+         REQUIRE(!HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)A));
+         REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged) && converged == 1);
+         REQUIRE(!HYPREDRV_LinearSolverGetFinalRelativeResidualNorm(obj, &residual));
+         REQUIRE(residual >= 0.0 && residual < 1e-12);
       }
       REQUIRE(!HYPREDRV_LinearSolverDestroy(obj));
       REQUIRE(!obj->solver);
@@ -330,6 +366,77 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
    REQUIRE(!HYPRE_IJMatrixDestroy(M));
 }
 
+/* A failed apply fails only that apply. The factors stay valid, so the next RHS
+ * solves without another setup. */
+static void
+RunFailedApply(MPI_Comm comm, const char *method)
+{
+   int rank, size;
+   MPI_Comm_rank(comm, &rank);
+   MPI_Comm_size(comm, &size);
+   HYPRE_BigInt first = 2 * rank, last = first + 1;
+   HYPREDRV_t   obj = NULL;
+   char         yaml[256];
+   snprintf(yaml, sizeof(yaml),
+            "general:\n  exec_policy: %s\n  dev_pool_size: 0.25\nsolver:\n  %s:\n"
+            "    reuse: none\n",
+            exec_policy, method);
+   char *argv[] = {yaml};
+   REQUIRE(!HYPREDRV_Create(comm, &obj));
+   REQUIRE(!HYPREDRV_SetLibraryMode(obj));
+   REQUIRE(!HYPREDRV_InputArgsParse(1, argv, obj));
+
+   HYPRE_IJMatrix A;
+   HYPRE_IJVector b;
+   REQUIRE(!HYPRE_IJMatrixCreate(comm, first, last, first, last, &A));
+   REQUIRE(!HYPRE_IJMatrixSetObjectType(A, HYPRE_PARCSR));
+   REQUIRE(!HYPRE_IJMatrixInitialize_v2(A, ObjectLocation()));
+   for (HYPRE_BigInt row = first; row <= last; row++)
+   {
+      HYPRE_Complex value = 0.5;
+      SetMatrixRow(A, 1, row, &row, &value);
+   }
+   REQUIRE(!HYPRE_IJMatrixAssemble(A));
+   REQUIRE(!HYPRE_IJVectorCreate(comm, first, last, &b));
+   REQUIRE(!HYPRE_IJVectorSetObjectType(b, HYPRE_PARCSR));
+   REQUIRE(!HYPRE_IJVectorInitialize_v2(b, ObjectLocation()));
+   REQUIRE(!HYPRE_IJVectorAssemble(b));
+   REQUIRE(!HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)A));
+   REQUIRE(!HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)b));
+   REQUIRE(!HYPREDRV_LinearSystemSetInitialGuess(obj, NULL));
+   REQUIRE(!HYPREDRV_LinearSolverCreate(obj));
+   REQUIRE(!HYPREDRV_LinearSolverSetup(obj));
+
+   /* A finite RHS whose solution overflows makes the native solve fail. */
+   const HYPRE_Complex rhs[] = {DBL_MAX, 1.0};
+   for (int attempt = 0; attempt < 2; attempt++)
+   {
+      REQUIRE(!HYPRE_IJVectorInitialize_v2(b, ObjectLocation()));
+      for (HYPRE_BigInt row = first; row <= last; row++)
+         SetVectorValue(b, row, rhs[attempt]);
+      REQUIRE(!HYPRE_IJVectorAssemble(b));
+      uint32_t status = HYPREDRV_LinearSolverApply(obj);
+      if (attempt == 0)
+      {
+         REQUIRE(status & ERROR_INVALID_SOLVER);
+         continue;
+      }
+      HYPRE_Complex       *x_data, x[2];
+      HYPRE_MemoryLocation location;
+      int                  converged = 0;
+      REQUIRE(!status);
+      REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged) && converged == 1);
+      REQUIRE(!HYPREDRV_LinearSystemGetSolutionValues(obj, &x_data, &location));
+      CopyToHost(obj->vec_x.handle, 2, x);
+      for (int i = 0; i < 2; i++) REQUIRE(fabs((double)x[i] - 2.0) < 1e-12);
+   }
+   REQUIRE(!HYPREDRV_LinearSolverDestroy(obj));
+   REQUIRE(!HYPREDRV_LinearSystemSetMatrix(obj, NULL));
+   REQUIRE(!HYPRE_IJMatrixDestroy(A));
+   REQUIRE(!HYPRE_IJVectorDestroy(b));
+   REQUIRE(!HYPREDRV_Destroy(&obj));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -346,11 +453,13 @@ main(int argc, char **argv)
    RunCycles(MPI_COMM_WORLD, "dsuperlu", "factors", false, false);
    RunCycles(split, "dsuperlu", "ordering", false, false);
    if (size > 1) RunCycles(MPI_COMM_WORLD, "dsuperlu", "symbolic", false, true);
+   RunFailedApply(MPI_COMM_WORLD, "dsuperlu");
 #endif
 #if HYPREDRV_ENABLE_MUMPS
    RunCycles(MPI_COMM_WORLD, "mumps", "factors", false, false);
    RunCycles(split, "mumps", "none", true, false);
    if (size > 1) RunCycles(MPI_COMM_WORLD, "mumps", "symbolic", false, true);
+   RunFailedApply(MPI_COMM_WORLD, "mumps");
 #endif
    MPI_Comm_free(&split);
    REQUIRE(!HYPREDRV_Finalize());

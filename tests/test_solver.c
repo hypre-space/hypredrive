@@ -140,6 +140,55 @@ test_gmres_method_args_all_fields(void)
    ASSERT_EQ(void_map2.size, 0);
 }
 
+/* MGR reads a nested solver's arguments past the active union member, so
+ * parsing defines every byte of the union. */
+static void
+test_solver_args_clear_inactive_union_bytes(void)
+{
+   solver_args args;
+   memset(&args, 0xA5, sizeof(args));
+   YAMLnode *parent = hypredrv_YAMLnodeCreate("gmres", "", 0);
+   hypredrv_YAMLnodeAddChild(parent, make_scalar_node("max_iter", "7"));
+   hypredrv_ErrorCodeResetAll();
+   solver_t method = SOLVER_PCG;
+   ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   ASSERT_EQ(method, SOLVER_GMRES);
+   ASSERT_EQ(args.gmres.max_iter, 7);
+   const unsigned char *bytes = (const unsigned char *)&args;
+   for (size_t i = sizeof(args.gmres); i < sizeof(args); i++) ASSERT_EQ(bytes[i], 0);
+   hypredrv_YAMLnodeDestroy(parent);
+}
+
+static void
+print_error_messages(void *context)
+{
+   (void)context;
+   hypredrv_ErrorMsgPrint();
+}
+
+/* Parallel symbolic factorization works only with the orderings for which
+ * SuperLU_DIST builds its separator tree. */
+static void
+test_dsuperlu_parallel_symbolic_requires_tree_ordering(void)
+{
+   YAMLnode *parent = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
+   hypredrv_YAMLnodeAddChild(parent,
+                             hypredrv_YAMLnodeCreate("parallel_symbolic", "on", 1));
+   hypredrv_YAMLnodeAddChild(
+      parent, hypredrv_YAMLnodeCreate("column_permutation", "mmd_at_plus_a", 1));
+   hypredrv_ErrorStateReset();
+   solver_t    method = SOLVER_PCG;
+   solver_args args;
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   char output[4096];
+   capture_stderr_output(print_error_messages, NULL, output, sizeof(output));
+   ASSERT_NOT_NULL(strstr(
+      output, "parallel_symbolic requires column_permutation: natural or parmetis"));
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLnodeDestroy(parent);
+}
+
 static void
 test_pcg_method_args_all_fields(void)
 {
@@ -1324,6 +1373,8 @@ main(int argc, char **argv)
 
    /* Solver argument parsing tests */
    RUN_TEST(test_gmres_method_args_all_fields);
+   RUN_TEST(test_solver_args_clear_inactive_union_bytes);
+   RUN_TEST(test_dsuperlu_parallel_symbolic_requires_tree_ordering);
    RUN_TEST(test_pcg_method_args_all_fields);
    RUN_TEST(test_bicgstab_method_args_all_fields);
    RUN_TEST(test_fgmres_method_args_all_fields);
