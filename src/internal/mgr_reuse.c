@@ -1535,9 +1535,3 @@ hypredrv_MGRForgetCachedSolvers(MGR_args *args)
    memset(args->grelax, 0, sizeof(args->grelax));
    MGRResetCachedSolverKeepFlags(args);
 }
-
-/*-----------------------------------------------------------------------------
- * hypredrv_MGRCreate is split into phases that communicate through an
- * MGRCreatePlan: coarsening layout (C-point lists per level), point-marker
- * assembly, base/level option transfer, and per-component solver setup.
- *-----------------------------------------------------------------------------*/

@@ -144,15 +144,6 @@ PrintUsage(void)
    return 0;
 }
 
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
-}
-
 /*--------------------------------------------------------------------------
  * Parse command line arguments
  *--------------------------------------------------------------------------*/
@@ -542,24 +533,6 @@ main(int argc, char *argv[])
  *   - gdims:   global grid dimensions
  *   - pstarts: block partition prefixed sums for each dimension
  *--------------------------------------------------------------------------*/
-static inline HYPRE_BigInt
-grid2idx(const HYPRE_BigInt gcoords[3], const HYPRE_Int bcoords[3],
-         const HYPRE_Int gdims[3], HYPRE_BigInt **pstarts)
-{
-   /* Blocks are numbered in MPI Cartesian rank order (row-major, z fastest) so
-    * that each rank's row range is ascending with rank, as required by hypre */
-   return pstarts[0][bcoords[0]] * gdims[1] * gdims[2] +
-          pstarts[1][bcoords[1]] * gdims[2] *
-             (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) +
-          pstarts[2][bcoords[2]] * (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) *
-             (pstarts[1][bcoords[1] + 1] - pstarts[1][bcoords[1]]) +
-          ((gcoords[2] - pstarts[2][bcoords[2]]) *
-              (pstarts[1][bcoords[1] + 1] - pstarts[1][bcoords[1]]) +
-           (gcoords[1] - pstarts[1][bcoords[1]])) *
-             (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) +
-          (gcoords[0] - pstarts[0][bcoords[0]]);
-}
-
 /*--------------------------------------------------------------------------
  * Partition block that owns global grid index g along dimension d. Searching
  * the partition (rather than stepping one block from this rank) also handles
@@ -633,9 +606,9 @@ CreateDistMesh(MPI_Comm comm, HYPRE_Int Nx, HYPRE_Int Ny, HYPRE_Int Nz, HYPRE_In
    HYPRE_BigInt gcoords[3] = {mesh->pstarts[0][mesh->coords[0]],
                               mesh->pstarts[1][mesh->coords[1]],
                               mesh->pstarts[2][mesh->coords[2]]};
-   mesh->ilower            = grid2idx(gcoords, mesh->coords, mesh->gdims, mesh->pstarts);
-   mesh->local_size        = mesh->nlocal[0] * mesh->nlocal[1] * mesh->nlocal[2];
-   mesh->iupper            = mesh->ilower + mesh->local_size - 1;
+   mesh->ilower     = Grid2Idx3D(gcoords, mesh->coords, mesh->gdims, mesh->pstarts);
+   mesh->local_size = mesh->nlocal[0] * mesh->nlocal[1] * mesh->nlocal[2];
+   mesh->iupper     = mesh->ilower + mesh->local_size - 1;
 
    /* Get first-order neighbors */
    MPI_Cart_shift(mesh->cart_comm, 0, 1, &mesh->nbrs[0], &mesh->nbrs[1]); // x: left/right
@@ -893,8 +866,8 @@ BuildLaplacianSystem(DistMesh *mesh, const ProblemParams *params, HYPRE_IJMatrix
                {
                   HYPRE_Int owner[3] = {OwnerBlock(mesh, 0, nx), OwnerBlock(mesh, 1, ny),
                                         OwnerBlock(mesh, 2, nz)};
-                  col = grid2idx((HYPRE_BigInt[]){nx, ny, nz}, owner, mesh->gdims,
-                                 mesh->pstarts);
+                  col = Grid2Idx3D((HYPRE_BigInt[]){nx, ny, nz}, owner, mesh->gdims,
+                                   mesh->pstarts);
                }
                cols[ncols]   = col;
                vals[ncols++] = stencil[k].value;
@@ -911,20 +884,6 @@ BuildLaplacianSystem(DistMesh *mesh, const ProblemParams *params, HYPRE_IJMatrix
 /*--------------------------------------------------------------------------
  * Helper function to write coordinate arrays
  *--------------------------------------------------------------------------*/
-static void
-WriteCoordArray(FILE *fp, const char *name, double start, double delta, int count)
-{
-   fprintf(fp, "        <DataArray type=\"Float64\" Name=\"%s\" format=\"ascii\">\n",
-           name);
-   fprintf(fp, "          ");
-   for (int i = 0; i < count; i++)
-   {
-      fprintf(fp, "%.15g ", start + i * delta);
-      if ((i + 1) % 6 == 0) fprintf(fp, "\n          ");
-   }
-   fprintf(fp, "\n        </DataArray>\n");
-}
-
 /*--------------------------------------------------------------------------
  * Write VTK solution to file
  *--------------------------------------------------------------------------*/

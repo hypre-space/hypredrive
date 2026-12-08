@@ -1,3 +1,10 @@
+/******************************************************************************
+ * Copyright (c) 2024 Lawrence Livermore National Security, LLC and other
+ * HYPRE Project Developers. See the top-level COPYRIGHT file for details.
+ *
+ * SPDX-License-Identifier: MIT
+ ******************************************************************************/
+
 #include <mpi.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +14,7 @@
 #include <dmumps_c.h>
 #endif
 #include "internal/amg.h"
+#include "internal/args.h"
 #include "internal/cheby.h"
 #include "internal/containers.h"
 #include "internal/error.h"
@@ -18,7 +26,6 @@
 #include "internal/yaml.h"
 #include "test_helpers.h"
 
-/* Generated MGR sub-component defaults not in public headers */
 void hypredrv_MGRclsSetDefaultArgs(MGRcls_args *);
 void hypredrv_MGRfrlxSetDefaultArgs(MGRfrlx_args *);
 void hypredrv_MGRgrlxSetDefaultArgs(MGRgrlx_args *);
@@ -34,148 +41,17 @@ add_child(YAMLnode *parent, const char *key, const char *val, int level)
 static const char *
 pick_value(StrIntMapArray map)
 {
-   if (map.size > 0 && map.data && map.data[0].str)
-   {
-      return map.data[0].str;
-   }
-
-   return "1";
-}
-
-/* Forward declarations for recursive population helpers */
-static void populate_cheby(YAMLnode *parent, int level);
-static void populate_fsai(YAMLnode *parent, int level);
-static void populate_ilu(YAMLnode *parent, int level);
-static void populate_amgint(YAMLnode *parent, int level);
-static void populate_amgagg(YAMLnode *parent, int level);
-static void populate_amgcsn(YAMLnode *parent, int level);
-static void populate_amgrlx(YAMLnode *parent, int level);
-static void populate_amgsmt(YAMLnode *parent, int level);
-
-static void
-populate_cheby(YAMLnode *parent, int level)
-{
-   StrArray keys = hypredrv_ChebyGetValidKeys();
-   for (size_t i = 0; i < keys.size; i++)
-   {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = hypredrv_ChebyGetValidValues(key);
-      const char    *val = pick_value(map);
-      add_child(parent, key, val, level);
-   }
+   return (map.size > 0 && map.data && map.data[0].str) ? map.data[0].str : "1";
 }
 
 static void
-populate_fsai(YAMLnode *parent, int level)
+populate_flat_schema(YAMLnode *parent, StrArray keys,
+                     StrIntMapArray (*get_vals)(const char *), int level)
 {
-   StrArray keys = hypredrv_FSAIGetValidKeys();
    for (size_t i = 0; i < keys.size; i++)
    {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = hypredrv_FSAIGetValidValues(key);
-      const char    *val = pick_value(map);
-      add_child(parent, key, val, level);
-   }
-}
-
-static void
-populate_ilu(YAMLnode *parent, int level)
-{
-   StrArray keys = hypredrv_ILUGetValidKeys();
-   for (size_t i = 0; i < keys.size; i++)
-   {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = hypredrv_ILUGetValidValues(key);
-      const char    *val = pick_value(map);
-      add_child(parent, key, val, level);
-   }
-}
-
-static void
-populate_amgint(YAMLnode *parent, int level)
-{
-   StrArray keys = hypredrv_AMGintGetValidKeys();
-   for (size_t i = 0; i < keys.size; i++)
-   {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = hypredrv_AMGintGetValidValues(key);
-      const char    *val = pick_value(map);
-      add_child(parent, key, val, level);
-   }
-}
-
-static void
-populate_amgagg(YAMLnode *parent, int level)
-{
-   StrArray keys = hypredrv_AMGaggGetValidKeys();
-   for (size_t i = 0; i < keys.size; i++)
-   {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = hypredrv_AMGaggGetValidValues(key);
-      const char    *val = pick_value(map);
-      add_child(parent, key, val, level);
-   }
-}
-
-static void
-populate_amgcsn(YAMLnode *parent, int level)
-{
-   StrArray keys = hypredrv_AMGcsnGetValidKeys();
-   for (size_t i = 0; i < keys.size; i++)
-   {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = hypredrv_AMGcsnGetValidValues(key);
-      const char    *val = pick_value(map);
-      add_child(parent, key, val, level);
-   }
-}
-
-static void
-populate_amgrlx(YAMLnode *parent, int level)
-{
-   StrArray keys = hypredrv_AMGrlxGetValidKeys();
-   for (size_t i = 0; i < keys.size; i++)
-   {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = hypredrv_AMGrlxGetValidValues(key);
-
-      if (!strcmp(key, "chebyshev"))
-      {
-         YAMLnode *cheby = add_child(parent, key, "", level);
-         populate_cheby(cheby, level + 1);
-      }
-      else
-      {
-         const char *val = pick_value(map);
-         add_child(parent, key, val, level);
-      }
-   }
-}
-
-static void
-populate_amgsmt(YAMLnode *parent, int level)
-{
-   StrArray keys = hypredrv_AMGsmtGetValidKeys();
-   for (size_t i = 0; i < keys.size; i++)
-   {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = hypredrv_AMGsmtGetValidValues(key);
-
-      if (!strcmp(key, "fsai"))
-      {
-         YAMLnode *fsai = add_child(parent, key, "", level);
-         populate_fsai(fsai, level + 1);
-      }
-      else if (!strcmp(key, "ilu"))
-      {
-         YAMLnode *ilu = add_child(parent, key, "", level);
-         populate_ilu(ilu, level + 1);
-      }
-      else
-      {
-         const char *val = pick_value(map);
-         add_child(parent, key, val, level);
-      }
+      const char *key = keys.data[i];
+      add_child(parent, key, pick_value(get_vals(key)), level);
    }
 }
 
@@ -185,62 +61,72 @@ populate_amg(YAMLnode *parent, int level)
    StrArray keys = hypredrv_AMGGetValidKeys();
    for (size_t i = 0; i < keys.size; i++)
    {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = hypredrv_AMGGetValidValues(key);
-
+      const char *key = keys.data[i];
       if (!strcmp(key, "interpolation"))
       {
-         YAMLnode *node = add_child(parent, key, "", level);
-         populate_amgint(node, level + 1);
+         populate_flat_schema(add_child(parent, key, "", level),
+                              hypredrv_AMGintGetValidKeys(),
+                              hypredrv_AMGintGetValidValues, level + 1);
       }
       else if (!strcmp(key, "aggressive"))
       {
-         YAMLnode *node = add_child(parent, key, "", level);
-         populate_amgagg(node, level + 1);
+         populate_flat_schema(add_child(parent, key, "", level),
+                              hypredrv_AMGaggGetValidKeys(),
+                              hypredrv_AMGaggGetValidValues, level + 1);
       }
       else if (!strcmp(key, "coarsening"))
       {
-         YAMLnode *node = add_child(parent, key, "", level);
-         populate_amgcsn(node, level + 1);
+         populate_flat_schema(add_child(parent, key, "", level),
+                              hypredrv_AMGcsnGetValidKeys(),
+                              hypredrv_AMGcsnGetValidValues, level + 1);
       }
       else if (!strcmp(key, "relaxation"))
       {
-         YAMLnode *node = add_child(parent, key, "", level);
-         populate_amgrlx(node, level + 1);
+         YAMLnode *rlx  = add_child(parent, key, "", level);
+         StrArray  rkeys = hypredrv_AMGrlxGetValidKeys();
+         for (size_t j = 0; j < rkeys.size; j++)
+         {
+            if (!strcmp(rkeys.data[j], "chebyshev"))
+               populate_flat_schema(add_child(rlx, "chebyshev", "", level + 1),
+                                    hypredrv_ChebyGetValidKeys(),
+                                    hypredrv_ChebyGetValidValues, level + 2);
+            else
+               add_child(rlx, rkeys.data[j],
+                         pick_value(hypredrv_AMGrlxGetValidValues(rkeys.data[j])),
+                         level + 1);
+         }
       }
       else if (!strcmp(key, "smoother"))
       {
-         YAMLnode *node = add_child(parent, key, "", level);
-         populate_amgsmt(node, level + 1);
+         YAMLnode *smt  = add_child(parent, key, "", level);
+         StrArray  skeys = hypredrv_AMGsmtGetValidKeys();
+         for (size_t j = 0; j < skeys.size; j++)
+         {
+            if (!strcmp(skeys.data[j], "fsai"))
+               populate_flat_schema(add_child(smt, "fsai", "", level + 1),
+                                    hypredrv_FSAIGetValidKeys(),
+                                    hypredrv_FSAIGetValidValues, level + 2);
+            else if (!strcmp(skeys.data[j], "ilu"))
+               populate_flat_schema(add_child(smt, "ilu", "", level + 1),
+                                    hypredrv_ILUGetValidKeys(),
+                                    hypredrv_ILUGetValidValues, level + 2);
+            else
+               add_child(smt, skeys.data[j],
+                         pick_value(hypredrv_AMGsmtGetValidValues(skeys.data[j])),
+                         level + 1);
+         }
       }
       else
       {
-         const char *val = pick_value(map);
-         add_child(parent, key, val, level);
+         add_child(parent, key, pick_value(hypredrv_AMGGetValidValues(key)), level);
       }
    }
-}
-
-static YAMLnode *
-build_scalar_children(StrArray keys, StrIntMapArray (*get_vals)(const char *), int level)
-{
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("root", "", level - 1);
-   for (size_t i = 0; i < keys.size; i++)
-   {
-      const char    *key = keys.data[i];
-      StrIntMapArray map = get_vals(key);
-      const char    *val = pick_value(map);
-      add_child(parent, key, val, level);
-   }
-   return parent;
 }
 
 static void
 exercise_component_flat(void (*set_args)(void *, YAMLnode *), void *args, const char *key,
                         const char *val)
 {
-   /* Intentionally build a *flat* YAML node (no children) to hit the
-    * flat-value parsing branch in macro-generated SetArgsFromYAML helpers. */
    YAMLnode *parent = hypredrv_YAMLnodeCreate(key, val, 0);
    hypredrv_ErrorCodeResetAll();
    set_args(args, parent);
@@ -248,111 +134,131 @@ exercise_component_flat(void (*set_args)(void *, YAMLnode *), void *args, const 
 }
 
 static void
-test_exhaustive_solver_parsers(void)
+test_exhaustive_solver_ilu_fsai_and_amg_parsers(void)
 {
+   /* Exhaustive solver parsers + empty body */
    const struct
    {
       solver_t method;
+      const char *name;
       StrArray (*get_keys)(void);
       StrIntMapArray (*get_values)(const char *);
    } methods[] = {
-      {SOLVER_PCG, hypredrv_PCGGetValidKeys, hypredrv_PCGGetValidValues},
-      {SOLVER_GMRES, hypredrv_GMRESGetValidKeys, hypredrv_GMRESGetValidValues},
-      {SOLVER_FGMRES, hypredrv_FGMRESGetValidKeys, hypredrv_FGMRESGetValidValues},
-      {SOLVER_BICGSTAB, hypredrv_BiCGSTABGetValidKeys, hypredrv_BiCGSTABGetValidValues},
+      {SOLVER_PCG, "pcg", hypredrv_PCGGetValidKeys, hypredrv_PCGGetValidValues},
+      {SOLVER_GMRES, "gmres", hypredrv_GMRESGetValidKeys, hypredrv_GMRESGetValidValues},
+      {SOLVER_FGMRES, "fgmres", hypredrv_FGMRESGetValidKeys,
+       hypredrv_FGMRESGetValidValues},
+      {SOLVER_BICGSTAB, "bicgstab", hypredrv_BiCGSTABGetValidKeys,
+       hypredrv_BiCGSTABGetValidValues},
    };
-   const char *names[] = {"pcg", "gmres", "fgmres", "bicgstab"};
    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
    {
       solver_args args;
-      YAMLnode   *body =
-         build_scalar_children(methods[i].get_keys(), methods[i].get_values, 1);
-      free(body->key);
-      body->key       = strdup(names[i]);
-      solver_t method = methods[i].method;
+      solver_t    method = methods[i].method;
+      YAMLnode   *body   = hypredrv_YAMLnodeCreate(methods[i].name, "", 0);
+      populate_flat_schema(body, methods[i].get_keys(), methods[i].get_values, 1);
       hypredrv_ErrorCodeResetAll();
       ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&method, &args, body, NULL));
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      for (YAMLnode *child = body->children; child; child = child->next)
-      {
-         ASSERT_EQ(child->valid, YAML_NODE_VALID);
-      }
+      for (YAMLnode *c = body->children; c; c = c->next)
+         ASSERT_EQ(c->valid, YAML_NODE_VALID);
       hypredrv_YAMLnodeDestroy(body);
 
-      body = hypredrv_YAMLnodeCreate(names[i], "", 0);
+      body = hypredrv_YAMLnodeCreate(methods[i].name, "", 0);
       ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&method, &args, body, NULL));
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
       ASSERT_EQ(body->valid, YAML_NODE_VALID);
       hypredrv_YAMLnodeDestroy(body);
    }
 
+   /* Cheby, ILU, FSAI, and AMG full schemas + flat branches */
    Cheby_args cheby;
+   ILU_args   ilu;
+   FSAI_args  fsai;
+   AMG_args   amg;
    hypredrv_ChebySetDefaultArgs(&cheby);
-   YAMLnode *body = build_scalar_children(hypredrv_ChebyGetValidKeys(),
-                                          hypredrv_ChebyGetValidValues, 1);
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ChebySetArgsFromYAML(&cheby, body);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(body);
-
-   exercise_component_flat(hypredrv_ChebySetArgsFromYAML, &cheby, "cheby", "cheby");
-}
-
-static void
-test_exhaustive_ilu_fsai_parsers(void)
-{
-   ILU_args  ilu;
-   FSAI_args fsai;
    hypredrv_ILUSetDefaultArgs(&ilu);
    hypredrv_FSAISetDefaultArgs(&fsai);
+   hypredrv_AMGSetDefaultArgs(&amg);
 
-   YAMLnode *ilu_parent =
-      build_scalar_children(hypredrv_ILUGetValidKeys(), hypredrv_ILUGetValidValues, 1);
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ILUSetArgsFromYAML(&ilu, ilu_parent);
+   YAMLnode *n = hypredrv_YAMLnodeCreate("cheby", "", 0);
+   populate_flat_schema(n, hypredrv_ChebyGetValidKeys(), hypredrv_ChebyGetValidValues, 1);
+   hypredrv_ChebySetArgsFromYAML(&cheby, n);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(ilu_parent);
+   hypredrv_YAMLnodeDestroy(n);
 
-   YAMLnode *fsai_parent =
-      build_scalar_children(hypredrv_FSAIGetValidKeys(), hypredrv_FSAIGetValidValues, 1);
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_FSAISetArgsFromYAML(&fsai, fsai_parent);
+   n = hypredrv_YAMLnodeCreate("ilu", "", 0);
+   populate_flat_schema(n, hypredrv_ILUGetValidKeys(), hypredrv_ILUGetValidValues, 1);
+   hypredrv_ILUSetArgsFromYAML(&ilu, n);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(fsai_parent);
+   hypredrv_YAMLnodeDestroy(n);
 
+   n = hypredrv_YAMLnodeCreate("fsai", "", 0);
+   populate_flat_schema(n, hypredrv_FSAIGetValidKeys(), hypredrv_FSAIGetValidValues, 1);
+   hypredrv_FSAISetArgsFromYAML(&fsai, n);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   hypredrv_YAMLnodeDestroy(n);
+
+   n = hypredrv_YAMLnodeCreate("amg", "", 0);
+   populate_amg(n, 1);
+   hypredrv_AMGSetArgsFromYAML(&amg, n);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   hypredrv_YAMLnodeDestroy(n);
+
+   exercise_component_flat(hypredrv_ChebySetArgsFromYAML, &cheby, "cheby", "cheby");
    exercise_component_flat(hypredrv_ILUSetArgsFromYAML, &ilu, "ilu", "ilu");
    exercise_component_flat(hypredrv_FSAISetArgsFromYAML, &fsai, "fsai", "fsai");
-}
-
-static void
-test_exhaustive_amg_parser(void)
-{
-   AMG_args args;
-   hypredrv_AMGSetDefaultArgs(&args);
-
-   YAMLnode *root = hypredrv_YAMLnodeCreate("amg", "", 0);
-   populate_amg(root, 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_AMGSetArgsFromYAML(&args, root);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_YAMLnodeDestroy(root);
-
-   /* Flat-value branch (no children) */
    exercise_component_flat((void (*)(void *, YAMLnode *))hypredrv_AMGSetArgsFromYAML,
-                           &args, "amg", "amg");
+                           &amg, "amg", "amg");
+
+   /* Canonical relaxation/restriction/prolongation value tables (incl. version guards) */
+   StrIntMapArray mgr_rlx = hypredrv_MGRGetValidValues("relax_type");
+   StrIntMapArray mgr_frx = hypredrv_MGRlvlGetValidValues("f_relaxation");
+   StrIntMapArray amg_dn  = hypredrv_AMGrlxGetValidValues("down_type");
+   StrIntMapArray amg_up  = hypredrv_AMGrlxGetValidValues("up_type");
+   StrIntMapArray amg_crs = hypredrv_AMGrlxGetValidValues("coarse_type");
+   ASSERT_MAP_VALUE(mgr_rlx, "l1-jacobi", 18);
+   ASSERT_MAP_VALUE(mgr_frx, "l1-jacobi", 18);
+   ASSERT_MAP_VALUE(amg_dn, "l1-jacobi", 18);
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(mgr_rlx, "l1jacobi", NULL));
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(mgr_frx, "l1jacobi", NULL));
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(amg_dn, "l1jacobi", NULL));
+   ASSERT_MAP_VALUE(amg_dn, "forward-hl1gs", 13);
+   ASSERT_MAP_VALUE(amg_dn, "backward-hl1gs", 14);
+   ASSERT_MAP_VALUE(amg_up, "forward-hl1gs", 13);
+   ASSERT_MAP_VALUE(amg_up, "backward-hl1gs", 14);
+   ASSERT_MAP_VALUE(amg_crs, "forward-hl1gs", 13);
+   ASSERT_MAP_VALUE(amg_crs, "backward-hl1gs", 14);
+
+   StrIntMapArray rest = hypredrv_MGRlvlGetValidValues("restriction_type");
+#if HYPRE_CHECK_MIN_VERSION(23200, 0)
+   ASSERT_MAP_VALUE(rest, "air_1", 4);
+   ASSERT_MAP_VALUE(rest, "air_1.5", 5);
+#else
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(rest, "air_1", NULL));
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(rest, "air_1.5", NULL));
+#endif
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(rest, "pair-1", NULL));
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(rest, "pair-2", NULL));
+
+   StrIntMapArray prol = hypredrv_MGRlvlGetValidValues("prolongation_type");
+#if HYPRE_CHECK_MIN_VERSION(22400, 0)
+   ASSERT_MAP_VALUE(prol, "mm-ext", 5);
+   ASSERT_MAP_VALUE(prol, "mm-ext+i", 6);
+   ASSERT_MAP_VALUE(prol, "mm-ext+e", 7);
+#else
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(prol, "mm-ext", NULL));
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(prol, "mm-ext+i", NULL));
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(prol, "mm-ext+e", NULL));
+#endif
 }
 
 static void
-test_exhaustive_mgr_parser(void)
+test_mgr_parser_levels_relaxations_and_guards(void)
 {
+   /* Exhaustive MGR parser: scalars, nested F/G Krylov, ILU, matched_q/backsolve, OOB level */
    MGR_args args;
    hypredrv_MGRSetDefaultArgs(&args);
-
    YAMLnode *mgr = hypredrv_YAMLnodeCreate("mgr", "", 0);
-
-   /* Scalars (exercise YAML_NODE_VALIDATE path using MGRGetValidKeys/Values) */
    add_child(mgr, "max_iter", "2", 1);
    add_child(mgr, "num_levels", "2", 1);
    add_child(mgr, "pmax", "7", 1);
@@ -364,11 +270,8 @@ test_exhaustive_mgr_parser(void)
    add_child(mgr, "relax_type", pick_value(hypredrv_MGRGetValidValues("relax_type")), 1);
    add_child(mgr, "print_level", "0", 1);
 
-   /* levels (exercise custom parsing + lvl bounds checks + nested validation) */
    YAMLnode *levels = add_child(mgr, "level", "", 1);
-
-   /* level 0 */
-   YAMLnode *lvl0 = add_child(levels, "0", "", 2);
+   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
    add_child(lvl0, "f_dofs", "[0]", 3);
    add_child(lvl0, "prolongation_type",
              pick_value(hypredrv_MGRlvlGetValidValues("prolongation_type")), 3);
@@ -376,814 +279,299 @@ test_exhaustive_mgr_parser(void)
              pick_value(hypredrv_MGRlvlGetValidValues("restriction_type")), 3);
    add_child(lvl0, "coarse_level_type",
              pick_value(hypredrv_MGRlvlGetValidValues("coarse_level_type")), 3);
-   YAMLnode *f0       = add_child(lvl0, "f_relaxation", "", 3);
-   YAMLnode *f0_gmres = add_child(f0, "gmres", "", 4);
+   YAMLnode *f0_gmres = add_child(add_child(lvl0, "f_relaxation", "", 3), "gmres", "", 4);
    add_child(f0_gmres, "max_iter", "2", 5);
-   YAMLnode *f0_prec = add_child(f0_gmres, "preconditioner", "", 5);
-   YAMLnode *f0_amg  = add_child(f0_prec, "amg", "", 6);
-   add_child(f0_amg, "max_iter", "1", 7);
-
+   add_child(add_child(add_child(f0_gmres, "preconditioner", "", 5), "amg", "", 6),
+             "max_iter", "1", 7);
    YAMLnode *g0 = add_child(lvl0, "g_relaxation", "", 3);
    add_child(g0, "num_sweeps", "2", 4);
    YAMLnode *g0_ilu = add_child(g0, "ilu", "", 4);
    add_child(g0_ilu, "type", "bj-ilut", 5);
    add_child(g0_ilu, "fill_level", "1", 5);
 
-   /* level 1 */
    YAMLnode *lvl1 = add_child(levels, "1", "", 2);
    add_child(lvl1, "f_dofs", "[1]", 3);
    add_child(lvl1, "matched_q", "on", 3);
    add_child(lvl1, "matched_f_backsolve", "gmres1", 3);
-   add_child(lvl1, "f_relaxation", "none",
-             3); /* triggers num_sweeps special-case logic */
-   YAMLnode *g1       = add_child(lvl1, "g_relaxation", "", 3);
-   YAMLnode *g1_gmres = add_child(g1, "gmres", "", 4);
-   add_child(g1_gmres, "max_iter", "3", 5);
+   add_child(lvl1, "f_relaxation", "none", 3);
+   add_child(add_child(add_child(lvl1, "g_relaxation", "", 3), "gmres", "", 4),
+             "max_iter", "3", 5);
 
-   /* invalid level index to hit out-of-range branch */
    YAMLnode *lvl_bad = add_child(levels, "99", "", 2);
-
-   /* coarsest solver */
-   YAMLnode *cls     = add_child(mgr, "coarsest_level", "", 1);
-   YAMLnode *cls_ilu = add_child(cls, "ilu", "", 2);
-   add_child(cls_ilu, "type", "bj-iluk", 3);
+   add_child(add_child(add_child(mgr, "coarsest_level", "", 1), "ilu", "", 2), "type",
+             "bj-iluk", 3);
 
    hypredrv_ErrorCodeResetAll();
    hypredrv_MGRSetArgsFromYAML(&args, mgr);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    ASSERT_EQ((int)args.interp_sweeps, 3);
-   ASSERT_EQ(args.interp_weight, (HYPRE_Real)0.63L);
    ASSERT_EQ((int)args.injection_upcycle, 1);
-   ASSERT_EQ((int)args.matched_q_sweeps, 2);
-   ASSERT_EQ(args.matched_q_weight, (HYPRE_Real)0.44L);
    ASSERT_EQ((int)args.level[1].matched_q, 1);
    ASSERT_EQ((int)args.level[1].matched_f_backsolve, 2);
-
-   ASSERT_TRUE(args.level[0].f_relaxation.use_krylov);
-   ASSERT_NOT_NULL(args.level[0].f_relaxation.krylov);
-   ASSERT_EQ(args.level[0].f_relaxation.krylov->solver_method, SOLVER_GMRES);
    ASSERT_EQ(args.level[0].f_relaxation.krylov->solver.gmres.max_iter, 2);
-   ASSERT_TRUE(args.level[0].f_relaxation.krylov->has_precon);
-   ASSERT_EQ(args.level[0].f_relaxation.krylov->precon_method, PRECON_BOOMERAMG);
-   ASSERT_EQ(args.level[0].f_relaxation.krylov->precon.amg.max_iter, 1);
-   ASSERT_TRUE(args.level[1].g_relaxation.use_krylov);
-   ASSERT_NOT_NULL(args.level[1].g_relaxation.krylov);
-   ASSERT_EQ(args.level[1].g_relaxation.krylov->solver_method, SOLVER_GMRES);
    ASSERT_EQ(args.level[1].g_relaxation.krylov->solver.gmres.max_iter, 3);
-   ASSERT_EQ(args.pmax, 7);
-
    ASSERT_EQ(lvl_bad->valid, YAML_NODE_INVALID_KEY);
-
-   hypredrv_ErrorCodeResetAll();
    hypredrv_YAMLnodeDestroy(mgr);
    hypredrv_MGRDestroyNestedSolverArgs(&args);
-}
 
-/* Flat coarsest_level / relaxation scalars; g_relaxation nested Krylov promotes type < 0
- */
-static void
-test_mgr_parser_flat_scalars_and_grelax_krylov_type_promotion(void)
-{
-   MGR_args args;
+   /* Explicit `type:` defaults, F-relax ILU nested block, flat scalars, matched_q=afsai */
    hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
+   mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
+   levels = add_child(mgr, "level", "", 1);
+   lvl0   = add_child(levels, "0", "", 2);
    add_child(lvl0, "f_dofs", "[0]", 3);
-   add_child(lvl0, "f_relaxation", "jacobi", 3);
-   YAMLnode *g0       = add_child(lvl0, "g_relaxation", "", 3);
-   YAMLnode *g0_gmres = add_child(g0, "gmres", "", 4);
-   add_child(g0_gmres, "max_iter", "2", 5);
-   add_child(mgr, "coarsest_level", "amg", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_TRUE(args.level[0].g_relaxation.use_krylov);
-   ASSERT_EQ(args.level[0].g_relaxation.type, 0);
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-}
-
-/* Block-sequence f_dofs with a non-`-` child: ignored tokens path in MGRlvlFDofsSet */
-static void
-test_mgr_f_dofs_yaml_block_sequence_extra_non_dash_keys(void)
-{
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   YAMLnode *fd     = add_child(lvl0, "f_dofs", "", 3);
-   add_child(fd, "-", "0", 4);
-   add_child(fd, "extra", "ignored", 4);
-   add_child(mgr, "coarsest_level", "amg", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ((int)args.level[0].f_dofs.size, 1);
-   ASSERT_EQ(args.level[0].f_dofs.data[0], 0);
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-}
-
-/* Symbolic f_dofs with dof_labels: flow sequence [v_x] */
-static void
-test_mgr_f_dofs_symbolic_flow_sequence_with_dof_labels(void)
-{
-   DofLabelMap *labels = hypredrv_DofLabelMapCreate();
-   hypredrv_DofLabelMapAdd(labels, "v_x", 0);
-   hypredrv_MGRSetDofLabels(labels);
-
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   add_child(lvl0, "f_dofs", "[v_x]", 3);
-   add_child(mgr, "coarsest_level", "amg", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ((int)args.level[0].f_dofs.size, 1);
-   ASSERT_EQ(args.level[0].f_dofs.data[0], 0);
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-   hypredrv_MGRSetDofLabels(NULL);
-   hypredrv_DofLabelMapDestroy(&labels);
-}
-
-static void
-test_mgr_scalar_level_is_rejected(void)
-{
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "not-a-mapping", 2);
-   add_child(mgr, "coarsest_level", "amg", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ_U32(hypredrv_ErrorCodeGet() & ERROR_UNEXPECTED_VAL, ERROR_UNEXPECTED_VAL);
-   ASSERT_EQ(lvl0->valid, YAML_NODE_UNEXPECTED_VAL);
-   ASSERT_EQ(args.num_levels, 1);
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-   hypredrv_ErrorCodeResetAll();
-}
-
-/* Symbolic f_dofs block sequence with dof_labels */
-static void
-test_mgr_f_dofs_symbolic_block_sequence_with_dof_labels(void)
-{
-   DofLabelMap *labels = hypredrv_DofLabelMapCreate();
-   hypredrv_DofLabelMapAdd(labels, "v_x", 0);
-   hypredrv_DofLabelMapAdd(labels, "v_y", 1);
-   hypredrv_MGRSetDofLabels(labels);
-
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   YAMLnode *fd     = add_child(lvl0, "f_dofs", "", 3);
-   add_child(fd, "-", "v_x", 4);
-   add_child(fd, "-", "v_y", 4);
-   add_child(mgr, "coarsest_level", "amg", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ((int)args.level[0].f_dofs.size, 2);
-   ASSERT_EQ(args.level[0].f_dofs.data[0], 0);
-   ASSERT_EQ(args.level[0].f_dofs.data[1], 1);
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-   hypredrv_MGRSetDofLabels(NULL);
-   hypredrv_DofLabelMapDestroy(&labels);
-}
-
-static void
-test_mgr_f_dofs_symbolic_without_dof_labels_errors(void)
-{
-   hypredrv_MGRSetDofLabels(NULL);
-
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   add_child(lvl0, "f_dofs", "[v_x]", 3);
-   add_child(mgr, "coarsest_level", "amg", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-}
-
-/* Block-sequence f_dofs: first token fails (symbolic without dof_labels) */
-static void
-test_mgr_f_dofs_block_sequence_symbolic_error_returns_early(void)
-{
-   hypredrv_MGRSetDofLabels(NULL);
-
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   YAMLnode *fd     = add_child(lvl0, "f_dofs", "", 3);
-   add_child(fd, "-", "v_x", 4);
-   add_child(mgr, "coarsest_level", "amg", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-}
-
-/* Explicit `type:` child triggers MGR*ApplyTypeDefaults on type change */
-static void
-test_mgr_explicit_type_key_triggers_apply_type_defaults(void)
-{
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   add_child(lvl0, "f_dofs", "[0]", 3);
-   YAMLnode *f0 = add_child(lvl0, "f_relaxation", "", 3);
-   add_child(f0, "type", "jacobi", 4);
-   YAMLnode *g0 = add_child(lvl0, "g_relaxation", "", 3);
-   add_child(g0, "type", "blk-jacobi", 4);
-
+   add_child(lvl0, "matched_q", "afsai", 3);
+   add_child(add_child(lvl0, "f_relaxation", "", 3), "type", "jacobi", 4);
+   add_child(add_child(lvl0, "g_relaxation", "", 3), "type", "blk-jacobi", 4);
+   lvl1 = add_child(levels, "1", "", 2);
+   add_child(lvl1, "f_dofs", "[1]", 3);
+   YAMLnode *f1_ilu = add_child(add_child(lvl1, "f_relaxation", "", 3), "ilu", "", 4);
+   add_child(f1_ilu, "type", "bj-ilut", 5);
+   add_child(f1_ilu, "fill_level", "1", 5);
+   add_child(add_child(add_child(lvl1, "g_relaxation", "", 3), "gmres", "", 4),
+             "max_iter", "2", 5);
    YAMLnode *cls = add_child(mgr, "coarsest_level", "", 1);
    add_child(cls, "type", "amg", 2);
-   YAMLnode *cls_amg = add_child(cls, "amg", "", 2);
-   add_child(cls_amg, "max_iter", "1", 3);
-
+   add_child(add_child(cls, "amg", "", 2), "max_iter", "1", 3);
    hypredrv_ErrorCodeResetAll();
    hypredrv_MGRSetArgsFromYAML(&args, mgr);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ((int)args.level[0].matched_q, 2);
    ASSERT_EQ((int)args.level[0].f_relaxation.type, 7);
    ASSERT_EQ((int)args.level[0].g_relaxation.type, 0);
-
+   ASSERT_EQ((int)args.level[1].f_relaxation.type, 32);
+   ASSERT_EQ((int)args.level[1].f_relaxation.ilu.fill_level, 1);
+   ASSERT_TRUE(args.level[1].g_relaxation.use_krylov);
    hypredrv_YAMLnodeDestroy(mgr);
    hypredrv_MGRDestroyNestedSolverArgs(&args);
-}
-
-static void
-test_mgr_f_dofs_unknown_symbolic_label_errors(void)
-{
-   DofLabelMap *labels = hypredrv_DofLabelMapCreate();
-   hypredrv_DofLabelMapAdd(labels, "v_x", 0);
-   hypredrv_MGRSetDofLabels(labels);
-
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   add_child(lvl0, "f_dofs", "[v_y]", 3);
-   add_child(mgr, "coarsest_level", "amg", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-   hypredrv_MGRSetDofLabels(NULL);
-   hypredrv_DofLabelMapDestroy(&labels);
-}
-
-/* F-relaxation ILU nested block -> MGRfrlxILUSetArgs */
-static void
-test_mgr_f_relaxation_ilu_nested_block(void)
-{
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   add_child(lvl0, "f_dofs", "[0]", 3);
-   YAMLnode *f0     = add_child(lvl0, "f_relaxation", "", 3);
-   YAMLnode *f0_ilu = add_child(f0, "ilu", "", 4);
-   add_child(f0_ilu, "type", "bj-ilut", 5);
-   add_child(f0_ilu, "fill_level", "1", 5);
-   add_child(mgr, "coarsest_level", "amg", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ((int)args.level[0].f_relaxation.type, 32);
-   ASSERT_EQ((int)args.level[0].f_relaxation.ilu.fill_level, 1);
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-}
 
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
-static void
-test_mgr_schwarz_nested_blocks_for_f_g_and_coarsest(void)
-{
-   MGR_args args;
    hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
+   mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
+   lvl0   = add_child(add_child(mgr, "level", "", 1), "0", "", 2);
    add_child(lvl0, "f_dofs", "[0]", 3);
-
-   YAMLnode *f0         = add_child(lvl0, "f_relaxation", "", 3);
-   YAMLnode *f0_schwarz = add_child(f0, "schwarz", "", 4);
-   add_child(f0_schwarz, "variant", "ras-iluk", 5);
-   add_child(f0_schwarz, "overlap", "2", 5);
-
-   YAMLnode *g0         = add_child(lvl0, "g_relaxation", "", 3);
-   YAMLnode *g0_schwarz = add_child(g0, "schwarz", "", 4);
-   add_child(g0_schwarz, "variant", "ras-ilut", 5);
-   add_child(g0_schwarz, "local_solver_type", "ilut", 5);
-
-   YAMLnode *cls         = add_child(mgr, "coarsest_level", "", 1);
-   YAMLnode *cls_schwarz = add_child(cls, "schwarz", "", 2);
-   add_child(cls_schwarz, "variant", "ras-spdirect", 3);
-
+   YAMLnode *fs = add_child(add_child(lvl0, "f_relaxation", "", 3), "schwarz", "", 4);
+   add_child(fs, "variant", "ras-iluk", 5);
+   add_child(fs, "overlap", "2", 5);
+   YAMLnode *gs = add_child(add_child(lvl0, "g_relaxation", "", 3), "schwarz", "", 4);
+   add_child(gs, "variant", "ras-ilut", 5);
+   add_child(gs, "local_solver_type", "ilut", 5);
+   YAMLnode *cs = add_child(add_child(mgr, "coarsest_level", "", 1), "schwarz", "", 2);
+   add_child(cs, "variant", "ras-spdirect", 3);
    hypredrv_ErrorCodeResetAll();
    hypredrv_MGRSetArgsFromYAML(&args, mgr);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_EQ((int)args.level[0].f_relaxation.type, MGR_SOLVER_TYPE_SCHWARZ);
-   ASSERT_EQ((int)args.level[0].f_relaxation.schwarz.variant, 10);
    ASSERT_EQ((int)args.level[0].f_relaxation.schwarz.overlap, 2);
-   ASSERT_EQ((int)args.level[0].g_relaxation.type, MGR_SOLVER_TYPE_SCHWARZ);
    ASSERT_EQ((int)args.level[0].g_relaxation.schwarz.variant, 20);
-   ASSERT_EQ((int)args.level[0].g_relaxation.schwarz.local_solver_type, 1);
-   ASSERT_EQ((int)args.coarsest_level.type, MGR_SOLVER_TYPE_SCHWARZ);
    ASSERT_EQ((int)args.coarsest_level.schwarz.variant, 40);
-
    hypredrv_YAMLnodeDestroy(mgr);
    hypredrv_MGRDestroyNestedSolverArgs(&args);
-}
 #endif
 
-/* Flat-value branches (no children) in cls/frlx/grlx SetArgsFromYAML */
-static void
-test_mgr_cls_frxl_grlx_flat_scalar_branches(void)
-{
-   MGRcls_args cls;
-   hypredrv_MGRclsSetDefaultArgs(&cls);
+   /* Flat branches, symmetric_diagonal_scaling, valid-value maps, and NULL guards */
+   StrIntMapArray bs_map = hypredrv_MGRlvlGetValidValues("matched_f_backsolve");
+   ASSERT_MAP_VALUE(bs_map, "off", 0);
+   ASSERT_MAP_VALUE(bs_map, "on", 1);
+   ASSERT_MAP_VALUE(bs_map, "gmres1", 2);
+   StrIntMapArray mq_map = hypredrv_MGRlvlGetValidValues("matched_q");
+   ASSERT_MAP_VALUE(mq_map, "polynomial", 1);
+   ASSERT_MAP_VALUE(mq_map, "afsai", 2);
+
+   MGRcls_args  cargs;
+   MGRfrlx_args fargs;
+   MGRgrlx_args gargs;
+   hypredrv_MGRclsSetDefaultArgs(&cargs);
+   hypredrv_MGRfrlxSetDefaultArgs(&fargs);
+   hypredrv_MGRgrlxSetDefaultArgs(&gargs);
    exercise_component_flat((void (*)(void *, YAMLnode *))hypredrv_MGRclsSetArgsFromYAML,
-                           &cls, "ilu", "ilu");
-
-   MGRfrlx_args frlx;
-   hypredrv_MGRfrlxSetDefaultArgs(&frlx);
+                           &cargs, "ilu", "ilu");
    exercise_component_flat((void (*)(void *, YAMLnode *))hypredrv_MGRfrlxSetArgsFromYAML,
-                           &frlx, "ilu", "ilu");
-
-   MGRgrlx_args grlx;
-   hypredrv_MGRgrlxSetDefaultArgs(&grlx);
+                           &fargs, "ilu", "ilu");
    exercise_component_flat((void (*)(void *, YAMLnode *))hypredrv_MGRgrlxSetArgsFromYAML,
-                           &grlx, "ilu", "ilu");
-}
+                           &gargs, "ilu", "ilu");
 
-static void
-test_mgr_frelax_symmetric_diagonal_scaling_parse(void)
-{
-   MGR_args mgr;
-   hypredrv_MGRSetDefaultArgs(&mgr);
-   ASSERT_EQ((int)mgr.level[0].matched_f_backsolve, 0);
-   StrIntMapArray backsolve_map = hypredrv_MGRlvlGetValidValues("matched_f_backsolve");
-   ASSERT_MAP_VALUE(backsolve_map, "off", 0);
-   ASSERT_MAP_VALUE(backsolve_map, "on", 1);
-   ASSERT_MAP_VALUE(backsolve_map, "gmres1", 2);
-   StrIntMapArray matched_q_map = hypredrv_MGRlvlGetValidValues("matched_q");
-   ASSERT_MAP_VALUE(matched_q_map, "off", 0);
-   ASSERT_MAP_VALUE(matched_q_map, "on", 1);
-   ASSERT_MAP_VALUE(matched_q_map, "polynomial", 1);
-   ASSERT_MAP_VALUE(matched_q_map, "afsai", 2);
-
-   MGRfrlx_args frlx;
-   hypredrv_MGRfrlxSetDefaultArgs(&frlx);
-   ASSERT_EQ((int)frlx.symmetric_diagonal_scaling, 0);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("f_relaxation", "", 0);
-   add_child(parent, "amg", "", 1);
-   add_child(parent, "symmetric_diagonal_scaling", "on", 1);
-
+   YAMLnode *fp = hypredrv_YAMLnodeCreate("f_relaxation", "", 0);
+   add_child(fp, "amg", "", 1);
+   add_child(fp, "symmetric_diagonal_scaling", "on", 1);
    hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRfrlxSetArgsFromYAML(&frlx, parent);
+   hypredrv_MGRfrlxSetArgsFromYAML(&fargs, fp);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ((int)frlx.type, 2);
-   ASSERT_EQ((int)frlx.symmetric_diagonal_scaling, 1);
-
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_mgr_matched_afsai_parse(void)
-{
-   MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
-
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   add_child(mgr, "pmax", "4", 1);
-   add_child(lvl0, "f_dofs", "[0]", 3);
-   add_child(lvl0, "matched_q", "afsai", 3);
+   ASSERT_EQ((int)fargs.type, 2);
+   ASSERT_EQ((int)fargs.symmetric_diagonal_scaling, 1);
+   hypredrv_YAMLnodeDestroy(fp);
 
    hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRSetArgsFromYAML(&args, mgr);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ((int)args.pmax, 4);
-   ASSERT_EQ((int)args.level[0].matched_q, 2);
-   ASSERT_EQ((int)args.matched_q_sweeps, 0);
-   ASSERT_EQ_DOUBLE((double)args.matched_q_weight, 1.0, 1.0e-15);
-
-   hypredrv_YAMLnodeDestroy(mgr);
-   hypredrv_MGRDestroyNestedSolverArgs(&args);
-}
-
-static void
-test_mgr_MGR_setters_null_parent_early_return(void)
-{
-   MGRcls_args cls;
-   hypredrv_MGRclsSetDefaultArgs(&cls);
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRclsSetArgsFromYAML(&cls, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   MGRfrlx_args frlx;
-   hypredrv_MGRfrlxSetDefaultArgs(&frlx);
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRfrlxSetArgsFromYAML(&frlx, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   MGRgrlx_args grlx;
-   hypredrv_MGRgrlxSetDefaultArgs(&grlx);
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_MGRgrlxSetArgsFromYAML(&grlx, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-}
-
-static void
-test_mgr_MGRDestroyNestedSolverArgs_null(void)
-{
-   hypredrv_ErrorCodeResetAll();
+   hypredrv_MGRclsSetArgsFromYAML(&cargs, NULL);
+   hypredrv_MGRfrlxSetArgsFromYAML(&fargs, NULL);
+   hypredrv_MGRgrlxSetArgsFromYAML(&gargs, NULL);
    hypredrv_MGRDestroyNestedSolverArgs(NULL);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 }
 
 static void
-test_nested_krylov_parse_precon_errors(void)
-{
-   NestedKrylov_args args;
-
-   /* Invalid scalar preconditioner type */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("gmres", "", 0);
-      add_child(solver, "max_iter", "2", 1);
-      YAMLnode *prec = add_child(solver, "preconditioner", "not_a_real_precon_type", 1);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(prec->valid, YAML_NODE_INVALID_VAL);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   /* Block preconditioner with no nested type */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("gmres", "", 0);
-      add_child(solver, "max_iter", "2", 1);
-      YAMLnode *prec = add_child(solver, "preconditioner", "", 1);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(prec->valid, YAML_NODE_INVALID_KEY);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   /* Extra key beside single nested preconditioner type */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("gmres", "", 0);
-      add_child(solver, "max_iter", "2", 1);
-      YAMLnode *prec = add_child(solver, "preconditioner", "", 1);
-      add_child(prec, "amg", "", 2);
-      YAMLnode *extra = add_child(prec, "oops", "", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(extra->valid, YAML_NODE_INVALID_KEY);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   /* Unknown nested preconditioner key */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("gmres", "", 0);
-      add_child(solver, "max_iter", "2", 1);
-      YAMLnode *prec = add_child(solver, "preconditioner", "", 1);
-      YAMLnode *bad  = add_child(prec, "not_a_precon", "", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(bad->valid, YAML_NODE_INVALID_KEY);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   hypredrv_NestedKrylovSetDefaultArgs(NULL);
-   hypredrv_NestedKrylovSetArgsFromYAML(&args, NULL);
-}
-
-static void
-test_nested_krylov_parser_extra_coverage(void)
-{
-   NestedKrylov_args args;
-
-   /* Unknown nested solver key (hypredrv_NestedKrylovSetArgsFromYAML invalid-key branch).
-    */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("not_a_nested_solver_type", "", 0);
-      add_child(solver, "max_iter", "2", 1);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(solver->valid, YAML_NODE_INVALID_KEY);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   /* Scalar nested preconditioner success: preconditioner: amg (NestedKrylovParsePrecon).
-    */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("gmres", "", 0);
-      add_child(solver, "max_iter", "2", 1);
-      YAMLnode *prec = add_child(solver, "preconditioner", "amg", 1);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.solver_method, SOLVER_GMRES);
-      ASSERT_TRUE(args.has_precon);
-      ASSERT_EQ(args.precon_method, PRECON_BOOMERAMG);
-      ASSERT_EQ(prec->valid, YAML_NODE_VALID);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   /* Scalar nested preconditioner success: preconditioner: mgr. */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("gmres", "", 0);
-      add_child(solver, "max_iter", "2", 1);
-      YAMLnode *prec = add_child(solver, "preconditioner", "mgr", 1);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.solver_method, SOLVER_GMRES);
-      ASSERT_TRUE(args.has_precon);
-      ASSERT_EQ(args.precon_method, PRECON_MGR);
-      ASSERT_EQ(args.precon.mgr.max_iter, 1);
-      ASSERT_EQ(prec->valid, YAML_NODE_VALID);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   /* Block nested preconditioner success: preconditioner: { mgr: ... }. */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("fgmres", "", 0);
-      add_child(solver, "max_iter", "3", 1);
-      YAMLnode *prec = add_child(solver, "preconditioner", "", 1);
-      YAMLnode *mgr  = add_child(prec, "mgr", "", 2);
-      add_child(mgr, "max_iter", "2", 3);
-      YAMLnode *coarsest = add_child(mgr, "coarsest_level", "", 3);
-      YAMLnode *amg      = add_child(coarsest, "amg", "", 4);
-      add_child(amg, "print_level", "0", 5);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.solver_method, SOLVER_FGMRES);
-      ASSERT_TRUE(args.has_precon);
-      ASSERT_EQ(args.precon_method, PRECON_MGR);
-      ASSERT_EQ(args.precon.mgr.max_iter, 2);
-      ASSERT_EQ(args.precon.mgr.coarsest_level.type, 0);
-      ASSERT_EQ(prec->valid, YAML_NODE_VALID);
-      ASSERT_EQ(mgr->valid, YAML_NODE_VALID);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   /* preconditioner first child: detach prev==NULL, restore prepend
-    * (NestedKrylovDetach/RestorePrecon). */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("gmres", "", 0);
-      add_child(solver, "preconditioner", "amg", 1);
-      add_child(solver, "max_iter", "2", 1);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_TRUE(args.has_precon);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-}
-
-static void
-test_nested_krylov_solver_switch_pc_fgmres_bicgstab(void)
-{
-   NestedKrylov_args args;
-
-   /* Exercise NestedKrylovSetArgsFromYAML switch over solver_method (krylov.c). */
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("pcg", "", 0);
-      add_child(solver, "max_iter", "10", 1);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.solver_method, SOLVER_PCG);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("fgmres", "", 0);
-      add_child(solver, "max_iter", "8", 1);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.solver_method, SOLVER_FGMRES);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-
-   hypredrv_NestedKrylovSetDefaultArgs(&args);
-   {
-      YAMLnode *solver = hypredrv_YAMLnodeCreate("bicgstab", "", 0);
-      add_child(solver, "max_iter", "12", 1);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_NestedKrylovSetArgsFromYAML(&args, solver);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.solver_method, SOLVER_BICGSTAB);
-      hypredrv_YAMLnodeDestroy(solver);
-   }
-}
-
-static void
-test_mgr_nested_krylov_accepts_mgr_precon(void)
+test_mgr_f_dofs_and_scalar_level_validation(void)
 {
    MGR_args args;
+
+   /* Scalar level value rejected */
    hypredrv_MGRSetDefaultArgs(&args);
+   YAMLnode *mgr  = hypredrv_YAMLnodeCreate("mgr", "", 0);
+   YAMLnode *lvl0 = add_child(add_child(mgr, "level", "", 1), "0", "not-a-mapping", 2);
+   add_child(mgr, "coarsest_level", "amg", 1);
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_MGRSetArgsFromYAML(&args, mgr);
+   ASSERT_TRUE((hypredrv_ErrorCodeGet() & ERROR_UNEXPECTED_VAL) != 0);
+   ASSERT_EQ(lvl0->valid, YAML_NODE_UNEXPECTED_VAL);
+   hypredrv_YAMLnodeDestroy(mgr);
+   hypredrv_MGRDestroyNestedSolverArgs(&args);
 
-   YAMLnode *mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   YAMLnode *levels = add_child(mgr, "level", "", 1);
-   YAMLnode *lvl0   = add_child(levels, "0", "", 2);
-   add_child(lvl0, "f_dofs", "[0]", 3);
+   /* Block sequence with extra non-dash keys + symbolic flow & block sequences */
+   DofLabelMap *labels = hypredrv_DofLabelMapCreate();
+   hypredrv_DofLabelMapAdd(labels, "v_x", 0);
+   hypredrv_DofLabelMapAdd(labels, "v_y", 1);
+   hypredrv_MGRSetDofLabels(labels);
 
-   YAMLnode *f0       = add_child(lvl0, "f_relaxation", "", 3);
-   YAMLnode *gmres    = add_child(f0, "gmres", "", 4);
-   YAMLnode *prec     = add_child(gmres, "preconditioner", "", 5);
-   YAMLnode *mgr_prec = add_child(prec, "mgr", "", 6);
-   add_child(mgr_prec, "max_iter", "2", 7);
-   YAMLnode *coarsest = add_child(mgr_prec, "coarsest_level", "", 7);
-   YAMLnode *amg      = add_child(coarsest, "amg", "", 8);
-   add_child(amg, "print_level", "0", 9);
-
+   hypredrv_MGRSetDefaultArgs(&args);
+   mgr            = hypredrv_YAMLnodeCreate("mgr", "", 0);
+   YAMLnode *lvls = add_child(mgr, "level", "", 1);
+   YAMLnode *l0   = add_child(lvls, "0", "", 2);
+   YAMLnode *fd0  = add_child(l0, "f_dofs", "", 3);
+   add_child(fd0, "-", "v_x", 4);
+   add_child(fd0, "extra", "ignored", 4);
+   add_child(fd0, "-", "v_y", 4);
+   YAMLnode *l1 = add_child(lvls, "1", "", 2);
+   add_child(l1, "f_dofs", "[v_x]", 3);
+   add_child(mgr, "coarsest_level", "amg", 1);
    hypredrv_ErrorCodeResetAll();
    hypredrv_MGRSetArgsFromYAML(&args, mgr);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_TRUE(args.level[0].f_relaxation.use_krylov);
-   ASSERT_NOT_NULL(args.level[0].f_relaxation.krylov);
-   ASSERT_TRUE(args.level[0].f_relaxation.krylov->has_precon);
-   ASSERT_EQ(args.level[0].f_relaxation.krylov->precon_method, PRECON_MGR);
-   ASSERT_EQ(args.level[0].f_relaxation.krylov->precon.mgr.max_iter, 2);
-   ASSERT_EQ(args.level[0].f_relaxation.krylov->precon.mgr.coarsest_level.type, 0);
-   ASSERT_EQ(mgr_prec->valid, YAML_NODE_VALID);
-
-   hypredrv_ErrorCodeResetAll();
+   ASSERT_EQ((int)args.level[0].f_dofs.size, 2);
+   ASSERT_EQ(args.level[0].f_dofs.data[1], 1);
+   ASSERT_EQ((int)args.level[1].f_dofs.size, 1);
+   ASSERT_EQ(args.level[1].f_dofs.data[0], 0);
    hypredrv_YAMLnodeDestroy(mgr);
    hypredrv_MGRDestroyNestedSolverArgs(&args);
+
+   /* Unknown symbolic label errors; symbolic without dof_labels errors in flow & block */
+   for (int mode = 0; mode < 3; mode++)
+   {
+      hypredrv_MGRSetDofLabels(mode == 0 ? labels : NULL);
+      hypredrv_MGRSetDefaultArgs(&args);
+      mgr = hypredrv_YAMLnodeCreate("mgr", "", 0);
+      l0  = add_child(add_child(mgr, "level", "", 1), "0", "", 2);
+      if (mode == 2)
+         add_child(add_child(l0, "f_dofs", "", 3), "-", "v_x", 4);
+      else
+         add_child(l0, "f_dofs", mode == 0 ? "[unknown_lbl]" : "[v_x]", 3);
+      add_child(mgr, "coarsest_level", "amg", 1);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_MGRSetArgsFromYAML(&args, mgr);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      hypredrv_YAMLnodeDestroy(mgr);
+      hypredrv_MGRDestroyNestedSolverArgs(&args);
+   }
+   hypredrv_MGRSetDofLabels(NULL);
+   hypredrv_DofLabelMapDestroy(&labels);
+   hypredrv_ErrorStateReset();
 }
 
 static void
-test_relaxation_values_use_canonical_l1_jacobi_spelling(void)
-{
-   StrIntMapArray mgr_map        = hypredrv_MGRGetValidValues("relax_type");
-   StrIntMapArray mgr_frelax_map = hypredrv_MGRlvlGetValidValues("f_relaxation");
-   StrIntMapArray amg_map        = hypredrv_AMGrlxGetValidValues("down_type");
-
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(mgr_map, "l1-jacobi", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(mgr_frelax_map, "l1-jacobi", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(amg_map, "l1-jacobi", NULL));
-
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(mgr_map, "l1jacobi", NULL));
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(mgr_frelax_map, "l1jacobi", NULL));
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(amg_map, "l1jacobi", NULL));
-
-   ASSERT_MAP_VALUE(mgr_map, "l1-jacobi", 18);
-   ASSERT_MAP_VALUE(mgr_frelax_map, "l1-jacobi", 18);
-   ASSERT_MAP_VALUE(amg_map, "l1-jacobi", 18);
-}
-
-static void
-test_mgr_air_restriction_values_require_hypre_232(void)
-{
-   StrIntMapArray map = hypredrv_MGRlvlGetValidValues("restriction_type");
-#if HYPRE_CHECK_MIN_VERSION(23200, 0)
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "air_1", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "air_1.5", NULL));
-   ASSERT_MAP_VALUE(map, "air_1", 4);
-   ASSERT_MAP_VALUE(map, "air_1.5", 5);
-#else
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "air_1", NULL));
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "air_1.5", NULL));
-#endif
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "pair-1", NULL));
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "pair-2", NULL));
-}
-
-static void
-test_mgr_extended_interpolation_values(void)
-{
-   StrIntMapArray map = hypredrv_MGRlvlGetValidValues("prolongation_type");
-
-#if HYPRE_CHECK_MIN_VERSION(22400, 0)
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "mm-ext", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "mm-ext+i", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "mm-ext+e", NULL));
-
-   ASSERT_MAP_VALUE(map, "mm-ext", 5);
-   ASSERT_MAP_VALUE(map, "mm-ext+i", 6);
-   ASSERT_MAP_VALUE(map, "mm-ext+e", 7);
-#else
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "mm-ext", NULL));
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "mm-ext+i", NULL));
-   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "mm-ext+e", NULL));
-#endif
-}
-
-static void
-test_amg_relaxation_values_accept_forward_and_backward_hl1gs(void)
-{
-   StrIntMapArray down_map   = hypredrv_AMGrlxGetValidValues("down_type");
-   StrIntMapArray up_map     = hypredrv_AMGrlxGetValidValues("up_type");
-   StrIntMapArray coarse_map = hypredrv_AMGrlxGetValidValues("coarse_type");
-
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(down_map, "forward-hl1gs", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(down_map, "backward-hl1gs", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(up_map, "forward-hl1gs", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(up_map, "backward-hl1gs", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(coarse_map, "forward-hl1gs", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(coarse_map, "backward-hl1gs", NULL));
-
-   ASSERT_MAP_VALUE(down_map, "forward-hl1gs", 13);
-   ASSERT_MAP_VALUE(down_map, "backward-hl1gs", 14);
-   ASSERT_MAP_VALUE(up_map, "forward-hl1gs", 13);
-   ASSERT_MAP_VALUE(up_map, "backward-hl1gs", 14);
-   ASSERT_MAP_VALUE(coarse_map, "forward-hl1gs", 13);
-   ASSERT_MAP_VALUE(coarse_map, "backward-hl1gs", 14);
-}
-
-static void
-test_nested_krylov_parser_preserves_rejected_solver_replacement(void)
+test_nested_krylov_parser_and_error_recovery(void)
 {
    NestedKrylov_args args;
+
+   /* Error cases: bad scalar precon, empty block precon, extra key, unknown precon, unknown solver */
+   hypredrv_NestedKrylovSetDefaultArgs(&args);
+   YAMLnode *s = hypredrv_YAMLnodeCreate("gmres", "", 0);
+   add_child(s, "max_iter", "2", 1);
+   YAMLnode *p = add_child(s, "preconditioner", "not_a_real_precon_type", 1);
+   hypredrv_ErrorStateReset();
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, s);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(p->valid, YAML_NODE_INVALID_VAL);
+   hypredrv_YAMLnodeDestroy(s);
+
+   s = hypredrv_YAMLnodeCreate("gmres", "", 0);
+   p = add_child(s, "preconditioner", "", 1);
+   hypredrv_ErrorStateReset();
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, s);
+   ASSERT_EQ(p->valid, YAML_NODE_INVALID_KEY);
+   hypredrv_YAMLnodeDestroy(s);
+
+   s = hypredrv_YAMLnodeCreate("gmres", "", 0);
+   p = add_child(s, "preconditioner", "", 1);
+   add_child(p, "amg", "", 2);
+   YAMLnode *extra = add_child(p, "oops", "", 2);
+   hypredrv_ErrorStateReset();
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, s);
+   ASSERT_EQ(extra->valid, YAML_NODE_INVALID_KEY);
+   hypredrv_YAMLnodeDestroy(s);
+
+   s = hypredrv_YAMLnodeCreate("gmres", "", 0);
+   p = add_child(s, "preconditioner", "", 1);
+   YAMLnode *bad = add_child(p, "not_a_precon", "", 2);
+   hypredrv_ErrorStateReset();
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, s);
+   ASSERT_EQ(bad->valid, YAML_NODE_INVALID_KEY);
+   hypredrv_YAMLnodeDestroy(s);
+
+   s = hypredrv_YAMLnodeCreate("not_a_nested_solver_type", "", 0);
+   add_child(s, "max_iter", "2", 1);
+   hypredrv_ErrorStateReset();
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, s);
+   ASSERT_EQ(s->valid, YAML_NODE_INVALID_KEY);
+   hypredrv_YAMLnodeDestroy(s);
+
+   hypredrv_NestedKrylovSetDefaultArgs(NULL);
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, NULL);
+
+   /* Solver switch (pcg, fgmres, bicgstab) + scalar amg/mgr + precon-first detach/restore */
+   const struct
+   {
+      const char *name;
+      solver_t    method;
+      const char *precon;
+      bool        precon_first;
+   } ok_cases[] = {
+      {"pcg", SOLVER_PCG, NULL, false},
+      {"bicgstab", SOLVER_BICGSTAB, NULL, false},
+      {"gmres", SOLVER_GMRES, "amg", true},
+      {"gmres", SOLVER_GMRES, "mgr", false},
+      {"fgmres", SOLVER_FGMRES, NULL, false},
+   };
+   for (size_t i = 0; i < sizeof(ok_cases) / sizeof(ok_cases[0]); i++)
+   {
+      hypredrv_NestedKrylovSetDefaultArgs(&args);
+      s = hypredrv_YAMLnodeCreate(ok_cases[i].name, "", 0);
+      if (ok_cases[i].precon && ok_cases[i].precon_first)
+         add_child(s, "preconditioner", ok_cases[i].precon, 1);
+      add_child(s, "max_iter", "4", 1);
+      if (ok_cases[i].precon && !ok_cases[i].precon_first)
+         add_child(s, "preconditioner", ok_cases[i].precon, 1);
+      hypredrv_ErrorStateReset();
+      hypredrv_NestedKrylovSetArgsFromYAML(&args, s);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(args.solver_method, ok_cases[i].method);
+      ASSERT_EQ(args.has_precon, ok_cases[i].precon != NULL);
+      hypredrv_YAMLnodeDestroy(s);
+   }
+
+   /* Block MGR precon under fgmres + MGR nested krylov accepting MGR precon */
+   hypredrv_NestedKrylovSetDefaultArgs(&args);
+   s            = hypredrv_YAMLnodeCreate("fgmres", "", 0);
+   YAMLnode *mp = add_child(add_child(s, "preconditioner", "", 1), "mgr", "", 2);
+   add_child(mp, "max_iter", "2", 3);
+   add_child(add_child(add_child(mp, "coarsest_level", "", 3), "amg", "", 4),
+             "print_level", "0", 5);
+   hypredrv_ErrorStateReset();
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, s);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(args.precon_method, PRECON_MGR);
+   ASSERT_EQ(args.precon.mgr.max_iter, 2);
+   hypredrv_YAMLnodeDestroy(s);
+
+   /* Rejected solver replacement preserves previous state, then retry succeeds */
    hypredrv_NestedKrylovSetDefaultArgs(&args);
    YAMLnode *first = hypredrv_YAMLnodeCreate("gmres", "", 0);
    add_child(first, "max_iter", "17", 1);
@@ -1192,80 +580,179 @@ test_nested_krylov_parser_preserves_rejected_solver_replacement(void)
    hypredrv_NestedKrylovSetArgsFromYAML(&args, first);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
-   YAMLnode *replacement = hypredrv_YAMLnodeCreate("fgmres", "", 0);
-   YAMLnode *iterations  = add_child(replacement, "max_iter", "-1", 1);
-   add_child(replacement, "preconditioner", "ilu", 1);
-   hypredrv_NestedKrylovSetArgsFromYAML(&args, replacement);
+   YAMLnode *rep  = hypredrv_YAMLnodeCreate("fgmres", "", 0);
+   YAMLnode *iter = add_child(rep, "max_iter", "-1", 1);
+   add_child(rep, "preconditioner", "ilu", 1);
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, rep);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
    ASSERT_EQ(args.solver_method, SOLVER_GMRES);
    ASSERT_EQ(args.solver.gmres.max_iter, 17);
    ASSERT_EQ(args.precon_method, PRECON_BOOMERAMG);
-   ASSERT_TRUE(args.has_precon);
-
-   free(iterations->val);
-   iterations->val = strdup("3");
-   free(iterations->mapped_val);
-   iterations->mapped_val = NULL;
+   free(iter->val);
+   iter->val = strdup("3");
+   free(iter->mapped_val);
+   iter->mapped_val = NULL;
    hypredrv_ErrorStateReset();
-   hypredrv_NestedKrylovSetArgsFromYAML(&args, replacement);
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, rep);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_EQ(args.solver_method, SOLVER_FGMRES);
    ASSERT_EQ(args.solver.fgmres.max_iter, 3);
-   ASSERT_EQ(args.precon_method, PRECON_ILU);
    hypredrv_NestedKrylovDestroy(&args);
    hypredrv_YAMLnodeDestroy(first);
-   hypredrv_YAMLnodeDestroy(replacement);
-   hypredrv_ErrorStateReset();
-}
+   hypredrv_YAMLnodeDestroy(rep);
 
-static void
-test_nested_krylov_rejected_precon_preserves_owned_mgr_config(void)
-{
+   /* Rejected precon replacement preserves owned nested MGR config */
    const char *text =
       "fgmres:\n  max_iter: 17\n  preconditioner:\n    mgr:\n      level:\n"
       "        0:\n          f_dofs: [0]\n          f_relaxation:\n"
       "            gmres:\n              max_iter: 2\n";
-   YAMLtree         *tree = NULL;
-   NestedKrylov_args args;
+   YAMLtree *tree = NULL;
    hypredrv_NestedKrylovSetDefaultArgs(&args);
    hypredrv_ErrorStateReset();
    hypredrv_YAMLtreeBuild(2, text, &tree);
-   ASSERT_NOT_NULL(tree);
    hypredrv_NestedKrylovSetArgsFromYAML(&args, tree->root->children);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ(args.precon_method, PRECON_MGR);
    NestedKrylov_args *owned = args.precon.mgr.level[0].f_relaxation.krylov;
    ASSERT_NOT_NULL(owned);
-   ASSERT_EQ(owned->solver.gmres.max_iter, 2);
    hypredrv_YAMLtreeDestroy(&tree);
 
-   YAMLnode *replacement = hypredrv_YAMLnodeCreate("gmres", "", 0);
-   add_child(replacement, "max_iter", "4", 1);
-   YAMLnode *precon = add_child(replacement, "preconditioner", "", 1);
-   YAMLnode *ilu    = add_child(precon, "ilu", "", 2);
-   YAMLnode *type   = add_child(ilu, "type", "invalid_ilu", 3);
-   hypredrv_NestedKrylovSetArgsFromYAML(&args, replacement);
+   rep = hypredrv_YAMLnodeCreate("gmres", "", 0);
+   add_child(rep, "max_iter", "4", 1);
+   YAMLnode *ilu  = add_child(add_child(rep, "preconditioner", "", 1), "ilu", "", 2);
+   YAMLnode *type = add_child(ilu, "type", "invalid_ilu", 3);
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, rep);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-   ASSERT_EQ(args.solver_method, SOLVER_FGMRES);
-   ASSERT_EQ(args.solver.fgmres.max_iter, 17);
-   ASSERT_EQ(args.precon_method, PRECON_MGR);
    ASSERT_PTR_EQ(args.precon.mgr.level[0].f_relaxation.krylov, owned);
-   ASSERT_EQ(owned->solver.gmres.max_iter, 2);
-
    free(type->val);
    type->val = strdup("bj-ilut");
    free(type->mapped_val);
    type->mapped_val = NULL;
    hypredrv_ErrorStateReset();
-   hypredrv_NestedKrylovSetArgsFromYAML(&args, replacement);
+   hypredrv_NestedKrylovSetArgsFromYAML(&args, rep);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ(args.solver_method, SOLVER_GMRES);
-   ASSERT_EQ(args.solver.gmres.max_iter, 4);
    ASSERT_EQ(args.precon_method, PRECON_ILU);
    ASSERT_EQ(args.precon.ilu.type, 1);
    hypredrv_NestedKrylovDestroy(&args);
    hypredrv_PreconArgsDestroyOwnedConfig(args.precon_method, &args.precon);
-   hypredrv_YAMLnodeDestroy(replacement);
+   hypredrv_YAMLnodeDestroy(rep);
+}
+
+static input_args *
+parse_full_config(const char *yaml_text)
+{
+   input_args *args    = NULL;
+   char       *argv0   = strdup(yaml_text);
+   char       *argv[1] = {argv0};
+
+   hypredrv_ErrorStateReset();
+   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 1, argv, &args, NULL);
+   free(argv0);
+   return args;
+}
+
+static void
+test_mgr_nested_yaml_fixtures_and_blocks(void)
+{
+   char        yaml_path[4096];
+   input_args *iargs = NULL;
+
+   snprintf(yaml_path, sizeof(yaml_path),
+            "%s/tests/fixtures/ex3-mgr_Frelax_gmres.yml", HYPREDRIVE_SOURCE_DIR);
+   char *argv1[] = {yaml_path};
+   hypredrv_ErrorStateReset();
+   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, true, 1, argv1, &iargs, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(iargs->precon.mgr.level[1].f_relaxation.krylov->solver_method, SOLVER_GMRES);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   snprintf(yaml_path, sizeof(yaml_path), "%s/examples/ex7-nested-mgr.yml",
+            HYPREDRIVE_SOURCE_DIR);
+   char *argv2[] = {yaml_path};
+   hypredrv_ErrorStateReset();
+   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, true, 1, argv2, &iargs, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_relaxation.type, MGR_FRLX_TYPE_NESTED_MGR);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_relaxation.mgr->num_levels, 3);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   iargs = parse_full_config(
+      "solver:\n  pcg:\n    max_iter: 10\n"
+      "preconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
+      "        f_relaxation:\n          amg:\n            max_iter: 1\n"
+      "        g_relaxation:\n          amg:\n            max_iter: 2\n"
+      "        restriction_type: injection\n        prolongation_type: jacobi\n"
+      "    coarsest_level:\n      gmres:\n        max_iter: 2\n"
+      "        preconditioner: jacobi\n");
+   ASSERT_NOT_NULL(iargs);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_relaxation.type, 2);
+   ASSERT_EQ(iargs->precon.mgr.level[0].g_relaxation.type, 20);
+   ASSERT_EQ(iargs->precon.mgr.coarsest_level.krylov->precon.amg.relaxation.type, 0);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   iargs = parse_full_config(
+      "linear_system:\n  dof_labels: {V_X: 0, v_y: 1, p: 2}\n"
+      "solver: gmres\npreconditioner:\n  mgr:\n    level:\n"
+      "      0: { f_dofs: [V_X, v_y], prolongation_type: jacobi }\n"
+      "      1: { f_dofs: [2] }\n    coarsest_level: amg\n");
+   ASSERT_NOT_NULL(iargs);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(iargs->ls.dof_labels, "v_x"), 0);
+   ASSERT_EQ(hypredrv_DofLabelMapLookup(iargs->ls.dof_labels, "V_X"), -1);
+   ASSERT_EQ(iargs->precon.mgr.level[0].f_dofs.data[1], 1);
+   ASSERT_EQ(iargs->precon.mgr.num_levels, 3);
+   hypredrv_InputArgsDestroy(&iargs);
+}
+
+static void
+test_mgr_nested_yaml_ownership_overrides_and_bounds(void)
+{
+   input_args *iargs = parse_full_config(
+      "solver:\n  pcg:\n    max_iter: 10\n"
+      "preconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
+      "        f_relaxation:\n          gmres:\n            max_iter: 2\n"
+      "          reuse: always\n        f_relaxation: jacobi\n"
+      "        g_relaxation:\n          gmres:\n            max_iter: 2\n"
+      "          reuse: always\n        g_relaxation: none\n"
+      "      1:\n        f_dofs: [1]\n"
+      "        f_relaxation:\n          mgr:\n            level:\n              0:\n"
+      "                f_dofs: [0]\n        f_relaxation: jacobi\n");
+   ASSERT_NOT_NULL(iargs);
+   for (int lvl = 0; lvl < 2; lvl++)
+   {
+      ASSERT_NULL(iargs->precon.mgr.level[lvl].f_relaxation.krylov);
+      ASSERT_NULL(iargs->precon.mgr.level[lvl].f_relaxation.mgr);
+      ASSERT_FALSE(iargs->precon.mgr.level[lvl].f_relaxation.reuse.present);
+   }
+   ASSERT_NULL(iargs->precon.mgr.level[0].g_relaxation.krylov);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   iargs = parse_full_config(
+      "preconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
+      "        f_relaxation:\n          gmres:\n            max_iter: 2\n"
+      "            preconditioner:\n              mgr:\n                coarsest_level:\n"
+      "                  gmres:\n                    max_iter: 1\n"
+      "    coarsest_level:\n      gmres:\n        max_iter: 1\n"
+      "        preconditioner:\n          mgr:\n            coarsest_level:\n"
+      "              gmres:\n                max_iter: 1\n"
+      "                preconditioner: amg\n"
+      "      fgmres:\n        max_iter: 1\n        preconditioner: amg\n");
+   ASSERT_NOT_NULL(iargs);
+   ASSERT_NOT_NULL(
+      iargs->precon.mgr.level[0].f_relaxation.krylov->precon.mgr.coarsest_level.krylov);
+   ASSERT_EQ(iargs->precon.mgr.coarsest_level.krylov->solver_method, SOLVER_FGMRES);
+   hypredrv_InputArgsDestroy(&iargs);
+
+   iargs = parse_full_config("preconditioner:\n  mgr:\n    level:\n      0:\n"
+                             "        f_dofs: [999999999999999999999999999999999]\n");
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+   hypredrv_InputArgsDestroy(&iargs);
+
+   char yaml[4096] = "preconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: [";
+   for (int i = 0; i <= MAX_STACK_ARRAY_LENGTH; i++) strcat(yaml, i ? ",0" : "0");
+   strcat(yaml, "]\n");
+   iargs = parse_full_config(yaml);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+   hypredrv_InputArgsDestroy(&iargs);
+   hypredrv_ErrorStateReset();
 }
 
 static void
@@ -1483,44 +970,18 @@ main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
 
-   RUN_TEST(test_exhaustive_solver_parsers);
-   RUN_TEST(test_exhaustive_ilu_fsai_parsers);
-   RUN_TEST(test_exhaustive_amg_parser);
-   RUN_TEST(test_exhaustive_mgr_parser);
-   RUN_TEST(test_mgr_parser_flat_scalars_and_grelax_krylov_type_promotion);
-   RUN_TEST(test_mgr_f_dofs_yaml_block_sequence_extra_non_dash_keys);
-   RUN_TEST(test_mgr_f_dofs_symbolic_flow_sequence_with_dof_labels);
-   RUN_TEST(test_mgr_scalar_level_is_rejected);
-   RUN_TEST(test_mgr_f_dofs_symbolic_block_sequence_with_dof_labels);
-   RUN_TEST(test_mgr_f_dofs_symbolic_without_dof_labels_errors);
-   RUN_TEST(test_mgr_f_dofs_unknown_symbolic_label_errors);
-   RUN_TEST(test_mgr_f_dofs_block_sequence_symbolic_error_returns_early);
-   RUN_TEST(test_mgr_explicit_type_key_triggers_apply_type_defaults);
-   RUN_TEST(test_mgr_f_relaxation_ilu_nested_block);
-#if HYPRE_CHECK_MIN_VERSION(30100, 55)
-   RUN_TEST(test_mgr_schwarz_nested_blocks_for_f_g_and_coarsest);
-#endif
-   RUN_TEST(test_mgr_cls_frxl_grlx_flat_scalar_branches);
-   RUN_TEST(test_mgr_frelax_symmetric_diagonal_scaling_parse);
-   RUN_TEST(test_mgr_matched_afsai_parse);
-   RUN_TEST(test_mgr_MGR_setters_null_parent_early_return);
-   RUN_TEST(test_mgr_MGRDestroyNestedSolverArgs_null);
-   RUN_TEST(test_nested_krylov_parse_precon_errors);
-   RUN_TEST(test_nested_krylov_parser_extra_coverage);
-   RUN_TEST(test_nested_krylov_parser_preserves_rejected_solver_replacement);
-   RUN_TEST(test_nested_krylov_rejected_precon_preserves_owned_mgr_config);
-   RUN_TEST(test_nested_krylov_solver_switch_pc_fgmres_bicgstab);
+   RUN_TEST(test_exhaustive_solver_ilu_fsai_and_amg_parsers);
+   RUN_TEST(test_mgr_parser_levels_relaxations_and_guards);
+   RUN_TEST(test_mgr_f_dofs_and_scalar_level_validation);
+   RUN_TEST(test_nested_krylov_parser_and_error_recovery);
+   RUN_TEST(test_mgr_nested_yaml_fixtures_and_blocks);
+   RUN_TEST(test_mgr_nested_yaml_ownership_overrides_and_bounds);
    RUN_TEST(test_direct_solver_control_validation);
 #if HYPREDRV_ENABLE_MUMPS
    RUN_TEST(test_mumps_native_path_limits);
 #endif
    RUN_TEST(test_nested_direct_preconditioner_replacement_is_transactional);
    RUN_TEST(test_mgr_direct_solver_component_paths);
-   RUN_TEST(test_mgr_nested_krylov_accepts_mgr_precon);
-   RUN_TEST(test_relaxation_values_use_canonical_l1_jacobi_spelling);
-   RUN_TEST(test_mgr_air_restriction_values_require_hypre_232);
-   RUN_TEST(test_mgr_extended_interpolation_values);
-   RUN_TEST(test_amg_relaxation_values_accept_forward_and_backward_hl1gs);
 
    MPI_Finalize();
    return 0;

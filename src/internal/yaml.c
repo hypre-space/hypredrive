@@ -761,8 +761,6 @@ YAMLEmitLine(const char *dirname, const char *current_dir, const char *backup,
              const YAMLIndentState *indent, int *base_indent_ptr, size_t *length_ptr,
              char **text_ptr, size_t *capacity_ptr, YAMLincludeContext *ctx)
 {
-   int inner_level = 0;
-
    /* Preprocessor include directive:
     * only treat "include: <file>" (scalar) as a directive.
     * For "include:" with a YAML sequence underneath, keep it in the text and
@@ -773,7 +771,7 @@ YAMLEmitLine(const char *dirname, const char *current_dir, const char *backup,
    /* GCOVR_EXCL_BR_STOP */
    {
       /* Calculate node level based on actual indentation */
-      inner_level = pos / (indent->base_indent > 0 ? indent->base_indent : 1);
+      int inner_level = pos / (indent->base_indent > 0 ? indent->base_indent : 1);
 
       /* Recursively read the content of the included file */
       /* GCOVR_EXCL_BR_START */
@@ -1552,7 +1550,7 @@ YAMLflowMappingAddEntry(YAMLnode *parent, const char *key_begin, const char *key
 /* Scans a flow-mapping key up to its ':' separator. Returns the separator
  * position, or NULL after reporting why the key is malformed. */
 static const char *
-YAMLflowScanKey(YAMLnode *parent, const char *pos, const char *limit)
+YAMLflowScanKey(const YAMLnode *parent, const char *pos, const char *limit)
 {
    char quote = '\0';
 
@@ -1591,7 +1589,7 @@ YAMLflowScanKey(YAMLnode *parent, const char *pos, const char *limit)
 /* Scans a flow-mapping value up to the ',' that ends it at nesting depth zero.
  * Returns that position, or NULL after reporting the imbalance. */
 static const char *
-YAMLflowScanValue(YAMLnode *parent, const char *pos, const char *limit)
+YAMLflowScanValue(const YAMLnode *parent, const char *pos, const char *limit)
 {
    char quote    = '\0';
    int  braces   = 0;
@@ -1653,7 +1651,7 @@ YAMLflowScanValue(YAMLnode *parent, const char *pos, const char *limit)
 
 /* Trims the surrounding whitespace of a flow mapping and checks its braces. */
 static bool
-YAMLflowMappingBounds(YAMLnode *parent, const char *text, const char **begin_out,
+YAMLflowMappingBounds(const YAMLnode *parent, const char *text, const char **begin_out,
                       const char **end_out)
 {
    const char *begin = text ? text : "";
@@ -1895,9 +1893,8 @@ YAMLscalarValueCreate(const char *key, const char *val)
 {
    char *value = hypredrv_StrTrim(strdup(val ? val : ""));
    if (!value) return NULL;
-   if (!key ||
-       !(strstr(key, "name") || strstr(key, "_dir") || !strcmp(key, "output_prefix") ||
-         !strcmp(key, "ooc_prefix")))
+   if (!key || !(strstr(key, "name") || strstr(key, "_dir") ||
+                 !strcmp(key, "output_prefix") || !strcmp(key, "ooc_prefix")))
       hypredrv_StrToLowerCase(value);
 
    size_t len = strlen(value);

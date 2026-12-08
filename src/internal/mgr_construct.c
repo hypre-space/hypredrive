@@ -714,7 +714,7 @@ MGRConfigNestedKrylovFRelax(MGR_args *args, HYPRE_Solver precon, MGRlvl_args *le
    (void)i;
    hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
    hypredrv_ErrorMsgAdd("Nested solver F-relaxation requires hypre 2.31.0 develop >= 9 "
-                           "or a newer release");
+                        "or a newer release");
    return 0;
 #endif
 

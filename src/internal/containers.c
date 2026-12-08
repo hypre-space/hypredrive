@@ -17,8 +17,8 @@
 uint32_t
 hypredrv_IntArrayWriteAsciiByRank(MPI_Comm comm, const IntArray *ia, const char *filename)
 {
-   int   myid = 0, nprocs = 0;
-   FILE *fp = NULL;
+   int   myid = 0;
+   FILE *fp   = NULL;
    char  fname[MAX_FILENAME_LENGTH];
 
    /* An empty array (size 0) is valid and still produces a header-only file; only
@@ -26,7 +26,6 @@ hypredrv_IntArrayWriteAsciiByRank(MPI_Comm comm, const IntArray *ia, const char 
    if (!ia || (ia->size > 0 && !ia->data)) return ERROR_NONE;
 
    MPI_Comm_rank(comm, &myid);
-   MPI_Comm_size(comm, &nprocs);
 
    snprintf(fname, sizeof(fname), "%s.%05d", filename, myid);
    fp = hypredrv_FopenCreateRestricted(fname, 0, 0);

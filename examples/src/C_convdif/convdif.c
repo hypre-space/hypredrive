@@ -199,15 +199,6 @@ PrintUsage(void)
    return 0;
 }
 
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
-}
-
 /*--------------------------------------------------------------------------
  * Parse command line arguments
  *--------------------------------------------------------------------------*/
@@ -668,24 +659,6 @@ main(int argc, char *argv[])
  *   - gdims:   global grid dimensions
  *   - pstarts: block partition prefixed sums for each dimension
  *--------------------------------------------------------------------------*/
-static inline HYPRE_BigInt
-grid2idx(const HYPRE_BigInt gcoords[3], const HYPRE_Int bcoords[3],
-         const HYPRE_Int gdims[3], HYPRE_BigInt **pstarts)
-{
-   /* Blocks are numbered in MPI Cartesian rank order (row-major, z fastest) so
-    * that each rank's row range is ascending with rank, as required by hypre */
-   return pstarts[0][bcoords[0]] * gdims[1] * gdims[2] +
-          pstarts[1][bcoords[1]] * gdims[2] *
-             (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) +
-          pstarts[2][bcoords[2]] * (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) *
-             (pstarts[1][bcoords[1] + 1] - pstarts[1][bcoords[1]]) +
-          ((gcoords[2] - pstarts[2][bcoords[2]]) *
-              (pstarts[1][bcoords[1] + 1] - pstarts[1][bcoords[1]]) +
-           (gcoords[1] - pstarts[1][bcoords[1]])) *
-             (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) +
-          (gcoords[0] - pstarts[0][bcoords[0]]);
-}
-
 /*--------------------------------------------------------------------------
  * Create mesh partition information
  *--------------------------------------------------------------------------*/
@@ -741,9 +714,9 @@ CreateDistMesh(MPI_Comm comm, ProblemParams *params, DistMesh **mesh_ptr)
    HYPRE_BigInt gcoords[3] = {mesh->pstarts[0][mesh->coords[0]],
                               mesh->pstarts[1][mesh->coords[1]],
                               mesh->pstarts[2][mesh->coords[2]]};
-   mesh->ilower            = grid2idx(gcoords, mesh->coords, mesh->gdims, mesh->pstarts);
-   mesh->local_size        = mesh->nlocal[0] * mesh->nlocal[1] * mesh->nlocal[2];
-   mesh->iupper            = mesh->ilower + mesh->local_size - 1;
+   mesh->ilower     = Grid2Idx3D(gcoords, mesh->coords, mesh->gdims, mesh->pstarts);
+   mesh->local_size = mesh->nlocal[0] * mesh->nlocal[1] * mesh->nlocal[2];
+   mesh->iupper     = mesh->ilower + mesh->local_size - 1;
 
    /* Set output pointer */
    *mesh_ptr = mesh;
@@ -918,7 +891,7 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
                HYPRE_Real    diag, rhs_value;
 
                /* Global index in block-partitioned ordering */
-               row = grid2idx((HYPRE_BigInt[]){gx, gy, gz}, p, gdims, pstarts);
+               row = Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz}, p, gdims, pstarts);
 
                /* Reserve the first slot for the diagonal entry */
                cols[0]  = row;
@@ -935,8 +908,8 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
                   cols[nentries] =
                      (gx > pstarts[0][p[0]])
                         ? row - 1
-                        : grid2idx((HYPRE_BigInt[]){gx - 1, gy, gz},
-                                   (HYPRE_Int[]){p[0] - 1, p[1], p[2]}, gdims, pstarts);
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx - 1, gy, gz},
+                                     (HYPRE_Int[]){p[0] - 1, p[1], p[2]}, gdims, pstarts);
                   values[nentries++] = -(Dx + Cf_pos);
                }
                else
@@ -953,8 +926,8 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
                   cols[nentries] =
                      (gx < pstarts[0][p[0] + 1] - 1)
                         ? row + 1
-                        : grid2idx((HYPRE_BigInt[]){gx + 1, gy, gz},
-                                   (HYPRE_Int[]){p[0] + 1, p[1], p[2]}, gdims, pstarts);
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx + 1, gy, gz},
+                                     (HYPRE_Int[]){p[0] + 1, p[1], p[2]}, gdims, pstarts);
                   values[nentries++] = -(Dx + Cf_neg);
                }
                else
@@ -969,8 +942,8 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
                   cols[nentries] =
                      (gy > pstarts[1][p[1]])
                         ? row - n[0]
-                        : grid2idx((HYPRE_BigInt[]){gx, gy - 1, gz},
-                                   (HYPRE_Int[]){p[0], p[1] - 1, p[2]}, gdims, pstarts);
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx, gy - 1, gz},
+                                     (HYPRE_Int[]){p[0], p[1] - 1, p[2]}, gdims, pstarts);
                   values[nentries++] = -(Dy + ((Sy_lo < 0.0) ? -Sy_lo : 0.0));
                }
                if (gy < gdims[1] - 1)
@@ -979,8 +952,8 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
                   cols[nentries] =
                      (gy < pstarts[1][p[1] + 1] - 1)
                         ? row + n[0]
-                        : grid2idx((HYPRE_BigInt[]){gx, gy + 1, gz},
-                                   (HYPRE_Int[]){p[0], p[1] + 1, p[2]}, gdims, pstarts);
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx, gy + 1, gz},
+                                     (HYPRE_Int[]){p[0], p[1] + 1, p[2]}, gdims, pstarts);
                   values[nentries++] = -(Dy + ((Sy_hi < 0.0) ? -Sy_hi : 0.0));
                }
 
@@ -991,8 +964,8 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
                   cols[nentries] =
                      (gz > pstarts[2][p[2]])
                         ? row - n[0] * n[1]
-                        : grid2idx((HYPRE_BigInt[]){gx, gy, gz - 1},
-                                   (HYPRE_Int[]){p[0], p[1], p[2] - 1}, gdims, pstarts);
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz - 1},
+                                     (HYPRE_Int[]){p[0], p[1], p[2] - 1}, gdims, pstarts);
                   values[nentries++] = -(Dz + ((Sz_lo < 0.0) ? -Sz_lo : 0.0));
                }
                if (gz < gdims[2] - 1)
@@ -1001,8 +974,8 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
                   cols[nentries] =
                      (gz < pstarts[2][p[2] + 1] - 1)
                         ? row + n[0] * n[1]
-                        : grid2idx((HYPRE_BigInt[]){gx, gy, gz + 1},
-                                   (HYPRE_Int[]){p[0], p[1], p[2] + 1}, gdims, pstarts);
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz + 1},
+                                     (HYPRE_Int[]){p[0], p[1], p[2] + 1}, gdims, pstarts);
                   values[nentries++] = -(Dz + ((Sz_hi < 0.0) ? -Sz_hi : 0.0));
                }
 
@@ -1044,20 +1017,6 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
 /*--------------------------------------------------------------------------
  * Write an array of equally spaced coordinates to a VTK file
  *--------------------------------------------------------------------------*/
-static void
-WriteCoordArray(FILE *fp, const char *name, double start, double delta, int count)
-{
-   fprintf(fp, "        <DataArray type=\"Float64\" Name=\"%s\" format=\"ascii\">\n",
-           name);
-   fprintf(fp, "          ");
-   for (int i = 0; i < count; i++)
-   {
-      fprintf(fp, "%.15g ", start + i * delta);
-      if ((i + 1) % 6 == 0) fprintf(fp, "\n          ");
-   }
-   fprintf(fp, "\n        </DataArray>\n");
-}
-
 /*--------------------------------------------------------------------------
  * Write VTK solution to file
  *

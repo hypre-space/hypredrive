@@ -904,7 +904,7 @@ typedef struct
    size_t reuse_offset;
    size_t use_krylov_offset;
    size_t krylov_offset;
-   bool allow_direct;
+   bool   allow_direct;
 } MGRComponentParseOps;
 
 static void

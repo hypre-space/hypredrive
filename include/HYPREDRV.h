@@ -2040,7 +2040,8 @@ extern "C"
    /**
     * @brief Change the relative convergence tolerance of the solver.
     *
-    * For direct solvers this sets the tolerance used to verify the true relative residual.
+    * For direct solvers this sets the tolerance used to verify the true relative
+    * residual.
     *
     * Takes effect on the next HYPREDRV_LinearSolverApply, for the live solver
     * (if any) and for solvers created afterwards, overriding the value given in
@@ -2428,7 +2429,8 @@ extern "C"
    /**
     * @brief Get the setup time from the last linear solve.
     *
-    * Includes factorization for direct solvers and preconditioner setup for iterative solvers.
+    * Includes factorization for direct solvers and preconditioner setup for iterative
+    * solvers.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param seconds  Pointer to store the setup time in the currently configured

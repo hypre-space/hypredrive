@@ -896,9 +896,9 @@ hypredrv_SolverCreate(MPI_Comm comm, solver_t method, const solver_args *args,
       free(solver);
       return;
    }
-   solver->ops             = ops;
-   solver->comm            = comm;
-   solver->method          = method;
+   solver->ops               = ops;
+   solver->comm              = comm;
+   solver->method            = method;
    solver->convergence_tol   = SolverConvergenceTolerance(method, args);
    solver->verified_rel_norm = -1.0;
    ops->create(comm, args, &solver->native);
@@ -1016,9 +1016,9 @@ SolverSolve(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b, HYPRE_I
    solver->converged_by_residual = false;
    solver->verified_rel_norm     = -1.0;
    SolverSetReference(solver, reference);
-   HYPRE_Int status = solver->ops->solve(solver->native, (HYPRE_ParCSRMatrix)matrix,
-                                         (HYPRE_ParVector)rhs, (HYPRE_ParVector)solution);
-   bool      direct = hypredrv_SolverIsDirect(solver->method);
+   HYPRE_Int status    = solver->ops->solve(solver->native, (HYPRE_ParCSRMatrix)matrix,
+                                            (HYPRE_ParVector)rhs, (HYPRE_ParVector)solution);
+   bool      direct    = hypredrv_SolverIsDirect(solver->method);
    HYPRE_Int hypre_err = HYPRE_GetError();
    HYPRE_Int iters     = 0;
    if (!direct) solver->ops->get_num_iterations(solver->native, &iters);

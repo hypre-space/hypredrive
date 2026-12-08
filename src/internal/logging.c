@@ -91,27 +91,18 @@ TextEqualsTrimmedIgnoreCase(const char *text, const char *expected)
    return *text == '\0';
 }
 
-static bool
-LogToStdoutParse(const char *env_log_stream)
-{
-   return TextEqualsTrimmedIgnoreCase(env_log_stream, "stdout");
-}
-
 static FILE *
 LogStreamGet(void)
 {
-   if (g_hypredrv_log_stdout)
-   {
-      return stdout;
-   }
-   return stderr;
+   return g_hypredrv_log_stdout ? stdout : stderr;
 }
 
 void
 hypredrv_LogInitializeFromEnv(void)
 {
-   g_hypredrv_log_level  = LogLevelParse(getenv("HYPREDRV_LOG_LEVEL"));
-   g_hypredrv_log_stdout = LogToStdoutParse(getenv("HYPREDRV_LOG_STREAM"));
+   g_hypredrv_log_level = LogLevelParse(getenv("HYPREDRV_LOG_LEVEL"));
+   g_hypredrv_log_stdout =
+      TextEqualsTrimmedIgnoreCase(getenv("HYPREDRV_LOG_STREAM"), "stdout");
 }
 
 void
@@ -324,7 +315,7 @@ hypredrv_FormatLogObjectId(int object_id, char *buffer, size_t buffer_size)
 }
 
 const char *
-hypredrv_ResolveLogObjectName(hypredrv_t *hypredrv, char *default_object_name,
+hypredrv_ResolveLogObjectName(const hypredrv_t *hypredrv, char *default_object_name,
                               size_t default_object_name_size)
 {
    if (!hypredrv)

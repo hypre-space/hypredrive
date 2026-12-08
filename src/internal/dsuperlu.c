@@ -46,8 +46,10 @@ typedef struct
    int         minimum, maximum;
 } DSuperLUField;
 
-#define SLU_FIELD(key, minimum, maximum) \
-   {#key, offsetof(DSuperLU_args, key), minimum, maximum}
+#define SLU_FIELD(key, minimum, maximum)                   \
+   {                                                       \
+      #key, offsetof(DSuperLU_args, key), minimum, maximum \
+   }
 static const DSuperLUField fields[] = {
    SLU_FIELD(nprow, 0, INT_MAX),
    SLU_FIELD(npcol, 0, INT_MAX),
@@ -441,9 +443,9 @@ DSuperLUSetup(void **state_ptr, MPI_Comm comm, const void *options,
     * except under parallel symbolic factorization without a row permutation.
     * Only then does a 64-bit int_t raise the global nonzero limit. Dimensions
     * and local counts pass through int arguments in every configuration. */
-   bool     gathered = !args->parallel_symbolic ||
-                       !DSuperLUProvided(args, "row_permutation") ||
-                       args->row_permutation != ROW_NONE;
+   bool gathered = !args->parallel_symbolic ||
+                   !DSuperLUProvided(args, "row_permutation") ||
+                   args->row_permutation != ROW_NONE;
    uint64_t nnz_maximum =
       gathered || sizeof(int_t) == sizeof(int) ? (uint64_t)INT_MAX : (uint64_t)INT64_MAX;
    if (matrix->n >= INT_MAX || matrix->first > INT_MAX || matrix->rows > INT_MAX ||

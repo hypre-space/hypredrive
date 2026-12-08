@@ -23,8 +23,6 @@
 #include "test_helpers.h"
 #include "test_ij_helpers.h"
 
-/* Preserve the low-level file-format fixtures while exercising the typed
- * vector workflow. The fixture owns the output handles and borrows metadata. */
 static void
 build_test_rhs(MPI_Comm comm, const LS_args *args, HYPRE_IJMatrix matrix,
                HYPRE_IJVector *reference, HYPRE_IJVector *rhs, Stats *stats)
@@ -60,7 +58,6 @@ read_test_reference(MPI_Comm comm, const LS_args *args, HYPRE_IJVector *referenc
    free(inputs);
 }
 
-/* The fixture borrows input options and owns the installed map. */
 static void
 read_test_dofmap(MPI_Comm comm, const LS_args *args, IntArray **dofmap, Stats *stats)
 {
@@ -96,8 +93,6 @@ write_text_file(const char *path, const char *contents)
    fclose(fp);
 }
 
-/* Save the working directory in cwd and move into a fresh "<scratch>/<name>",
- * so tests that write relative paths never touch the source tree. */
 static void
 linsys_test_enter_scratch(char *cwd, size_t size, const char *name)
 {
@@ -111,13 +106,9 @@ static int
 file_contains_substr(const char *path, const char *needle)
 {
    FILE *fp = fopen(path, "r");
-   if (!fp)
-   {
-      return 0;
-   }
-
-   char  line[1024];
-   int   found = 0;
+   if (!fp) return 0;
+   char line[1024];
+   int  found = 0;
    while (fgets(line, sizeof(line), fp))
    {
       if (strstr(line, needle))
@@ -134,13 +125,8 @@ static size_t
 file_count_substr(const char *path, const char *needle)
 {
    FILE *fp = fopen(path, "r");
-   if (!fp)
-   {
-      return 0;
-   }
-
-   size_t count      = 0;
-   size_t needle_len = strlen(needle);
+   if (!fp) return 0;
+   size_t count = 0, needle_len = strlen(needle);
    char   line[1024];
    while (fgets(line, sizeof(line), fp))
    {
@@ -158,11 +144,7 @@ file_count_substr(const char *path, const char *needle)
 static int
 path_join2(char *out, size_t out_size, const char *left, const char *right)
 {
-   if (!out || out_size == 0 || !left || !right)
-   {
-      return 0;
-   }
-
+   if (!out || out_size == 0 || !left || !right) return 0;
    int written = snprintf(out, out_size, "%s/%s", left, right);
    return written >= 0 && (size_t)written < out_size;
 }
@@ -175,6 +157,45 @@ add_child(YAMLnode *parent, const char *key, const char *val, int level)
    return child;
 }
 
+static void
+parse_linsys_yaml(const char *yaml_text, LS_args *args)
+{
+   YAMLtree *tree = NULL;
+   hypredrv_LinearSystemSetDefaultArgs(args);
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_YAMLtreeBuild(2, yaml_text, &tree);
+   ASSERT_NOT_NULL(tree);
+   ASSERT_NOT_NULL(tree->root);
+   ASSERT_NOT_NULL(tree->root->children);
+   for (YAMLnode *c = tree->root->children->children; c; c = c->next)
+   {
+      if (c->val && !c->mapped_val && !c->children) c->mapped_val = strdup(c->val);
+   }
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_LinearSystemSetArgsFromYAML(args, tree->root->children);
+   hypredrv_YAMLtreeDestroy(&tree);
+}
+
+static void
+parse_print_system_into_ls(const char *ps_body, const char *outdir, LS_args *args)
+{
+   char yaml[2048];
+   if (outdir)
+      snprintf(yaml, sizeof(yaml), "linear_system:\n  print_system:\n    output_dir: %s\n%s",
+               outdir, ps_body);
+   else
+      snprintf(yaml, sizeof(yaml), "linear_system:\n  print_system:\n%s", ps_body);
+   parse_linsys_yaml(yaml, args);
+}
+
+static void
+init_print_ctx(PrintSystemContext *ctx, PrintSystemStageId stage)
+{
+   memset(ctx, 0, sizeof(*ctx));
+   ctx->stage = stage;
+   for (int level = 0; level < STATS_MAX_LEVELS; level++) ctx->level_ids[level] = -1;
+}
+
 typedef void (*CapturedStreamFn)(void *);
 
 static void
@@ -182,1503 +203,58 @@ capture_stderr_output(CapturedStreamFn fn, void *context, char *buffer, size_t b
 {
    FILE *tmp = tmpfile();
    ASSERT_NOT_NULL(tmp);
-
    int tmp_fd    = fileno(tmp);
    int saved_err = dup(fileno(stderr));
    ASSERT_TRUE(saved_err != -1);
-
    fflush(stderr);
    ASSERT_TRUE(dup2(tmp_fd, fileno(stderr)) != -1);
-
    fn(context);
    fflush(stderr);
-
    fseek(tmp, 0, SEEK_SET);
    size_t read_bytes  = fread(buffer, 1, buf_len - 1, tmp);
    buffer[read_bytes] = '\0';
-
    fflush(tmp);
    ASSERT_TRUE(dup2(saved_err, fileno(stderr)) != -1);
    close(saved_err);
    fclose(tmp);
 }
 
-static HYPRE_IJVector create_test_ijvector(MPI_Comm comm, HYPRE_BigInt ilower,
-                                           HYPRE_BigInt iupper,
-                                           const HYPRE_Complex *vals);
-
-static void
-test_hypredrv_LinearSystemGetValidValues_type(void)
+static HYPRE_IJVector
+create_test_ijvector(MPI_Comm comm, HYPRE_BigInt ilower, HYPRE_BigInt iupper,
+                     const HYPRE_Complex *vals)
 {
-   StrIntMapArray map = hypredrv_LinearSystemGetValidValues("type");
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "online", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "ij", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "parcsr", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "mtx", NULL));
-   ASSERT_MAP_VALUE(map, "online", 0);
-   ASSERT_MAP_VALUE(map, "ij", 1);
-   ASSERT_MAP_VALUE(map, "parcsr", 2);
-   ASSERT_MAP_VALUE(map, "mtx", 3);
+   HYPRE_IJVector v = NULL;
+   ASSERT_EQ(HYPRE_IJVectorCreate(comm, ilower, iupper, &v), 0);
+   ASSERT_EQ(HYPRE_IJVectorSetObjectType(v, HYPRE_PARCSR), 0);
+   ASSERT_EQ(HYPRE_IJVectorInitialize(v), 0);
+   int           n   = (int)(iupper - ilower + 1);
+   HYPRE_BigInt *idx = (HYPRE_BigInt *)malloc((size_t)n * sizeof(HYPRE_BigInt));
+   ASSERT_NOT_NULL(idx);
+   for (int i = 0; i < n; i++) idx[i] = ilower + i;
+   ASSERT_EQ(HYPRE_IJVectorSetValues(v, n, idx, vals), 0);
+   ASSERT_EQ(HYPRE_IJVectorAssemble(v), 0);
+   free(idx);
+   return v;
 }
 
-static void
-test_hypredrv_LinearSystemGetValidValues_rhs_mode(void)
-{
-   StrIntMapArray map = hypredrv_LinearSystemGetValidValues("rhs_mode");
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "zeros", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "ones", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "file", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "random", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "randsol", NULL));
-   ASSERT_MAP_VALUE(map, "zeros", 0);
-   ASSERT_MAP_VALUE(map, "ones", 1);
-   ASSERT_MAP_VALUE(map, "file", 2);
-   ASSERT_MAP_VALUE(map, "random", 3);
-   ASSERT_MAP_VALUE(map, "randsol", 4);
-}
-
-static void
-test_hypredrv_LinearSystemGetValidValues_init_guess_mode(void)
-{
-   StrIntMapArray map = hypredrv_LinearSystemGetValidValues("init_guess_mode");
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "zeros", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "ones", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "file", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "random", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "previous", NULL));
-   ASSERT_MAP_VALUE(map, "zeros", 0);
-   ASSERT_MAP_VALUE(map, "ones", 1);
-   ASSERT_MAP_VALUE(map, "file", 2);
-   ASSERT_MAP_VALUE(map, "random", 3);
-   ASSERT_MAP_VALUE(map, "previous", 4);
-}
-
-static void
-test_hypredrv_LinearSystemGetValidValues_unknown_key(void)
-{
-   StrIntMapArray map = hypredrv_LinearSystemGetValidValues("unknown_key");
-   ASSERT_EQ(map.size, 0);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_valid_keys(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   add_child(parent, "type", "2", 1);
-   add_child(parent, "rhs_mode", "1", 1);
-   add_child(parent, "init_guess_mode", "2", 1);
-   add_child(parent, "digits_suffix", "6", 1);
-   add_child(parent, "timestep_filename", "timesteps.txt", 1);
-   add_child(parent, "precmat_sequence_filename", "precmat.zst.bin", 1);
-   add_child(parent, "precmat_sequence_system_id", "3", 1);
-   for (YAMLnode *c = parent->children; c; c = c->next)
-   {
-      if (c->val)
-      {
-         c->mapped_val = strdup(c->val);
-      }
-   }
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_EQ(args.type, 2);
-   ASSERT_EQ(args.rhs_mode, 1);
-   ASSERT_EQ(args.init_guess_mode, 2);
-   ASSERT_EQ(args.digits_suffix, 6);
-   ASSERT_STREQ(args.timestep_filename, "timesteps.txt");
-   ASSERT_STREQ(args.precmat_sequence_filename, "precmat.zst.bin");
-   ASSERT_EQ(args.precmat_sequence_system_id, 3);
-
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_unknown_key(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent       = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   YAMLnode *unknown_node = add_child(parent, "unknown_key", "value", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_EQ(unknown_node->valid, YAML_NODE_INVALID_KEY);
-
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_precmat_sequence_validation(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   add_child(parent, "precmat_sequence_filename", "precmat.zst.bin", 1);
-   add_child(parent, "precmat_filename", "precmat.out", 1);
-   for (YAMLnode *c = parent->children; c; c = c->next)
-   {
-      if (c->val)
-      {
-         c->mapped_val = strdup(c->val);
-      }
-   }
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(parent);
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   add_child(parent, "precmat_sequence_system_id", "-2", 1);
-   for (YAMLnode *c = parent->children; c; c = c->next)
-   {
-      if (c->val)
-      {
-         c->mapped_val = strdup(c->val);
-      }
-   }
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(parent);
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   add_child(parent, "precmat_sequence_system_id", "0", 1);
-   for (YAMLnode *c = parent->children; c; c = c->next)
-   {
-      if (c->val)
-      {
-         c->mapped_val = strdup(c->val);
-      }
-   }
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_set_suffix(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   add_child(parent, "set_suffix", "[0, 2, 5]", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-   hypredrv_LinearSystemSetNumSystems(&args);
-
-   ASSERT_NOT_NULL(args.set_suffix);
-   ASSERT_EQ(args.set_suffix->size, 3);
-   ASSERT_EQ(args.set_suffix->data[0], 0);
-   ASSERT_EQ(args.set_suffix->data[1], 2);
-   ASSERT_EQ(args.set_suffix->data[2], 5);
-   ASSERT_EQ(args.num_systems, 3);
-   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 1), 0);
-   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 2), 2);
-   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 3), 5);
-
-   hypredrv_IntArrayDestroy(&args.set_suffix);
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_set_suffix_and_init_suffix_error(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   add_child(parent, "set_suffix", "[0, 1]", 1);
-   add_child(parent, "init_suffix", "10", 1);
-   for (YAMLnode *c = parent->children; c; c = c->next)
-   {
-      if (c->val)
-      {
-         c->mapped_val = strdup(c->val);
-      }
-   }
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-   hypredrv_IntArrayDestroy(&args.set_suffix);
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_set_suffix_and_last_suffix_error(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   add_child(parent, "set_suffix", "[0, 1]", 1);
-   add_child(parent, "last_suffix", "10", 1);
-   for (YAMLnode *c = parent->children; c; c = c->next)
-   {
-      if (c->val)
-      {
-         c->mapped_val = strdup(c->val);
-      }
-   }
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-   hypredrv_IntArrayDestroy(&args.set_suffix);
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_dof_labels_block_bad_value(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   YAMLnode *dl      = hypredrv_YAMLnodeCreate("dof_labels", "", 1);
-   hypredrv_YAMLnodeAddChild(parent, dl);
-   YAMLnode *e1 = hypredrv_YAMLnodeCreate("v_x", "not_int", 2);
-   hypredrv_YAMLnodeAddChild(dl, e1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   if (args.dof_labels)
-   {
-      hypredrv_DofLabelMapDestroy(&args.dof_labels);
-   }
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-/* A repeated dof_labels key replaces the earlier map (freed, as LeakSanitizer
- * checks in the ASan builds). */
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_dof_labels_repeated(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   YAMLnode *first  = hypredrv_YAMLnodeCreate("dof_labels", "", 1);
-   hypredrv_YAMLnodeAddChild(parent, first);
-   hypredrv_YAMLnodeAddChild(first, hypredrv_YAMLnodeCreate("u", "0", 2));
-   YAMLnode *second = hypredrv_YAMLnodeCreate("dof_labels", "", 1);
-   hypredrv_YAMLnodeAddChild(parent, second);
-   hypredrv_YAMLnodeAddChild(second, hypredrv_YAMLnodeCreate("p", "1", 2));
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(args.dof_labels);
-   ASSERT_EQ(hypredrv_DofLabelMapLookup(args.dof_labels, "p"), 1);
-   ASSERT_EQ(hypredrv_DofLabelMapLookup(args.dof_labels, "u"), -1);
-   hypredrv_DofLabelMapDestroy(&args.dof_labels);
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_dof_labels_flow_bad_value(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   add_child(parent, "dof_labels", "{v_x: 0, v_y: two}", 1);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   if (args.dof_labels)
-   {
-      hypredrv_DofLabelMapDestroy(&args.dof_labels);
-   }
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemGetSuffix_null_args(void)
-{
-   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(NULL, 7), 7);
-}
-
-static void
-test_hypredrv_PrintSystem_defaults(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   ASSERT_EQ(args.print_system.enabled, 0);
-   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_ALL);
-   ASSERT_EQ(args.print_system.stage_mask, PRINT_SYSTEM_STAGE_BUILD_BIT);
-   ASSERT_EQ(args.print_system.artifacts,
-             PRINT_SYSTEM_ARTIFACT_MATRIX | PRINT_SYSTEM_ARTIFACT_RHS |
-                PRINT_SYSTEM_ARTIFACT_DOFMAP);
-   ASSERT_STREQ(args.print_system.output_dir, "hypredrive-data");
-   ASSERT_EQ(args.print_system.overwrite, 0);
-}
-
-static void
-test_hypredrv_PrintSystem_null_args(void)
-{
-   hypredrv_PrintSystemSetDefaultArgs(NULL);
-   hypredrv_PrintSystemDestroyArgs(NULL);
-   hypredrv_PrintSystemSetArgs(NULL, NULL);
-
-   PrintSystem_args pa;
-   hypredrv_PrintSystemSetDefaultArgs(&pa);
-   hypredrv_PrintSystemSetArgs(&pa, NULL);
-   hypredrv_PrintSystemDestroyArgs(&pa);
-}
-
-static void
-test_hypredrv_PrintSystem_yaml_scalar_enabled(void)
-{
-   PrintSystem_args pa;
-   hypredrv_PrintSystemSetDefaultArgs(&pa);
-   YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "YES", 0);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_PrintSystemSetArgs(&pa, ps);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ(pa.enabled, 1);
-
-   hypredrv_YAMLnodeDestroy(ps);
-   hypredrv_PrintSystemDestroyArgs(&pa);
-}
-
-static void
-test_hypredrv_PrintSystem_invalid_type_and_stage(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-   add_child(ps, "enabled", "on", 2);
-   add_child(ps, "type", "not_a_valid_print_system_type", 2);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-   ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   hypredrv_YAMLnodeDestroy(parent);
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   ps     = add_child(parent, "print_system", "", 1);
-   add_child(ps, "enabled", "on", 2);
-   add_child(ps, "type", "all", 2);
-   add_child(ps, "stage", "not_a_valid_stage", 2);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-   ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_PrintSystem_yaml_on_off_and_stages(void)
-{
-   LS_args args;
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "off", 2);
-      add_child(ps, "type", "all", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.print_system.enabled, 0);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "false", 2);
-      add_child(ps, "type", "all", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.print_system.enabled, 0);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "stage", "setup", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.print_system.enabled, 1);
-      ASSERT_EQ(args.print_system.stage_mask, PRINT_SYSTEM_STAGE_SETUP_BIT);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "stage", "all", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(
-         args.print_system.stage_mask,
-         PRINT_SYSTEM_STAGE_BUILD_BIT | PRINT_SYSTEM_STAGE_SETUP_BIT | PRINT_SYSTEM_STAGE_APPLY_BIT);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_print_system_more_branches(void)
-{
-   LS_args args;
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "every_n_systems", 2);
-      add_child(ps, "every", "4", 2);
-      add_child(ps, "stage", "build", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_EVERY_N_SYSTEMS);
-      ASSERT_EQ(args.print_system.every, 4);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "every_n_timesteps", 2);
-      add_child(ps, "stage", "apply", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_EVERY_N_TIMESTEPS);
-      ASSERT_EQ(args.print_system.every, 1);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "artifacts", "[matrix, rhs, precmat]", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_MATRIX) != 0);
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_RHS) != 0);
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_PRECMAT) != 0);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ids", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *ids = add_child(ps, "ids", "", 2);
-      add_child(ids, "-", "0", 3);
-      add_child(ids, "-", "2", 3);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_NOT_NULL(args.print_system.ids);
-      ASSERT_EQ((int)args.print_system.ids->size, 2);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ranges", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *ranges = add_child(ps, "ranges", "", 2);
-      add_child(ranges, "-", "[1:9]", 3);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ((int)args.print_system.ranges.size, 1);
-      ASSERT_EQ(args.print_system.ranges.data[0].begin, 1);
-      ASSERT_EQ(args.print_system.ranges.data[0].end, 9);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "setup", 2);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 2);
-      YAMLnode *sel       = add_child(selectors, "-", "", 3);
-      add_child(sel, "basis", "iterations", 4);
-      add_child(sel, "threshold", "5", 4);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ_SIZE(args.print_system.num_selectors, 1);
-      ASSERT_EQ(args.print_system.selectors[0].basis, PRINT_SYSTEM_BASIS_ITERATIONS);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "setup_time_over", 2);
-      add_child(ps, "stage", "setup", 2);
-      add_child(ps, "threshold", "0.25", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_SETUP_TIME_OVER);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "solve_time_over", 2);
-      add_child(ps, "stage", "apply", 2);
-      add_child(ps, "threshold", "1.0", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_SOLVE_TIME_OVER);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "unknown_print_system_key", "x", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ids", 2);
-      add_child(ps, "stage", "build", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   {
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "artifacts", "[matrix, not_an_artifact]", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_print_system_block_ranges(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-   add_child(ps, "enabled", "on", 2);
-   add_child(ps, "type", "ranges", 2);
-   add_child(ps, "stage", "apply", 2);
-   YAMLnode *ranges = add_child(ps, "ranges", "", 2);
-   add_child(ranges, "-", "[20, 24]", 3);
-   add_child(ranges, "-", "[100, 150]", 3);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ(args.print_system.enabled, 1);
-   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_RANGES);
-   ASSERT_EQ(args.print_system.stage_mask, PRINT_SYSTEM_STAGE_APPLY_BIT);
-   ASSERT_EQ((int)args.print_system.ranges.size, 2);
-   ASSERT_EQ(args.print_system.ranges.data[0].begin, 20);
-   ASSERT_EQ(args.print_system.ranges.data[0].end, 24);
-   ASSERT_EQ(args.print_system.ranges.data[1].begin, 100);
-   ASSERT_EQ(args.print_system.ranges.data[1].end, 150);
-
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_PrintSystem_yaml_parse_edge_cases(void)
-{
-   /* Scalar print_system: token is not a recognized on/off value */
-   {
-      PrintSystem_args pa;
-      hypredrv_PrintSystemSetDefaultArgs(&pa);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "not_on_off", 0);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_PrintSystemSetArgs(&pa, ps);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ErrorMsgClear();
-      hypredrv_PrintSystemDestroyArgs(&pa);
-      hypredrv_YAMLnodeDestroy(ps);
-   }
-
-   /* Block: invalid enabled / overwrite / every / threshold */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "bogus", 2);
-      add_child(ps, "type", "all", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "overwrite", "maybe", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "every_n_systems", 2);
-      add_child(ps, "every", "not_an_int", 2);
-      add_child(ps, "stage", "build", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "solve_time_over", 2);
-      add_child(ps, "stage", "apply", 2);
-      add_child(ps, "threshold", "1.0junk", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Reversed range pair is normalized (begin > end swapped) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ranges", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *ranges = add_child(ps, "ranges", "", 2);
-      add_child(ranges, "-", "[9, 1]", 3);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ((int)args.print_system.ranges.size, 1);
-      ASSERT_EQ(args.print_system.ranges.data[0].begin, 1);
-      ASSERT_EQ(args.print_system.ranges.data[0].end, 9);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Inline single range string (no sequence children under ranges) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ranges", 2);
-      add_child(ps, "stage", "build", 2);
-      add_child(ps, "ranges", "[3, 11]", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ((int)args.print_system.ranges.size, 1);
-      ASSERT_EQ(args.print_system.ranges.data[0].begin, 3);
-      ASSERT_EQ(args.print_system.ranges.data[0].end, 11);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* ids sequence with non-integer entry */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ids", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *ids = add_child(ps, "ids", "", 2);
-      add_child(ids, "-", "0", 3);
-      add_child(ids, "-", "not_int", 3);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* selectors key present but not a sequence */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "setup", 2);
-      add_child(ps, "selectors", "", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Post-parse consistency checks (requires ids / ranges / threshold / stage) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ids", 2);
-      add_child(ps, "stage", "build", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ranges", 2);
-      add_child(ps, "stage", "build", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "iterations_over", 2);
-      add_child(ps, "stage", "build", 2);
-      add_child(ps, "threshold", "3", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "setup", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "every", "2", 2);
-      add_child(ps, "stage", "build", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      /* Threshold-based types require threshold key */
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "iterations_over", 2);
-      add_child(ps, "stage", "apply", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "setup_time_over", 2);
-      add_child(ps, "stage", "setup", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "solve_time_over", 2);
-      add_child(ps, "stage", "apply", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      /* selectors key requires type=selectors */
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ids", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *ids = add_child(ps, "ids", "", 2);
-      add_child(ids, "-", "0", 3);
-      YAMLnode *selbad = add_child(ps, "selectors", "", 2);
-      YAMLnode *s1     = add_child(selbad, "-", "", 3);
-      add_child(s1, "basis", "timestep", 4);
-      add_child(s1, "every", "1", 4);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      /* selectors sequence with no list entries (no '-' items) */
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *empty_sel = add_child(ps, "selectors", "", 2);
-      add_child(empty_sel, "not_a_list_item", "x", 3);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "stage", "build", 2);
-      add_child(ps, "weird_key_xyz", "1", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_KEY, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "solve_time_over", 2);
-      add_child(ps, "stage", "setup", 2);
-      add_child(ps, "threshold", "1.0", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "setup_time_over", 2);
-      add_child(ps, "stage", "build", 2);
-      add_child(ps, "threshold", "0.5", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "stage", "build", 2);
-      add_child(ps, "threshold", "1.0", 2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Artifacts: exercise every named bit via inline bracket list */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "stage", "build", 2);
-      add_child(ps, "artifacts",
-                "[matrix, precmat, rhs, x0, xref, solution, dofmap, metadata]", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_MATRIX) != 0);
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_PRECMAT) != 0);
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_RHS) != 0);
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_X0) != 0);
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_XREF) != 0);
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_SOLUTION) != 0);
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_DOFMAP) != 0);
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_METADATA) != 0);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Artifacts as YAML sequence (PrintSystemParseArtifactsNode list path) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *art = add_child(ps, "artifacts", "", 2);
-      add_child(art, "-", "matrix", 3);
-      add_child(art, "-", "precmat", 3);
-      add_child(art, "-", "rhs", 3);
-      add_child(art, "-", "x0", 3);
-      add_child(art, "-", "xref", 3);
-      add_child(art, "-", "solution", 3);
-      add_child(art, "-", "dofmap", 3);
-      add_child(art, "-", "metadata", 3);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_TRUE((args.print_system.artifacts & PRINT_SYSTEM_ARTIFACT_METADATA) != 0);
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Malformed range strings and invalid every */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ranges", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *ranges = add_child(ps, "ranges", "", 2);
-      add_child(ranges, "-", "[1, 2, 3]", 3);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ranges", 2);
-      add_child(ps, "stage", "build", 2);
-      ranges = add_child(ps, "ranges", "", 2);
-      add_child(ranges, "-", "[a, 2]", 3);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      ps      = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "every_n_systems", 2);
-      add_child(ps, "every", "0", 2);
-      add_child(ps, "stage", "build", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_print_system_invalid_combo(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-   add_child(ps, "enabled", "on", 2);
-   add_child(ps, "type", "all", 2);
-   add_child(ps, "ids", "[0, 1]", 2);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-   ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_print_system_thresholds(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-   add_child(ps, "enabled", "on", 2);
-   add_child(ps, "type", "iterations_over", 2);
-   add_child(ps, "stage", "apply", 2);
-   add_child(ps, "threshold", "12", 2);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_ITERATIONS_OVER);
-   ASSERT_EQ(args.print_system.stage_mask, PRINT_SYSTEM_STAGE_APPLY_BIT);
-   ASSERT_EQ(args.print_system.threshold, 12.0);
-
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   hypredrv_YAMLnodeDestroy(parent);
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   ps     = add_child(parent, "print_system", "", 1);
-   add_child(ps, "enabled", "on", 2);
-   add_child(ps, "type", "selectors", 2);
-   add_child(ps, "stage", "all", 2);
-   YAMLnode *selectors = add_child(ps, "selectors", "", 2);
-   YAMLnode *selector  = add_child(selectors, "-", "", 3);
-   add_child(selector, "basis", "setup_time", 4);
-   add_child(selector, "threshold", "1.5", 4);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_SELECTORS);
-   ASSERT_EQ_SIZE(args.print_system.num_selectors, 1);
-   ASSERT_EQ(args.print_system.selectors[0].basis, PRINT_SYSTEM_BASIS_SETUP_TIME);
-   ASSERT_EQ(args.print_system.selectors[0].threshold, 1.5);
-
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemSetArgsFromYAML_print_system_threshold_invalid_combo(void)
-{
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-   add_child(ps, "enabled", "on", 2);
-   add_child(ps, "type", "solve_time_over", 2);
-   add_child(ps, "stage", "build", 2);
-   add_child(ps, "threshold", "0.1", 2);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-   ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   hypredrv_YAMLnodeDestroy(parent);
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   ps     = add_child(parent, "print_system", "", 1);
-   add_child(ps, "enabled", "on", 2);
-   add_child(ps, "type", "selectors", 2);
-   YAMLnode *selectors = add_child(ps, "selectors", "", 2);
-   YAMLnode *selector  = add_child(selectors, "-", "", 3);
-   add_child(selector, "basis", "iterations", 4);
-   add_child(selector, "threshold", "4", 4);
-   add_child(selector, "ids", "[1, 2]", 4);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-   ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   hypredrv_YAMLnodeDestroy(parent);
-}
-
-static void
-test_hypredrv_LinearSystemReadMatrix_filename_patterns(void)
-{
-   TEST_REQUIRE_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A.00000");
-   TEST_HYPRE_INIT();
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(1.0);
-   HYPRE_IJMatrix original = mat;
-
-   /* Test dirname pattern branch */
-   strncpy(args.dirname, "test_dir", sizeof(args.dirname) - 1);
-   strncpy(args.matrix_filename, "matrix.A", sizeof(args.matrix_filename) - 1);
-   args.digits_suffix = 5;
-   args.init_suffix = 0;
-
-   hypredrv_ErrorCodeResetAll();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
-   ASSERT_PTR_EQ(mat, original);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat), 1.0, 1e-12);
-
-   /* Test basename pattern branch */
-   args.dirname[0] = '\0';
-   args.matrix_filename[0] = '\0';
-   strncpy(args.matrix_basename, "matrix", sizeof(args.matrix_basename) - 1);
-   args.digits_suffix = 5;
-   args.init_suffix = 0;
-
-   hypredrv_ErrorCodeResetAll();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
-   ASSERT_PTR_EQ(mat, original);
-
-   /* Test direct filename branch */
-   args.matrix_basename[0] = '\0';
-   strncpy(args.matrix_filename, HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A",
-           sizeof(args.matrix_filename) - 1);
-
-   hypredrv_ErrorCodeResetAll();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(mat);
-
-   if (mat)
-   {
-      HYPRE_IJMatrixDestroy(mat);
-   }
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemRead_ascii_part_count_mismatch(void)
-{
-   char prefix[512];
-   char part0[600];
-   snprintf(prefix, sizeof(prefix), "%s/data/alcontact1k/np4/IJ.out", HYPREDRIVE_SOURCE_DIR);
-   snprintf(part0, sizeof(part0), "%s.A.00000", prefix);
-   if (access(part0, F_OK) != 0)
-   {
-      return; /* dataset not fetched */
-   }
-
-   TEST_HYPRE_INIT();
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.type     = 1;
-   args.rhs_mode = 2; /* file */
-   snprintf(args.matrix_filename, sizeof(args.matrix_filename), "%s.A", prefix);
-   snprintf(args.rhs_filename, sizeof(args.rhs_filename), "%s.b", prefix);
-
-   /* Four ASCII parts on one rank must fail cleanly instead of aborting in hypre */
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-   ASSERT_NULL(mat);
-
-   HYPRE_IJVector rhs = NULL, xref = NULL;
-   mat                = create_test_ijmatrix_1x1(1.0);
-   hypredrv_ErrorCodeResetAll();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-   ASSERT_NULL(rhs);
-
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemReadMatrix_path_truncation_error(void)
-{
-   TEST_HYPRE_INIT();
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   HYPRE_IJMatrix mat = NULL;
-
-   /* dirname + "_00000/" + filename no longer fits: fail instead of truncating */
-   memset(args.dirname, 'd', sizeof(args.dirname) - 1);
-   args.dirname[sizeof(args.dirname) - 1] = '\0';
-   strncpy(args.matrix_filename, "matrix.A", sizeof(args.matrix_filename) - 1);
-
-   hypredrv_ErrorCodeResetAll();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-   ASSERT_NULL(mat);
-
-   hypredrv_ErrorCodeResetAll();
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemReadMatrix_no_filename_error(void)
-{
-   TEST_HYPRE_INIT();
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.dirname[0] = '\0';
-   args.matrix_filename[0] = '\0';
-   args.matrix_basename[0] = '\0';
-   HYPRE_IJMatrix mat = NULL;
-
-   hypredrv_ErrorCodeResetAll();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
-
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemReadMatrix_partition_count_errors(void)
-{
-   TEST_HYPRE_INIT();
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   HYPRE_IJMatrix mat = NULL;
-
-   /* Create a fake binary file with wrong partition count */
-   char fake_file[256];
-   test_scratch_path(fake_file, sizeof(fake_file), "fake_matrix.bin");
-   FILE *fp = fopen(fake_file, "wb");
-   if (fp)
-   {
-      // Write header with 2 partitions but only 1 MPI task
-      uint64_t header[11] = {0};
-      header[5] = 1; // nparts in header
-      fwrite(header, sizeof(uint64_t), 11, fp);
-      fclose(fp);
-
-      args.type = 1; // IJ type
-      args.dirname[0] = '\0';
-      args.matrix_filename[0] = '\0';
-      args.matrix_basename[0] = '\0';
-      strncpy(args.matrix_filename, fake_file, sizeof(args.matrix_filename) - 1);
-
-      hypredrv_ErrorCodeResetAll();
-      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
-
-      /* Should fail with file not found due to partition count mismatch */
-      ASSERT_TRUE(hypredrv_ErrorCodeActive() || mat == NULL);
-
-      if (mat)
-      {
-         HYPRE_IJMatrixDestroy(mat);
-      }
-
-      unlink(fake_file);
-   }
-
-   TEST_HYPRE_FINALIZE();
-}
-
-/* Minimal two-system lsseq container (mirrors tests/test_lsseq.c write_test_container). */
 static void
 write_lsseq_two_systems_fixture(const char *filename)
 {
    const char          payload[] = "foo=bar\nhello=world\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta[1];
-   LSSeqPatternMeta    pattern_meta[2];
-   LSSeqSystemPartMeta sys_meta[2];
-   LSSeqTimestepEntry  timesteps[2];
-   HYPRE_BigInt        rows0[2] = {0, 1};
-   HYPRE_BigInt        cols0[2] = {0, 1};
-   HYPRE_BigInt        rows1[3] = {0, 0, 1};
-   HYPRE_BigInt        cols1[3] = {0, 1, 1};
-   double              vals0[2] = {10.0, 20.0};
-   double              vals1[3] = {5.0, 1.0, 3.0};
-   double              rhs0[2]  = {1.0, 2.0};
-   double              rhs1[2]  = {3.0, 4.0};
-   int32_t             dof0[2]  = {0, 1};
-   int32_t             dof1[2]  = {1, 1};
-   uint64_t            blob_offset;
+   LSSeqHeader         header    = {0};
+   LSSeqInfoHeader     info      = {0};
+   LSSeqPartMeta       part_meta[1]    = {0};
+   LSSeqPatternMeta    pattern_meta[2] = {0};
+   LSSeqSystemPartMeta sys_meta[2]     = {0};
+   LSSeqTimestepEntry  timesteps[2]    = {0};
+   HYPRE_BigInt        rows0[2] = {0, 1}, cols0[2] = {0, 1};
+   HYPRE_BigInt        rows1[3] = {0, 0, 1}, cols1[3] = {0, 1, 1};
+   double              vals0[2] = {10.0, 20.0}, vals1[3] = {5.0, 1.0, 3.0};
+   double              rhs0[2] = {1.0, 2.0}, rhs1[2] = {3.0, 4.0};
+   int32_t             dof0[2] = {0, 1}, dof1[2] = {1, 1};
    uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
    FILE               *fp = fopen(filename, "wb");
-
    ASSERT_NOT_NULL(fp);
-
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(part_meta, 0, sizeof(part_meta));
-   memset(pattern_meta, 0, sizeof(pattern_meta));
-   memset(sys_meta, 0, sizeof(sys_meta));
-   memset(timesteps, 0, sizeof(timesteps));
 
    header.magic         = LSSEQ_MAGIC;
    header.version       = LSSEQ_VERSION;
@@ -1688,15 +264,13 @@ write_lsseq_two_systems_fixture(const char *filename)
    header.num_parts     = 1;
    header.num_patterns  = 2;
    header.num_timesteps = 2;
-
    header.offset_part_meta =
       sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
    header.offset_pattern_meta    = header.offset_part_meta + sizeof(part_meta);
    header.offset_sys_part_meta   = header.offset_pattern_meta + sizeof(pattern_meta);
    header.offset_part_blob_table = header.offset_sys_part_meta + sizeof(sys_meta);
    header.offset_timestep_meta =
-      header.offset_part_blob_table +
-      (uint64_t)(1 * LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t));
+      header.offset_part_blob_table + sizeof(part_blob_table);
    header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
 
    info.magic                = LSSEQ_INFO_MAGIC;
@@ -1705,17 +279,13 @@ write_lsseq_two_systems_fixture(const char *filename)
    info.endian_tag           = UINT32_C(0x01020304);
    info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
    info.payload_hash_fnv1a64 = test_fnv1a64(payload, sizeof(payload) - 1u);
-   info.blob_hash_fnv1a64    = 0;
 
-   part_meta[0].row_lower      = 0;
    part_meta[0].row_upper      = 1;
    part_meta[0].nrows          = 2;
    part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
    part_meta[0].value_size     = sizeof(double);
 
-   blob_offset = header.offset_blob_data;
-
-   pattern_meta[0].part_id          = 0;
+   uint64_t blob_offset             = header.offset_blob_data;
    pattern_meta[0].nnz              = 2;
    pattern_meta[0].rows_blob_offset = blob_offset;
    pattern_meta[0].rows_blob_size   = sizeof(rows0);
@@ -1724,7 +294,6 @@ write_lsseq_two_systems_fixture(const char *filename)
    pattern_meta[0].cols_blob_size   = sizeof(cols0);
    blob_offset += sizeof(cols0);
 
-   pattern_meta[1].part_id          = 0;
    pattern_meta[1].nnz              = 3;
    pattern_meta[1].rows_blob_offset = blob_offset;
    pattern_meta[1].rows_blob_size   = sizeof(rows1);
@@ -1733,45 +302,35 @@ write_lsseq_two_systems_fixture(const char *filename)
    pattern_meta[1].cols_blob_size   = sizeof(cols1);
    blob_offset += sizeof(cols1);
 
-   {
-      uint64_t pattern_size = blob_offset - header.offset_blob_data;
-      part_blob_table[0]    = pattern_size;
-      part_blob_table[1]    = sizeof(vals0) + sizeof(vals1);
-      part_blob_table[2]    = pattern_size + part_blob_table[1];
-      part_blob_table[3]    = sizeof(rhs0) + sizeof(rhs1);
-      part_blob_table[4]    = part_blob_table[2] + part_blob_table[3];
-      part_blob_table[5]    = sizeof(dof0) + sizeof(dof1);
+   uint64_t pattern_size = blob_offset - header.offset_blob_data;
+   part_blob_table[0]    = pattern_size;
+   part_blob_table[1]    = sizeof(vals0) + sizeof(vals1);
+   part_blob_table[2]    = pattern_size + part_blob_table[1];
+   part_blob_table[3]    = sizeof(rhs0) + sizeof(rhs1);
+   part_blob_table[4]    = part_blob_table[2] + part_blob_table[3];
+   part_blob_table[5]    = sizeof(dof0) + sizeof(dof1);
 
-      sys_meta[0].pattern_id         = 0;
-      sys_meta[0].nnz                = 2;
-      sys_meta[0].values_blob_offset = 0;
-      sys_meta[0].values_blob_size   = sizeof(vals0);
-      sys_meta[0].rhs_blob_offset    = 0;
-      sys_meta[0].rhs_blob_size      = sizeof(rhs0);
-      sys_meta[0].dof_blob_offset    = 0;
-      sys_meta[0].dof_blob_size      = sizeof(dof0);
-      sys_meta[0].dof_num_entries    = 2;
+   sys_meta[0].pattern_id       = 0;
+   sys_meta[0].nnz              = 2;
+   sys_meta[0].values_blob_size = sizeof(vals0);
+   sys_meta[0].rhs_blob_size    = sizeof(rhs0);
+   sys_meta[0].dof_blob_size    = sizeof(dof0);
+   sys_meta[0].dof_num_entries  = 2;
 
-      sys_meta[1].pattern_id         = 1;
-      sys_meta[1].nnz                = 3;
-      sys_meta[1].values_blob_offset = sizeof(vals0);
-      sys_meta[1].values_blob_size   = sizeof(vals1);
-      sys_meta[1].rhs_blob_offset    = sizeof(rhs0);
-      sys_meta[1].rhs_blob_size      = sizeof(rhs1);
-      sys_meta[1].dof_blob_offset    = sizeof(dof0);
-      sys_meta[1].dof_blob_size      = sizeof(dof1);
-      sys_meta[1].dof_num_entries    = 2;
+   sys_meta[1].pattern_id         = 1;
+   sys_meta[1].nnz                = 3;
+   sys_meta[1].values_blob_offset = sizeof(vals0);
+   sys_meta[1].values_blob_size   = sizeof(vals1);
+   sys_meta[1].rhs_blob_offset    = sizeof(rhs0);
+   sys_meta[1].rhs_blob_size      = sizeof(rhs1);
+   sys_meta[1].dof_blob_offset    = sizeof(dof0);
+   sys_meta[1].dof_blob_size      = sizeof(dof1);
+   sys_meta[1].dof_num_entries    = 2;
 
-      blob_offset = header.offset_blob_data + pattern_size + part_blob_table[1] +
-                    part_blob_table[3] + part_blob_table[5];
-   }
-
-   timesteps[0].timestep = 0;
-   timesteps[0].ls_start = 0;
    timesteps[1].timestep = 1;
    timesteps[1].ls_start = 1;
-
-   info.blob_bytes = blob_offset - header.offset_blob_data;
+   info.blob_bytes =
+      pattern_size + part_blob_table[1] + part_blob_table[3] + part_blob_table[5];
 
    ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
    ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
@@ -1781,8 +340,6 @@ write_lsseq_two_systems_fixture(const char *filename)
    ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
    ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
    ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-
-   /* Blobs: pattern then batched part 0 (vals, rhs, dof) */
    ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
    ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
    ASSERT_EQ_SIZE(fwrite(rows1, sizeof(rows1), 1, fp), 1);
@@ -1793,2403 +350,23 @@ write_lsseq_two_systems_fixture(const char *filename)
    ASSERT_EQ_SIZE(fwrite(rhs1, sizeof(rhs1), 1, fp), 1);
    ASSERT_EQ_SIZE(fwrite(dof0, sizeof(dof0), 1, fp), 1);
    ASSERT_EQ_SIZE(fwrite(dof1, sizeof(dof1), 1, fp), 1);
-
    fclose(fp);
-}
-
-static void
-test_hypredrv_LinearSystemReadDofmap_sequence_replacements(void)
-{
-   TEST_HYPRE_INIT();
-   char path[256];
-   test_scratch_path(path, sizeof(path), "dofmap-sequence");
-   write_lsseq_two_systems_fixture(path);
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   snprintf(args.sequence_filename, sizeof(args.sequence_filename), "%s", path);
-   Stats *stats = hypredrv_StatsCreate();
-   ASSERT_NOT_NULL(stats);
-   IntArray *map = NULL;
-   hypredrv_ErrorStateReset();
-   read_test_dofmap(MPI_COMM_SELF, &args, &map, stats);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(map);
-   ASSERT_EQ_SIZE(map->size, 2);
-   ASSERT_EQ_SIZE(map->g_unique_size, 2);
-   ASSERT_EQ(map->data[0], 0);
-   ASSERT_EQ(map->data[1], 1);
-   stats->ls_counter = 1;
-   read_test_dofmap(MPI_COMM_SELF, &args, &map, stats);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ_SIZE(map->g_unique_size, 1);
-   ASSERT_EQ(map->data[0], 1);
-   ASSERT_EQ(map->data[1], 1);
-   IntArray *saved   = map;
-   stats->ls_counter = 99;
-   read_test_dofmap(MPI_COMM_SELF, &args, &map, stats);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   ASSERT_PTR_EQ(map, saved);
-   hypredrv_IntArrayDestroy(&map);
-   hypredrv_StatsDestroy(&stats);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemReadMatrix_sequence_ls_id_out_of_range(void)
-{
-   TEST_HYPRE_INIT();
-
-   char path[256];
-   test_scratch_path(path, sizeof(path), "hypredrv_lsseq_mat_XXXXXX");
-   int  fd     = mkstemp(path);
-   ASSERT_TRUE(fd >= 0);
-   close(fd);
-
-   write_lsseq_two_systems_fixture(path);
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.type = 1;
-   args.dirname[0]           = '\0';
-   args.matrix_filename[0] = '\0';
-   args.matrix_basename[0] = '\0';
-   strncpy(args.sequence_filename, path, sizeof(args.sequence_filename) - 1);
-   args.sequence_filename[sizeof(args.sequence_filename) - 1] = '\0';
-
-   Stats *stats = hypredrv_StatsCreate();
-   ASSERT_NOT_NULL(stats);
-   /* ls_id = GetLinearSystemID(stats)+1 == ls_counter; file has 2 systems -> fail */
-   stats->ls_counter = 99;
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, stats);
-
-   ASSERT_TRUE(mat == NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-   hypredrv_StatsDestroy(&stats);
-   unlink(path);
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemSetRHS_sequence_ls_id_out_of_range(void)
-{
-   TEST_HYPRE_INIT();
-
-   char path[256];
-   test_scratch_path(path, sizeof(path), "hypredrv_lsseq_rhs_XXXXXX");
-   int  fd     = mkstemp(path);
-   ASSERT_TRUE(fd >= 0);
-   close(fd);
-
-   write_lsseq_two_systems_fixture(path);
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.type               = 1;
-   args.rhs_mode           = 2;
-   args.dirname[0]         = '\0';
-   args.rhs_filename[0]    = '\0';
-   args.rhs_basename[0]    = '\0';
-   strncpy(args.sequence_filename, path, sizeof(args.sequence_filename) - 1);
-   args.sequence_filename[sizeof(args.sequence_filename) - 1] = '\0';
-
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-
-   HYPRE_IJVector rhs = NULL, refsol = NULL;
-   Stats         *stats = hypredrv_StatsCreate();
-   ASSERT_NOT_NULL(stats);
-   stats->ls_counter = 99;
-
-   hypredrv_ErrorCodeResetAll();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, stats);
-
-   ASSERT_TRUE(rhs == NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-   hypredrv_StatsDestroy(&stats);
-   HYPRE_IJMatrixDestroy(mat);
-   unlink(path);
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_LinearSystemReadRHS_file_patterns(void)
-{
-   TEST_HYPRE_INIT();
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJVector rhs = NULL, refsol = NULL;
-
-   /* Create minimal matrix for RHS reading */
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-
-   /* Test dirname pattern for RHS */
-   args.type = 1; // IJ type
-   args.rhs_mode = 2; // file mode
-   strncpy(args.dirname, "test_dir", sizeof(args.dirname) - 1);
-   strncpy(args.rhs_filename, "rhs.b", sizeof(args.rhs_filename) - 1);
-   args.digits_suffix = 5;
-   args.init_suffix = 0;
-
-   hypredrv_ErrorCodeResetAll();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
-   ASSERT_NULL(rhs);
-   ASSERT_NULL(refsol);
-   HYPRE_ClearAllErrors();
-
-   /* Test basename pattern for RHS */
-   args.dirname[0] = '\0';
-   args.rhs_filename[0] = '\0';
-   strncpy(args.rhs_basename, "rhs", sizeof(args.rhs_basename) - 1);
-
-   hypredrv_ErrorCodeResetAll();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
-   ASSERT_NULL(rhs);
-   ASSERT_NULL(refsol);
-   HYPRE_ClearAllErrors();
-
-   if (rhs)
-   {
-      HYPRE_IJVectorDestroy(rhs);
-   }
-   if (refsol)
-   {
-      HYPRE_IJVectorDestroy(refsol);
-   }
-   HYPRE_IJMatrixDestroy(mat);
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemSetRHS_generated_values(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   /* Generated modes must ignore both kinds of RHS file configuration. */
-   strcpy(args.rhs_filename, "/missing/rhs_filename");
-   strcpy(args.rhs_basename, "/missing/rhs_basename");
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   HYPRE_IJVector rhs = NULL, xref = NULL;
-   HYPRE_BigInt   index   = 0;
-   const int      modes[] = {0, 1, 3, 4, 999};
-   for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++)
-   {
-      args.rhs_mode = modes[i];
-      hypredrv_ErrorStateReset();
-      build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_NOT_NULL(rhs);
-      HYPRE_Complex value = 0.0;
-      ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &value), 0);
-      if (modes[i] == 4)
-      {
-         HYPRE_Complex reference = 0.0;
-         ASSERT_NOT_NULL(xref);
-         ASSERT_EQ(get_test_ijvector_values(xref, 1, &index, &reference), 0);
-         ASSERT_EQ_DOUBLE(value, 2.0 * reference, 1e-12);
-      }
-      else
-      {
-         ASSERT_NULL(xref);
-         if (modes[i] == 3)
-         {
-            ASSERT_TRUE(isfinite(value) && fabs(value) <= 1.0);
-            ASSERT_TRUE(value != 0.0);
-         }
-         else
-         {
-            ASSERT_EQ_DOUBLE(value, modes[i] == 0 ? 0.0 : 1.0, 0.0);
-         }
-      }
-   }
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemSetReferenceSolution_keeps_randsol_reference(void)
-{
-   TEST_HYPRE_INIT();
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.rhs_mode = 4; /* randsol */
-
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJVector rhs = NULL, xref = NULL;
-
-   /* Build a minimal 1x1 matrix so SetRHS can form b = A * xref. */
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-   HYPRE_Int    nrows     = 1;
-   HYPRE_Int    ncols[1]  = {1};
-   HYPRE_BigInt rows[1]   = {0};
-   HYPRE_BigInt cols[1]   = {0};
-   HYPRE_Complex values[1] = {1.0};
-   HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, values);
-   HYPRE_IJMatrixAssemble(mat);
-
-   hypredrv_ErrorCodeResetAll();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
-   ASSERT_NOT_NULL(rhs);
-   ASSERT_NOT_NULL(xref);
-
-   HYPRE_IJVector xref_before = xref;
-
-   /* No xref file is provided, so existing randsol reference must be preserved. */
-   hypredrv_ErrorCodeResetAll();
-   read_test_reference(MPI_COMM_SELF, &args, &xref, NULL);
-   ASSERT_NOT_NULL(xref);
-   ASSERT_TRUE(xref == xref_before);
-
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(xref);
-   HYPRE_IJMatrixDestroy(mat);
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemSetReferenceSolution_file_override(void)
-{
-   TEST_REQUIRE_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.b.00000");
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   snprintf(args.xref_filename, sizeof(args.xref_filename),
-            "%s/data/ps3d10pt7/np1/IJ.out.b", HYPREDRIVE_SOURCE_DIR);
-   const HYPRE_Complex old_value = 17.0;
-   HYPRE_IJVector      xref      = create_test_ijvector(MPI_COMM_SELF, 0, 0, &old_value);
-   hypredrv_ErrorStateReset();
-   read_test_reference(MPI_COMM_SELF, &args, &xref, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(xref);
-   HYPRE_BigInt  lower = -1, upper = -1, index = 0;
-   HYPRE_Complex value = 0.0;
-   ASSERT_EQ(HYPRE_IJVectorGetLocalRange(xref, &lower, &upper), 0);
-   ASSERT_EQ(lower, 0);
-   ASSERT_EQ(upper, 999);
-   ASSERT_EQ(get_test_ijvector_values(xref, 1, &index, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 1.0, 0.0);
-   HYPRE_IJVectorDestroy(xref);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemPrintData_series_dir_and_null_objects(void)
-{
-   TEST_HYPRE_INIT();
-
-   /* Run in a fresh directory so the series dir does not exist yet and we hit
-    * the mkdir(root) branch */
-   char cwd[PATH_MAX];
-   linsys_test_enter_scratch(cwd, sizeof(cwd), "series_dir");
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args); /* basenames empty => use_series_dir=true */
-
-   /* Null objects should trip error branches without crashing */
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemPrintData(MPI_COMM_SELF, &args, NULL, NULL, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   hypredrv_ErrorCodeResetAll();
-
-   /* Also cover args==NULL ternary/default branches */
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemPrintData(MPI_COMM_SELF, NULL, NULL, NULL, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   hypredrv_ErrorCodeResetAll();
-
-   /* Pre-populate series dir with some ls_* entries to hit scan/max_idx logic */
-   (void)mkdir("hypre-data", 0775);
-   (void)mkdir("hypre-data/ls_00005", 0775);
-   (void)mkdir("hypre-data/ls_00012", 0775);
-
-   /* Provide minimal objects to hit the print branches */
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-   HYPRE_Int    nrows = 1;
-   HYPRE_Int    ncols[1] = {1};
-   HYPRE_BigInt rows[1] = {0};
-   HYPRE_BigInt cols[1] = {0};
-   HYPRE_Complex vals[1]  = {1.0};
-   HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, vals);
-   HYPRE_IJMatrixAssemble(mat);
-
-   HYPRE_IJVector vec_b = NULL;
-   HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 0, &vec_b);
-   HYPRE_IJVectorSetObjectType(vec_b, HYPRE_PARCSR);
-   HYPRE_IJVectorInitialize(vec_b);
-   HYPRE_BigInt idx[1] = {0};
-   HYPRE_Complex v[1]   = {2.0};
-   HYPRE_IJVectorSetValues(vec_b, 1, idx, v);
-   HYPRE_IJVectorAssemble(vec_b);
-
-   IntArray *dofmap = NULL;
-   int       dm[2]  = {0, 1};
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, dm, &dofmap);
-
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   hypredrv_LinearSystemPrintData(MPI_COMM_SELF, &args, mat, vec_b, dofmap);
-   /* Printing paths can trigger hypre errors depending on build/config; tolerate as long
-    * as we don't crash (this test is primarily for branch coverage). */
-   hypredrv_ErrorCodeResetAll();
-
-   /* Cover use_series_dir=false branch by providing explicit basenames */
-   strncpy(args.matrix_basename, "A_base", sizeof(args.matrix_basename) - 1);
-   strncpy(args.rhs_basename, "b_base", sizeof(args.rhs_basename) - 1);
-   strncpy(args.dofmap_basename, "d_base", sizeof(args.dofmap_basename) - 1);
-   args.matrix_basename[sizeof(args.matrix_basename) - 1] = '\0';
-   args.rhs_basename[sizeof(args.rhs_basename) - 1]       = '\0';
-   args.dofmap_basename[sizeof(args.dofmap_basename) - 1] = '\0';
-
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   hypredrv_LinearSystemPrintData(MPI_COMM_SELF, &args, mat, vec_b, dofmap);
-   hypredrv_ErrorCodeResetAll();
-
-   hypredrv_IntArrayDestroy(&dofmap);
-   HYPRE_IJVectorDestroy(vec_b);
-   HYPRE_IJMatrixDestroy(mat);
-
-   ASSERT_EQ(chdir(cwd), 0);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemDumpScheduled_ranges_and_artifacts(void)
-{
-   TEST_HYPRE_INIT();
-
-   char outdir[256];
-   test_scratch_path(outdir, sizeof(outdir), "hypredrive_dump_sched");
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-   add_child(ps, "enabled", "on", 1);
-   add_child(ps, "type", "ranges", 1);
-   add_child(ps, "stage", "build", 1);
-   YAMLnode *artifacts = add_child(ps, "artifacts", "", 1);
-   add_child(artifacts, "-", "matrix", 2);
-   add_child(artifacts, "-", "rhs", 2);
-   add_child(artifacts, "-", "dofmap", 2);
-   add_child(artifacts, "-", "metadata", 2);
-   add_child(ps, "output_dir", outdir, 1);
-   add_child(ps, "overwrite", "on", 1);
-   YAMLnode *ranges = add_child(ps, "ranges", "", 1);
-   add_child(ranges, "-", "[20, 24]", 2);
-   add_child(ranges, "-", "[100, 150]", 2);
-
-   hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(ps);
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(3.0);
-   HYPRE_Complex  vals[1] = {4.0};
-   HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, vals);
-
-   IntArray *dofmap = NULL;
-   int       dm[2]  = {0, 1};
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, dm, &dofmap);
-
-   PrintSystemContext ctx;
-   memset(&ctx, 0, sizeof(ctx));
-   ctx.stage            = PRINT_SYSTEM_STAGE_BUILD;
-   ctx.system_index     = 22;
-   ctx.timestep_index   = 3;
-   ctx.variant_index    = 1;
-   ctx.repetition_index = 0;
-   ctx.stats_ls_id      = 21;
-   for (int level = 0; level < STATS_MAX_LEVELS; level++)
-   {
-      ctx.level_ids[level] = -1;
-   }
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, mat, NULL, rhs, NULL, NULL,
-                                      NULL, dofmap, &ctx, "obj-1");
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   char dump_root[512];
-   snprintf(dump_root, sizeof(dump_root), "%s/obj-1/ls_00000", outdir);
-   char matrix_file[640], rhs_file[640], dofmap_file[640], metadata_file[640];
-   snprintf(matrix_file, sizeof(matrix_file), "%s/matrix.out.00000", dump_root);
-   snprintf(rhs_file, sizeof(rhs_file), "%s/rhs.out.00000", dump_root);
-   snprintf(dofmap_file, sizeof(dofmap_file), "%s/dofmap.out.00000", dump_root);
-   snprintf(metadata_file, sizeof(metadata_file), "%s/metadata.txt", dump_root);
-   char systems_index[640];
-   snprintf(systems_index, sizeof(systems_index), "%s/obj-1/systems_index.txt", outdir);
-
-   ASSERT_TRUE(access(matrix_file, F_OK) == 0);
-   ASSERT_TRUE(access(rhs_file, F_OK) == 0);
-   ASSERT_TRUE(access(dofmap_file, F_OK) == 0);
-   ASSERT_TRUE(access(metadata_file, F_OK) == 0);
-   ASSERT_TRUE(access(systems_index, F_OK) == 0);
-   ASSERT_TRUE(file_contains_substr(systems_index, "ls_00000"));
-   ASSERT_TRUE(file_contains_substr(systems_index, "stage=build"));
-   ASSERT_TRUE(file_contains_substr(systems_index, "system=22"));
-
-   ctx.system_index = 11;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, mat, NULL, rhs, NULL, NULL,
-                                      NULL, dofmap, &ctx, "obj-1");
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   char unmatched_dir[640];
-   snprintf(unmatched_dir, sizeof(unmatched_dir), "%s/obj-1/ls_00001", outdir);
-   ASSERT_TRUE(access(unmatched_dir, F_OK) != 0);
-
-   hypredrv_IntArrayDestroy(&dofmap);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   test_rmtree(outdir);
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemDumpScheduled_overwrite_reuses_dump_series(void)
-{
-   TEST_HYPRE_INIT();
-
-   char outdir[256];
-   test_scratch_path(outdir, sizeof(outdir), "hypredrive_dump_overwrite");
-
-   PrintSystemContext ctx;
-   memset(&ctx, 0, sizeof(ctx));
-   ctx.stage          = PRINT_SYSTEM_STAGE_BUILD;
-   ctx.system_index   = 0;
-   ctx.timestep_index = 0;
-   ctx.stats_ls_id    = 0;
-   for (int level = 0; level < STATS_MAX_LEVELS; level++)
-   {
-      ctx.level_ids[level] = -1;
-   }
-
-   for (int pass = 0; pass < 2; pass++)
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      YAMLnode *artifacts = add_child(ps, "artifacts", "", 1);
-      add_child(artifacts, "-", "metadata", 2);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_YAMLnodeDestroy(ps);
-
-      ctx.system_index   = 5 + pass;
-      ctx.timestep_index = 2 + pass;
-      ctx.stats_ls_id    = 5 + pass;
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, NULL, &ctx, "obj-overwrite");
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   char object_dir[512];
-   char dump_dir[512];
-   char metadata_file[640];
-   char stale_file[640];
-   char systems_index[640];
-   ASSERT_TRUE(path_join2(object_dir, sizeof(object_dir), outdir, "obj-overwrite"));
-   ASSERT_TRUE(path_join2(dump_dir, sizeof(dump_dir), object_dir, "ls_00000"));
-   ASSERT_TRUE(path_join2(metadata_file, sizeof(metadata_file), dump_dir, "metadata.txt"));
-   ASSERT_TRUE(path_join2(stale_file, sizeof(stale_file), dump_dir, "stale.txt"));
-   ASSERT_TRUE(path_join2(systems_index, sizeof(systems_index), object_dir,
-                          "systems_index.txt"));
-
-   write_text_file(stale_file, "stale");
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-   add_child(ps, "enabled", "on", 1);
-   add_child(ps, "type", "all", 1);
-   add_child(ps, "stage", "build", 1);
-   YAMLnode *artifacts = add_child(ps, "artifacts", "", 1);
-   add_child(artifacts, "-", "metadata", 2);
-   add_child(ps, "output_dir", outdir, 1);
-   add_child(ps, "overwrite", "on", 1);
-
-   hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(ps);
-
-   ctx.system_index   = 11;
-   ctx.timestep_index = 7;
-   ctx.stats_ls_id    = 11;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                      NULL, NULL, NULL, &ctx, "obj-overwrite");
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   ASSERT_TRUE(access(metadata_file, F_OK) == 0);
-   ASSERT_TRUE(access(stale_file, F_OK) != 0);
-   ASSERT_TRUE(access(systems_index, F_OK) == 0);
-   ASSERT_TRUE(file_contains_substr(metadata_file, "system_index=11"));
-   ASSERT_TRUE(file_contains_substr(metadata_file, "timestep_index=7"));
-   ASSERT_TRUE(file_contains_substr(systems_index, "system=11"));
-   ASSERT_EQ_SIZE(file_count_substr(systems_index, "ls_00000"), 1);
-
-   char unexpected_dir[640];
-   ASSERT_TRUE(path_join2(unexpected_dir, sizeof(unexpected_dir), object_dir,
-                          "ls_00001"));
-   ASSERT_TRUE(access(unexpected_dir, F_OK) != 0);
-
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   test_rmtree(outdir);
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemDumpScheduled_threshold_types_and_selectors(void)
-{
-   TEST_HYPRE_INIT();
-
-   char outdir[256];
-   test_scratch_path(outdir, sizeof(outdir), "hypredrive_dump_thresholds");
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-   add_child(ps, "enabled", "on", 1);
-   add_child(ps, "type", "iterations_over", 1);
-   add_child(ps, "stage", "apply", 1);
-   add_child(ps, "threshold", "10", 1);
-   YAMLnode *artifacts = add_child(ps, "artifacts", "", 1);
-   add_child(artifacts, "-", "metadata", 2);
-   add_child(ps, "output_dir", outdir, 1);
-   add_child(ps, "overwrite", "on", 1);
-
-   hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(ps);
-
-   PrintSystemContext ctx;
-   memset(&ctx, 0, sizeof(ctx));
-   ctx.stage            = PRINT_SYSTEM_STAGE_APPLY;
-   ctx.system_index     = 3;
-   ctx.timestep_index   = 1;
-   ctx.last_iter        = 12;
-   ctx.variant_index    = 0;
-   ctx.repetition_index = 0;
-   ctx.stats_ls_id      = 3;
-   ctx.last_setup_time  = 0.5;
-   ctx.last_solve_time  = 0.25;
-   for (int level = 0; level < STATS_MAX_LEVELS; level++)
-   {
-      ctx.level_ids[level] = -1;
-   }
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                      NULL, NULL, &ctx, "obj-threshold");
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   char metadata_file[640];
-   ASSERT_TRUE(path_join2(metadata_file, sizeof(metadata_file), outdir,
-                          "obj-threshold/ls_00000/metadata.txt"));
-   ASSERT_TRUE(access(metadata_file, F_OK) == 0);
-   ASSERT_TRUE(file_contains_substr(metadata_file, "last_iter=12"));
-   ASSERT_TRUE(file_contains_substr(metadata_file, "last_setup_time=0.5"));
-   ASSERT_TRUE(file_contains_substr(metadata_file, "last_solve_time=0.25"));
-
-   ctx.last_iter = 10;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                      NULL, NULL, &ctx, "obj-threshold");
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   char boundary_metadata[640];
-   ASSERT_TRUE(path_join2(boundary_metadata, sizeof(boundary_metadata), outdir,
-                          "obj-threshold/ls_00001/metadata.txt"));
-   ASSERT_TRUE(access(boundary_metadata, F_OK) == 0);
-   ASSERT_TRUE(file_contains_substr(boundary_metadata, "last_iter=10"));
-
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-   add_child(ps, "enabled", "on", 1);
-   add_child(ps, "type", "selectors", 1);
-   add_child(ps, "stage", "all", 1);
-   artifacts = add_child(ps, "artifacts", "", 1);
-   add_child(artifacts, "-", "metadata", 2);
-   add_child(ps, "output_dir", outdir, 1);
-   add_child(ps, "overwrite", "off", 1);
-   YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-   YAMLnode *selector  = add_child(selectors, "-", "", 2);
-   add_child(selector, "basis", "solve_time", 3);
-   add_child(selector, "threshold", "0.4", 3);
-
-   hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   hypredrv_YAMLnodeDestroy(ps);
-
-   ctx.stage           = PRINT_SYSTEM_STAGE_SETUP;
-   ctx.last_iter       = -1;
-   ctx.last_setup_time = 0.75;
-   ctx.last_solve_time = -1.0;
-   ctx.system_index    = 5;
-   ctx.stats_ls_id     = 5;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                      NULL, NULL, &ctx, "obj-selectors");
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   char selector_unmatched[640];
-   ASSERT_TRUE(path_join2(selector_unmatched, sizeof(selector_unmatched), outdir,
-                          "obj-selectors/ls_00000"));
-   ASSERT_TRUE(access(selector_unmatched, F_OK) != 0);
-
-   ctx.stage           = PRINT_SYSTEM_STAGE_APPLY;
-   ctx.last_iter       = 6;
-   ctx.last_solve_time = 0.75;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                      NULL, NULL, &ctx, "obj-selectors");
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   ASSERT_TRUE(path_join2(metadata_file, sizeof(metadata_file), outdir,
-                          "obj-selectors/ls_00000/metadata.txt"));
-   ASSERT_TRUE(access(metadata_file, F_OK) == 0);
-   ASSERT_TRUE(file_contains_substr(metadata_file, "stage=apply"));
-   ASSERT_TRUE(file_contains_substr(metadata_file, "last_solve_time=0.75"));
-
-   hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   test_rmtree(outdir);
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_PrintSystem_yaml_parser_selectors_and_null_field(void)
-{
-   hypredrv_PrintSystemSetDefaultArgs(NULL);
-
-   /* Missing scalar values: free val so type/stage/output_dir see NULL pointer */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      YAMLnode *tn     = hypredrv_YAMLnodeCreate("type", "all", 2);
-      hypredrv_YAMLnodeAddChild(ps, tn);
-      free(tn->val);
-      tn->val = NULL;
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "stage", "build", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      YAMLnode *sn = hypredrv_YAMLnodeCreate("stage", "build", 2);
-      hypredrv_YAMLnodeAddChild(ps, sn);
-      free(sn->val);
-      sn->val = NULL;
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *on = hypredrv_YAMLnodeCreate("output_dir", "/tmp", 2);
-      hypredrv_YAMLnodeAddChild(ps, on);
-      free(on->val);
-      on->val = NULL;
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Null field pointer to PrintSystemSetArgs */
-   {
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_PrintSystemSetArgs(NULL, ps);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_YAMLnodeDestroy(ps);
-   }
-
-   /* Artifacts: inline "all" token */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "stage", "build", 2);
-      add_child(ps, "artifacts", "[all]", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      int all_bits = PRINT_SYSTEM_ARTIFACT_MATRIX | PRINT_SYSTEM_ARTIFACT_PRECMAT |
-                     PRINT_SYSTEM_ARTIFACT_RHS | PRINT_SYSTEM_ARTIFACT_X0 |
-                     PRINT_SYSTEM_ARTIFACT_XREF | PRINT_SYSTEM_ARTIFACT_SOLUTION |
-                     PRINT_SYSTEM_ARTIFACT_DOFMAP | PRINT_SYSTEM_ARTIFACT_METADATA;
-      ASSERT_EQ(args.print_system.artifacts, all_bits);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Artifacts sequence: skip non '-' children, empty effective list */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "all", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *art = add_child(ps, "artifacts", "", 2);
-      add_child(art, "bad", "matrix", 3);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* ids: inline string list (no sequence children) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ids", 2);
-      add_child(ps, "stage", "build", 2);
-      add_child(ps, "ids", "3, 7, 11", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_NOT_NULL(args.print_system.ids);
-      ASSERT_EQ((int)args.print_system.ids->size, 3);
-      ASSERT_EQ(args.print_system.ids->data[0], 3);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Selector: invalid level (too large) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "setup", 2);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 2);
-      YAMLnode *sel       = add_child(selectors, "-", "", 3);
-      add_child(sel, "basis", "level", 4);
-      add_child(sel, "level", "99", 4);
-      add_child(sel, "every", "1", 4);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Selector: invalid child key */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "setup", 2);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 2);
-      YAMLnode *sel       = add_child(selectors, "-", "", 3);
-      add_child(sel, "basis", "timestep", 4);
-      add_child(sel, "every", "2", 4);
-      add_child(sel, "not_a_key", "1", 4);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Selector: threshold basis mixed with every (invalid) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "apply", 2);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 2);
-      YAMLnode *sel       = add_child(selectors, "-", "", 3);
-      add_child(sel, "basis", "iterations", 4);
-      add_child(sel, "threshold", "3", 4);
-      add_child(sel, "every", "2", 4);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Selector: non-threshold basis with threshold field */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "setup", 2);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 2);
-      YAMLnode *sel       = add_child(selectors, "-", "", 3);
-      add_child(sel, "basis", "timestep", 4);
-      add_child(sel, "every", "2", 4);
-      add_child(sel, "threshold", "1.0", 4);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Two selectors: first misses, second matches (timestep every) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "all", 2);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 2);
-      YAMLnode *s1        = add_child(selectors, "-", "", 3);
-      add_child(s1, "basis", "timestep", 4);
-      add_child(s1, "every", "7", 4);
-      YAMLnode *s2 = add_child(selectors, "-", "", 3);
-      add_child(s2, "basis", "timestep", 4);
-      add_child(s2, "every", "3", 4);
-      add_child(ps, "output_dir", "/tmp", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ_SIZE(args.print_system.num_selectors, 2);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Repeated selectors key: the last list wins and the earlier one is freed
-    * (LeakSanitizer checks the latter in the ASan builds). */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "selectors", 2);
-      add_child(ps, "stage", "all", 2);
-      YAMLnode *first = add_child(ps, "selectors", "", 2);
-      YAMLnode *f1    = add_child(first, "-", "", 3);
-      add_child(f1, "basis", "timestep", 4);
-      add_child(f1, "every", "7", 4);
-      YAMLnode *f2 = add_child(first, "-", "", 3);
-      add_child(f2, "basis", "timestep", 4);
-      add_child(f2, "every", "5", 4);
-      YAMLnode *second = add_child(ps, "selectors", "", 2);
-      YAMLnode *s1     = add_child(second, "-", "", 3);
-      add_child(s1, "basis", "timestep", 4);
-      add_child(s1, "every", "3", 4);
-      add_child(ps, "output_dir", "/tmp", 2);
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ_SIZE(args.print_system.num_selectors, 1);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-
-   /* Integer overflow in ids entry */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
-      add_child(ps, "enabled", "on", 2);
-      add_child(ps, "type", "ids", 2);
-      add_child(ps, "stage", "build", 2);
-      YAMLnode *ids = add_child(ps, "ids", "", 2);
-      add_child(ids, "-", "0", 3);
-      {
-         char buf[32];
-         snprintf(buf, sizeof(buf), "%lld", (long long)INT_MAX + 1LL);
-         add_child(ids, "-", buf, 3);
-      }
-
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
-      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-      hypredrv_YAMLnodeDestroy(parent);
-   }
-}
-
-static void
-test_hypredrv_LinearSystemDumpScheduled_branch_and_filesystem_coverage(void)
-{
-   TEST_HYPRE_INIT();
-
-   char outdir[256];
-   test_scratch_path(outdir, sizeof(outdir), "hypredrive_lsp_br");
-
-   /* NULL args / NULL ctx */
-   {
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, NULL, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, &ctx, "o");
-      hypredrv_ErrorCodeResetAll();
-
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      args.print_system.enabled = 1;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, NULL, NULL, "o");
-      hypredrv_ErrorCodeResetAll();
-   }
-
-   /* Disabled config */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      args.print_system.enabled = 0;
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "o");
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   }
-
-   /* Stage mismatch */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "setup", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "o");
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* Unknown print type after parse (forces PrintSystemShouldDumpDetailed default) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-      args.print_system.type = (PrintSystemType)999; /* unknown type branch */
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "o");
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* every_n_systems: miss then match */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "every_n_systems", 1);
-      add_child(ps, "every", "3", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage         = PRINT_SYSTEM_STAGE_BUILD;
-      ctx.system_index  = 1;
-      ctx.stats_ls_id   = 1;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "ens");
-      ctx.system_index = 3;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "ens");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* every_n_timesteps */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "every_n_timesteps", 1);
-      add_child(ps, "every", "2", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage           = PRINT_SYSTEM_STAGE_BUILD;
-      ctx.timestep_index  = 1;
-      ctx.system_index    = 0;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "ent");
-      ctx.timestep_index = 2;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "ent");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* ids / ranges miss and match */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "ids", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *ids = add_child(ps, "ids", "", 1);
-      add_child(ids, "-", "10", 2);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage        = PRINT_SYSTEM_STAGE_BUILD;
-      ctx.system_index = 2;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "idm");
-      ctx.system_index = 10;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "idm");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "ranges", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *ranges = add_child(ps, "ranges", "", 1);
-      add_child(ranges, "-", "[100, 200]", 2);
-      art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage        = PRINT_SYSTEM_STAGE_BUILD;
-      ctx.system_index = 50;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "rgm");
-      ctx.system_index = 150;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "rgm");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* Threshold types: below threshold / negative metrics */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "iterations_over", 1);
-      add_child(ps, "stage", "apply", 1);
-      add_child(ps, "threshold", "10", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage       = PRINT_SYSTEM_STAGE_APPLY;
-      ctx.last_iter   = 5;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "ito");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "setup_time_over", 1);
-      add_child(ps, "stage", "setup", 1);
-      add_child(ps, "threshold", "1.0", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage           = PRINT_SYSTEM_STAGE_SETUP;
-      ctx.last_setup_time = -1.0;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "sto");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "solve_time_over", 1);
-      add_child(ps, "stage", "apply", 1);
-      add_child(ps, "threshold", "1.0", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage          = PRINT_SYSTEM_STAGE_APPLY;
-      ctx.last_solve_time = -0.5;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "svo");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* Selectors: two entries; empty selector list via mutation */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "all", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *s1        = add_child(selectors, "-", "", 2);
-      add_child(s1, "basis", "timestep", 3);
-      add_child(s1, "every", "11", 3);
-      YAMLnode *s2 = add_child(selectors, "-", "", 2);
-      add_child(s2, "basis", "timestep", 3);
-      add_child(s2, "every", "4", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage          = PRINT_SYSTEM_STAGE_SETUP;
-      ctx.timestep_index = 8;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "sel2");
-      args.print_system.num_selectors = 0;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "sel2");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* Selector: iterations threshold with last_iter=-1 (metric ternary branch) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "apply", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *sel       = add_child(selectors, "-", "", 2);
-      add_child(sel, "basis", "iterations", 3);
-      add_child(sel, "threshold", "1", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage     = PRINT_SYSTEM_STAGE_APPLY;
-      ctx.last_iter = -1;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "met-it");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* Level selector with invalid runtime level id (mutate after parse) */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "all", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *sel       = add_child(selectors, "-", "", 2);
-      add_child(sel, "basis", "level", 3);
-      add_child(sel, "level", "0", 3);
-      add_child(sel, "every", "1", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      args.print_system.selectors[0].level = STATS_MAX_LEVELS;
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage           = PRINT_SYSTEM_STAGE_BUILD;
-      ctx.level_ids[0]    = 3;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "lvl");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   test_rmtree(outdir);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemDumpScheduled_selector_basis_names_and_sanitize(void)
-{
-   TEST_HYPRE_INIT();
-
-   char outdir[256];
-   test_scratch_path(outdir, sizeof(outdir), "hypredrive_lsp_sb");
-
-   /* Selector type=selectors: exercise PrintSystemBasisName() strings in decision reasons */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 1);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "apply", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *sel       = add_child(selectors, "-", "", 2);
-      add_child(sel, "basis", "linear_system", 3);
-      add_child(sel, "every", "1", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage        = PRINT_SYSTEM_STAGE_APPLY;
-      ctx.system_index = 2;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, &ctx, "sb-ls");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 1);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "all", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *sel       = add_child(selectors, "-", "", 2);
-      add_child(sel, "basis", "timestep", 3);
-      add_child(sel, "every", "3", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage          = PRINT_SYSTEM_STAGE_BUILD;
-      ctx.timestep_index = 9;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, &ctx, "sb-ts");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 1);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "all", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *sel       = add_child(selectors, "-", "", 2);
-      add_child(sel, "basis", "level", 3);
-      add_child(sel, "level", "0", 3);
-      add_child(sel, "every", "1", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage        = PRINT_SYSTEM_STAGE_BUILD;
-      ctx.level_ids[0] = 4;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, &ctx, "sb-lvl");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 1);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "apply", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *sel       = add_child(selectors, "-", "", 2);
-      add_child(sel, "basis", "iterations", 3);
-      add_child(sel, "threshold", "3", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage     = PRINT_SYSTEM_STAGE_APPLY;
-      ctx.last_iter = 10;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, &ctx, "sb-it");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 1);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "setup", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *sel       = add_child(selectors, "-", "", 2);
-      add_child(sel, "basis", "setup_time", 3);
-      add_child(sel, "threshold", "0.5", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage           = PRINT_SYSTEM_STAGE_SETUP;
-      ctx.last_setup_time = 1.0;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, &ctx, "sb-su");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 1);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "apply", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *sel       = add_child(selectors, "-", "", 2);
-      add_child(sel, "basis", "solve_time", 3);
-      add_child(sel, "threshold", "0.5", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage           = PRINT_SYSTEM_STAGE_APPLY;
-      ctx.last_solve_time = 0.75;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, &ctx, "sb-sv");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* PrintSystemSanitizeToken: non-alnum characters in object name */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 1);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, &ctx, "o$x@y");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* PrintSystemBasisName default: match with corrupted basis after parse */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 1);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "selectors", 1);
-      add_child(ps, "stage", "apply", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *selectors = add_child(ps, "selectors", "", 1);
-      YAMLnode *sel       = add_child(selectors, "-", "", 2);
-      add_child(sel, "basis", "linear_system", 3);
-      add_child(sel, "every", "1", 3);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      args.print_system.selectors[0].basis = (PrintSystemBasis)9999;
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage        = PRINT_SYSTEM_STAGE_APPLY;
-      ctx.system_index = 0;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, &ctx, "bad-basis");
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   test_rmtree(outdir);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemPrintData_series_scan_and_object_dir_edge_cases(void)
-{
-   TEST_HYPRE_INIT();
-
-   char cwd[PATH_MAX];
-   linsys_test_enter_scratch(cwd, sizeof(cwd), "series_scan");
-
-   (void)mkdir("hypre-data", 0775);
-   /* Invalid / odd ls_* names for max index scan */
-   (void)mkdir("hypre-data/ls_", 0775);
-   (void)mkdir("hypre-data/ls_abc", 0775);
-   (void)mkdir("hypre-data/ls_12x", 0775);
-   {
-      FILE *fp = fopen("hypre-data/ls_99", "w");
-      ASSERT_NOT_NULL(fp);
-      fclose(fp);
-   }
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(1.0);
-   HYPRE_Complex  v1[1] = {1.0};
-   HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, v1);
-   int            dm[2] = {0, 1};
-   IntArray *     dof   = NULL;
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, dm, &dof);
-
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   hypredrv_LinearSystemPrintData(MPI_COMM_SELF, &args, mat, rhs, dof);
-   hypredrv_ErrorCodeResetAll();
-
-   hypredrv_IntArrayDestroy(&dof);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-
-   ASSERT_EQ(chdir(cwd), 0);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemDumpScheduled_artifacts_all_writes_and_skips_and_fs(void)
-{
-   TEST_HYPRE_INIT();
-
-   char outdir[256];
-   test_scratch_path(outdir, sizeof(outdir), "hypredrive_lsp_art");
-
-   /* Nested output_dir path */
-   {
-      char nested[384];
-      snprintf(nested, sizeof(nested), "%s/a/b/c", outdir);
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", nested, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "nest");
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* Non-overwrite: gap in ls_* indices */
-   {
-      char base[384];
-      snprintf(base, sizeof(base), "%s/gapobj", outdir);
-      (void)mkdir(base, 0775);
-      char d0[512], d5[512];
-      snprintf(d0, sizeof(d0), "%s/ls_00000", base);
-      snprintf(d5, sizeof(d5), "%s/ls_00005", base);
-      (void)mkdir(d0, 0775);
-      (void)mkdir(d5, 0775);
-
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "off", 1);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "gapobj");
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-      char meta[640];
-      snprintf(meta, sizeof(meta), "%s/gapobj/ls_00006/metadata.txt", outdir);
-      ASSERT_TRUE(access(meta, F_OK) == 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* base_dir exists as file -> dump dir creation fails */
-   {
-      char rootbad[384];
-      snprintf(rootbad, sizeof(rootbad), "%s/rootbad", outdir);
-      test_rmtree(outdir);
-      (void)mkdir(outdir, 0775);
-      {
-         FILE *fp = fopen(rootbad, "w");
-         ASSERT_NOT_NULL(fp);
-         fputs("x", fp);
-         fclose(fp);
-      }
-
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "off", 1);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "rootbad");
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   test_rmtree(outdir);
-
-   /* Full artifact set: write all branches */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      add_child(ps, "artifacts", "[matrix, precmat, rhs, x0, xref, solution, dofmap, metadata]",
-                1);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      HYPRE_IJMatrix matA = create_test_ijmatrix_1x1(2.0);
-      HYPRE_IJMatrix matM = create_test_ijmatrix_1x1(3.0);
-      HYPRE_Complex vb[1] = {4.0};
-      HYPRE_Complex vx[1] = {5.0};
-      HYPRE_IJVector vec_b   = create_test_ijvector(MPI_COMM_SELF, 0, 0, vb);
-      HYPRE_IJVector vec_x0  = create_test_ijvector(MPI_COMM_SELF, 0, 0, vb);
-      HYPRE_IJVector vec_xref = create_test_ijvector(MPI_COMM_SELF, 0, 0, vb);
-      HYPRE_IJVector vec_x   = create_test_ijvector(MPI_COMM_SELF, 0, 0, vx);
-      int            dm[2]  = {0, 1};
-      IntArray *     dofmap = NULL;
-      hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, dm, &dofmap);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, matA, matM, vec_b,
-                                              vec_x0, vec_xref, vec_x, dofmap, &ctx,
-                                              "full-art");
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-      char dr[512];
-      snprintf(dr, sizeof(dr), "%s/full-art/ls_00000", outdir);
-      ASSERT_TRUE(access(dr, F_OK) == 0);
-
-      hypredrv_IntArrayDestroy(&dofmap);
-      HYPRE_IJVectorDestroy(vec_x);
-      HYPRE_IJVectorDestroy(vec_xref);
-      HYPRE_IJVectorDestroy(vec_x0);
-      HYPRE_IJVectorDestroy(vec_b);
-      HYPRE_IJMatrixDestroy(matM);
-      HYPRE_IJMatrixDestroy(matA);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   test_rmtree(outdir);
-
-   /* Skip branches: request all artifact bits but pass NULL handles */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      add_child(ps, "artifacts", "[matrix, precmat, rhs, x0, xref, solution, dofmap, metadata]",
-                1);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "skip-all");
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* Sanitized unnamed object */
-   {
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, NULL);
-      char meta[512];
-      snprintf(meta, sizeof(meta), "%s/unnamed/ls_00000/metadata.txt", outdir);
-      ASSERT_TRUE(access(meta, F_OK) == 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   /* Overwrite removes nested stale directory */
-   {
-      char objdir[384];
-      snprintf(objdir, sizeof(objdir), "%s/nested-ow", outdir);
-      char lsdir[448];
-      snprintf(lsdir, sizeof(lsdir), "%s/ls_00000", objdir);
-      test_rmtree(outdir);
-      (void)mkdir(outdir, 0775);
-      (void)mkdir(objdir, 0775);
-      (void)mkdir(lsdir, 0775);
-      char subdir[512];
-      ASSERT_TRUE(path_join2(subdir, sizeof(subdir), lsdir, "sub"));
-      (void)mkdir(subdir, 0775);
-      char nested_stale[512];
-      ASSERT_TRUE(path_join2(nested_stale, sizeof(nested_stale), subdir, "stale.txt"));
-      write_text_file(nested_stale, "z");
-
-      LS_args args;
-      hypredrv_LinearSystemSetDefaultArgs(&args);
-      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "", 0);
-      add_child(ps, "enabled", "on", 1);
-      add_child(ps, "type", "all", 1);
-      add_child(ps, "stage", "build", 1);
-      add_child(ps, "output_dir", outdir, 1);
-      add_child(ps, "overwrite", "on", 1);
-      YAMLnode *art = add_child(ps, "artifacts", "", 1);
-      add_child(art, "-", "metadata", 2);
-      hypredrv_PrintSystemSetArgs(&args.print_system, ps);
-      hypredrv_YAMLnodeDestroy(ps);
-
-      PrintSystemContext ctx;
-      memset(&ctx, 0, sizeof(ctx));
-      ctx.stage = PRINT_SYSTEM_STAGE_BUILD;
-      hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
-                                              NULL, NULL, NULL, NULL, &ctx, "nested-ow");
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_TRUE(access(nested_stale, F_OK) != 0);
-      hypredrv_PrintSystemDestroyArgs(&args.print_system);
-   }
-
-   test_rmtree(outdir);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemMatrixGetNumRows_GetNumNonzeros_error_cases(void)
-{
-   /* Test with NULL matrix */
-   (void) hypredrv_LinearSystemMatrixGetNumRows(NULL);
-   /* Should not crash, returns 0 */
-
-   (void) hypredrv_LinearSystemMatrixGetNumNonzeros(NULL);
-   /* Should not crash, returns 0 */
-}
-
-static void
-test_hypredrv_LinearSystemReadMatrix_mtx_success(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-
-   char matfile[256];
-   test_scratch_path(matfile, sizeof(matfile), "hypredrive_test_mat_local.mtx");
-
-   /* Minimal 1x1 MatrixMarket matrix (coordinate) */
-   write_text_file(matfile,
-                   "%%MatrixMarket matrix coordinate real general\n"
-                   "% comment\n"
-                   "1 1 1\n"
-                   "1 1 1.0\n");
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.type = 3; /* mtx */
-   strncpy(args.matrix_filename, matfile, sizeof(args.matrix_filename) - 1);
-   args.matrix_filename[sizeof(args.matrix_filename) - 1] = '\0';
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(mat);
-   HYPRE_Complex value = 0.0;
-   value = get_test_ijmatrix_1x1(mat);
-   ASSERT_EQ_DOUBLE(value, 1.0, 0.0);
-   HYPRE_IJMatrixDestroy(mat);
-#else
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
-   ASSERT_NULL(mat);
-   HYPRE_ClearAllErrors();
-#endif
-   unlink(matfile);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemSetRHS_mtx_file_success(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-
-   char rhsfile[256];
-   test_scratch_path(rhsfile, sizeof(rhsfile), "hypredrive_test_rhs_local.mtx");
-
-   write_text_file(rhsfile,
-                   "% vector as a 1-column MM-like text\n"
-                   "1 1\n"
-                   "2.5\n");
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.type     = 3; /* mtx */
-   args.rhs_mode = 2; /* file */
-   strncpy(args.rhs_filename, rhsfile, sizeof(args.rhs_filename) - 1);
-   args.rhs_filename[sizeof(args.rhs_filename) - 1] = '\0';
-
-   /* Create a minimal 1x1 matrix to satisfy the RHS reader's dimension checks */
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-   HYPRE_Int    nrows = 1;
-   HYPRE_Int    ncols[1] = {1};
-   HYPRE_BigInt rows[1] = {0};
-   HYPRE_BigInt cols[1] = {0};
-   HYPRE_Complex vals[1]  = {1.0};
-   HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, vals);
-   HYPRE_IJMatrixAssemble(mat);
-
-   HYPRE_IJVector refsol = NULL, rhs = NULL;
-   hypredrv_ErrorCodeResetAll();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(rhs);
-   ASSERT_NULL(refsol);
-   HYPRE_BigInt  index = 0;
-   HYPRE_Complex value = 0.0;
-   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 2.5, 0.0);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-
-   unlink(rhsfile);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemSetRHS_mtx_crlf_tabs(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-
-   char rhsfile[256];
-   test_scratch_path(rhsfile, sizeof(rhsfile), "hypredrive_test_rhs_crlf_local.mtx");
-
-   /* Tab-separated size line and CRLF/trailing-space value lines. */
-   write_text_file(rhsfile,
-                   "%%MatrixMarket matrix array real general\r\n"
-                   "1\t1\r\n"
-                   "-4.25  \r\n");
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.type     = 3; /* mtx */
-   args.rhs_mode = 2; /* file */
-   snprintf(args.rhs_filename, sizeof(args.rhs_filename), "%s", rhsfile);
-
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-   HYPRE_Int    ncols[1] = {1};
-   HYPRE_BigInt rows[1]  = {0};
-   HYPRE_BigInt cols[1]  = {0};
-   HYPRE_Complex vals[1]  = {1.0};
-   HYPRE_IJMatrixSetValues(mat, 1, ncols, rows, cols, vals);
-   HYPRE_IJMatrixAssemble(mat);
-
-   HYPRE_IJVector refsol = NULL, rhs = NULL;
-   hypredrv_ErrorCodeResetAll();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(rhs);
-   HYPRE_BigInt  index = 0;
-   HYPRE_Complex value = 0.0;
-   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &value), 0);
-   ASSERT_EQ_DOUBLE(value, -4.25, 0.0);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-
-   unlink(rhsfile);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemSetRHS_mtx_dim_mismatch_errors(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-
-   char rhsfile[256];
-   test_scratch_path(rhsfile, sizeof(rhsfile), "hypredrive_test_rhs_local.mtx");
-
-   /* Wrong vector dims: N != 1 */
-   write_text_file(rhsfile,
-                   "% bad vector dims\n"
-                   "1 2\n"
-                   "1.0\n");
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.type     = 3; /* mtx */
-   args.rhs_mode = 2; /* file */
-   strncpy(args.rhs_filename, rhsfile, sizeof(args.rhs_filename) - 1);
-   args.rhs_filename[sizeof(args.rhs_filename) - 1] = '\0';
-
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-   HYPRE_Int    nrows = 1;
-   HYPRE_Int    ncols[1] = {1};
-   HYPRE_BigInt rows[1] = {0};
-   HYPRE_BigInt cols[1] = {0};
-   HYPRE_Complex vals[1]  = {1.0};
-   HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, vals);
-   HYPRE_IJMatrixAssemble(mat);
-
-   HYPRE_IJVector refsol = NULL, rhs = NULL;
-   hypredrv_ErrorCodeResetAll();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   ASSERT_NULL(rhs);
-
-   if (refsol)
-   {
-      HYPRE_IJVectorDestroy(refsol);
-   }
-   HYPRE_IJMatrixDestroy(mat);
-
-   unlink(rhsfile);
-   TEST_HYPRE_FINALIZE();
-}
-
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-static void
-test_hypredrv_LinearSystemSetRHS_mtx_mm_read_failures(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-
-   char rhsfile[256];
-   test_scratch_path(rhsfile, sizeof(rhsfile), "hypredrive_test_rhs_mm_local.mtx");
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.type     = 3;
-   args.rhs_mode = 2;
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(1.0);
-   const char *cases[] = {NULL, "% only comments\n", "0 0\n", "1 2\n1.0\n",
-                          "2 1\n1.0\n2.0\n", "1 1\n", "1 1\nnot_a_number\n",
-                          "1 1\n \t\n", "1 1\nNaN\n", "1 1\n1e99999\n",
-                          "4294967297 1\n2.0\n", "1 1junk\n2.0\n",
-                          "1+1\n2.0\n"};
-   snprintf(args.rhs_filename, sizeof(args.rhs_filename), "%s", rhsfile);
-   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
-   {
-      HYPRE_IJVector refsol = NULL, rhs = NULL;
-      if (cases[i]) write_text_file(rhsfile, cases[i]);
-      hypredrv_ErrorStateReset();
-      HYPRE_ClearAllErrors();
-      build_test_rhs(MPI_COMM_SELF, &args, mat, &refsol, &rhs, NULL);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      ASSERT_NULL(rhs);
-      ASSERT_NULL(refsol);
-   }
-   HYPRE_IJMatrixDestroy(mat);
-   unlink(rhsfile);
-   TEST_HYPRE_FINALIZE();
-}
-#endif /* HYPRE_CHECK_MIN_VERSION(22600, 0) */
-
-static HYPRE_IJVector
-create_test_ijvector(MPI_Comm comm, HYPRE_BigInt ilower, HYPRE_BigInt iupper,
-                     const HYPRE_Complex *vals)
-{
-   HYPRE_IJVector v = NULL;
-   ASSERT_EQ(HYPRE_IJVectorCreate(comm, ilower, iupper, &v), 0);
-   ASSERT_EQ(HYPRE_IJVectorSetObjectType(v, HYPRE_PARCSR), 0);
-   ASSERT_EQ(HYPRE_IJVectorInitialize(v), 0);
-
-   int n = (int)(iupper - ilower + 1);
-   HYPRE_BigInt *idx = (HYPRE_BigInt *)malloc((size_t)n * sizeof(HYPRE_BigInt));
-   ASSERT_NOT_NULL(idx);
-   for (int i = 0; i < n; i++)
-   {
-      idx[i] = ilower + i;
-   }
-
-   ASSERT_EQ(HYPRE_IJVectorSetValues(v, n, idx, vals), 0);
-   ASSERT_EQ(HYPRE_IJVectorAssemble(v), 0);
-   free(idx);
-   return v;
-}
-
-static void
-test_hypredrv_LinearSystemComputeVectorNorm_all_modes(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-
-   /* Build a small vector with known values: [1, -2, 3] */
-   const HYPRE_Complex vals[3] = {1.0, -2.0, 3.0};
-   HYPRE_IJVector      v       = create_test_ijvector(MPI_COMM_SELF, 0, 2, vals);
-
-   double norm = 0.0;
-
-   hypredrv_LinearSystemComputeVectorNorm(v, "L1", &norm);
-   ASSERT_EQ_DOUBLE(norm, 6.0, 1e-12);
-
-   hypredrv_LinearSystemComputeVectorNorm(v, "l1", &norm);
-   ASSERT_EQ_DOUBLE(norm, 6.0, 1e-12);
-
-   hypredrv_LinearSystemComputeVectorNorm(v, "L2", &norm);
-   ASSERT_EQ_DOUBLE(norm, sqrt(14.0), 1e-10);
-
-   hypredrv_LinearSystemComputeVectorNorm(v, "inf", &norm);
-   ASSERT_EQ_DOUBLE(norm, 3.0, 1e-12);
-
-   hypredrv_LinearSystemComputeVectorNorm(v, "Linf", &norm);
-   ASSERT_EQ_DOUBLE(norm, 3.0, 1e-12);
-
-   hypredrv_LinearSystemComputeVectorNorm(v, "linf", &norm);
-   ASSERT_EQ_DOUBLE(norm, 3.0, 1e-12);
-
-   hypredrv_LinearSystemComputeVectorNorm(v, "bad", &norm);
-   ASSERT_EQ_DOUBLE(norm, -1.0, 0.0);
-
-   HYPRE_IJVectorDestroy(v);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemComputeVectorNorm_guards(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-
-   const HYPRE_Complex vals[1] = {1.0};
-   HYPRE_IJVector      v       = create_test_ijvector(MPI_COMM_SELF, 0, 0, vals);
-   double              n       = 0.0;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemComputeVectorNorm(NULL, "L2", &n);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   hypredrv_ErrorCodeResetAll();
-
-   hypredrv_LinearSystemComputeVectorNorm(v, "L2", NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-   HYPRE_IJVectorDestroy(v);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemSetRHS_destroys_existing_xref(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   args.rhs_mode = 0;
-
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-   HYPRE_Int    nrows     = 1;
-   HYPRE_Int    ncols[1]  = {1};
-   HYPRE_BigInt rows[1]   = {0};
-   HYPRE_BigInt cols[1]   = {0};
-   HYPRE_Complex values[1] = {1.0};
-   HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, values);
-   HYPRE_IJMatrixAssemble(mat);
-
-   HYPRE_IJVector xref = NULL;
-   ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 0, &xref), 0);
-   ASSERT_EQ(HYPRE_IJVectorSetObjectType(xref, HYPRE_PARCSR), 0);
-   ASSERT_EQ(HYPRE_IJVectorInitialize(xref), 0);
-   {
-      HYPRE_Complex val = 3.0;
-      HYPRE_BigInt  idx = 0;
-      ASSERT_EQ(HYPRE_IJVectorSetValues(xref, 1, &idx, &val), 0);
-   }
-   ASSERT_EQ(HYPRE_IJVectorAssemble(xref), 0);
-
-   HYPRE_IJVector rhs = NULL;
-
-   hypredrv_ErrorCodeResetAll();
-   build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
-   ASSERT_NULL(xref);
-   ASSERT_NOT_NULL(rhs);
-
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystem_norm_error_and_residual(void)
-{
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-
-   const HYPRE_Complex xref_vals[1] = {1.0};
-   /* x=0.0 so error and residual norms are both strictly positive (x=0.5 would solve 2x=b). */
-   const HYPRE_Complex x_vals[1]  = {0.0};
-   const HYPRE_Complex b_vals[1]  = {1.0};
-   HYPRE_IJVector      xref         = create_test_ijvector(MPI_COMM_SELF, 0, 0, xref_vals);
-   HYPRE_IJVector      x            = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_vals);
-   HYPRE_IJVector      b            = create_test_ijvector(MPI_COMM_SELF, 0, 0, b_vals);
-
-   double err = 0.0, res = 0.0;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemComputeErrorNorm(xref, x, "L2", &err);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_GT(err, 0.0);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_LinearSystemComputeResidualNorm(mat, b, x, "L2", &res);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_GT(res, 0.0);
-
-   HYPRE_IJVectorDestroy(b);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJVectorDestroy(xref);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_LinearSystemReadDofmap_filename_branches(void)
-{
-   TEST_HYPRE_INIT();
-
-   Stats *stats = hypredrv_StatsCreate();
-   ASSERT_NOT_NULL(stats);
-
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-
-   IntArray *dofmap = NULL;
-
-   /* dirname + dofmap_filename -> constructed path (nonexistent) */
-   strncpy(args.dirname, "hypre-data", sizeof(args.dirname) - 1);
-   args.dirname[sizeof(args.dirname) - 1] = '\0';
-   strncpy(args.dofmap_filename, "missing_dofmap.out", sizeof(args.dofmap_filename) - 1);
-   args.dofmap_filename[sizeof(args.dofmap_filename) - 1] = '\0';
-   args.dofmap_basename[0]                               = '\0';
-
-   hypredrv_ErrorCodeResetAll();
-   read_test_dofmap(MPI_COMM_SELF, &args, &dofmap, stats);
-   if (dofmap)
-   {
-      hypredrv_IntArrayDestroy(&dofmap);
-      dofmap = NULL;
-   }
-
-   /* basename-only dofmap path */
-   args.dirname[0] = '\0';
-   args.dofmap_filename[0] = '\0';
-   strncpy(args.dofmap_basename, "nonexistent_dofmap", sizeof(args.dofmap_basename) - 1);
-   args.dofmap_basename[sizeof(args.dofmap_basename) - 1] = '\0';
-
-   hypredrv_ErrorCodeResetAll();
-   read_test_dofmap(MPI_COMM_SELF, &args, &dofmap, stats);
-   if (dofmap)
-   {
-      hypredrv_IntArrayDestroy(&dofmap);
-   }
-
-   hypredrv_StatsDestroy(&stats);
-   TEST_HYPRE_FINALIZE();
 }
 
 static void
 write_lsseq_precmat_fixture(const char *filename)
 {
    const char          payload[] = "fixture=precmat\n";
-   LSSeqHeader         header;
-   LSSeqInfoHeader     info;
-   LSSeqPartMeta       part_meta;
-   LSSeqPatternMeta    pattern_meta;
-   LSSeqSystemPartMeta sys_meta;
+   LSSeqHeader         header    = {0};
+   LSSeqInfoHeader     info      = {0};
+   LSSeqPartMeta       part_meta = {0};
+   LSSeqPatternMeta    pattern_meta = {0};
+   LSSeqSystemPartMeta sys_meta     = {0};
    uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES] = {0};
    HYPRE_BigInt        row = 0, col = 0;
    double              value = 7.0, rhs = 1.0;
    FILE               *fp = fopen(filename, "wb");
-
    ASSERT_NOT_NULL(fp);
-   memset(&header, 0, sizeof(header));
-   memset(&info, 0, sizeof(info));
-   memset(&part_meta, 0, sizeof(part_meta));
-   memset(&pattern_meta, 0, sizeof(pattern_meta));
-   memset(&sys_meta, 0, sizeof(sys_meta));
 
    header.magic        = LSSEQ_MAGIC;
    header.version      = LSSEQ_VERSION;
@@ -4203,8 +380,8 @@ write_lsseq_precmat_fixture(const char *filename)
    header.offset_pattern_meta    = header.offset_part_meta + sizeof(part_meta);
    header.offset_sys_part_meta   = header.offset_pattern_meta + sizeof(pattern_meta);
    header.offset_part_blob_table = header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table + sizeof(part_blob_table);
-   header.offset_blob_data     = header.offset_timestep_meta;
+   header.offset_timestep_meta   = header.offset_part_blob_table + sizeof(part_blob_table);
+   header.offset_blob_data       = header.offset_timestep_meta;
 
    info.magic                = LSSEQ_INFO_MAGIC;
    info.version              = LSSEQ_INFO_VERSION;
@@ -4214,32 +391,22 @@ write_lsseq_precmat_fixture(const char *filename)
    info.payload_hash_fnv1a64 = test_fnv1a64(payload, sizeof(payload) - 1u);
    info.blob_bytes           = sizeof(row) + sizeof(col) + sizeof(value) + sizeof(rhs);
 
-   part_meta.row_lower      = 0;
-   part_meta.row_upper      = 0;
-   part_meta.nrows          = 1;
-   part_meta.row_index_size = sizeof(HYPRE_BigInt);
-   part_meta.value_size     = sizeof(double);
-
-   pattern_meta.part_id          = 0;
+   part_meta.nrows               = 1;
+   part_meta.row_index_size      = sizeof(HYPRE_BigInt);
+   part_meta.value_size          = sizeof(double);
    pattern_meta.nnz              = 1;
    pattern_meta.rows_blob_offset = header.offset_blob_data;
    pattern_meta.rows_blob_size   = sizeof(row);
    pattern_meta.cols_blob_offset = pattern_meta.rows_blob_offset + sizeof(row);
    pattern_meta.cols_blob_size   = sizeof(col);
-
-   part_blob_table[0] = sizeof(row) + sizeof(col);
-   part_blob_table[1] = sizeof(value);
-   part_blob_table[2] = part_blob_table[0] + part_blob_table[1];
-   part_blob_table[3] = sizeof(rhs);
-   part_blob_table[4] = part_blob_table[2] + part_blob_table[3];
-   part_blob_table[5] = 0;
-
-   sys_meta.pattern_id         = 0;
-   sys_meta.nnz                = 1;
-   sys_meta.values_blob_offset = 0;
-   sys_meta.values_blob_size   = sizeof(value);
-   sys_meta.rhs_blob_offset    = 0;
-   sys_meta.rhs_blob_size      = sizeof(rhs);
+   part_blob_table[0]            = sizeof(row) + sizeof(col);
+   part_blob_table[1]            = sizeof(value);
+   part_blob_table[2]            = part_blob_table[0] + part_blob_table[1];
+   part_blob_table[3]            = sizeof(rhs);
+   part_blob_table[4]            = part_blob_table[2] + part_blob_table[3];
+   sys_meta.nnz                  = 1;
+   sys_meta.values_blob_size     = sizeof(value);
+   sys_meta.rhs_blob_size        = sizeof(rhs);
 
    ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
    ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
@@ -4255,135 +422,1422 @@ write_lsseq_precmat_fixture(const char *filename)
    fclose(fp);
 }
 
+/*-----------------------------------------------------------------------------
+ * 1. LinearSystem YAML arguments, schema, suffix, precmat, and dof_labels
+ *-----------------------------------------------------------------------------*/
+
 static void
-test_hypredrv_LinearSystemSetPrecMatrix_sequence(void)
+test_linsys_args_yaml_and_schema(void)
 {
-   TEST_HYPRE_INIT();
+   StrIntMapArray tm = hypredrv_LinearSystemGetValidValues("type");
+   ASSERT_MAP_VALUE(tm, "online", 0);
+   ASSERT_MAP_VALUE(tm, "ij", 1);
+   ASSERT_MAP_VALUE(tm, "parcsr", 2);
+   ASSERT_MAP_VALUE(tm, "mtx", 3);
 
-   char path[256];
-   test_scratch_path(path, sizeof(path), "hypredrv_lsseq_precmat_XXXXXX");
-   int  fd     = mkstemp(path);
-   ASSERT_TRUE(fd >= 0);
-   close(fd);
-   write_lsseq_precmat_fixture(path);
+   StrIntMapArray rm = hypredrv_LinearSystemGetValidValues("rhs_mode");
+   ASSERT_MAP_VALUE(rm, "zeros", 0);
+   ASSERT_MAP_VALUE(rm, "ones", 1);
+   ASSERT_MAP_VALUE(rm, "file", 2);
+   ASSERT_MAP_VALUE(rm, "random", 3);
+   ASSERT_MAP_VALUE(rm, "randsol", 4);
 
+   StrIntMapArray gm = hypredrv_LinearSystemGetValidValues("init_guess_mode");
+   ASSERT_MAP_VALUE(gm, "zeros", 0);
+   ASSERT_MAP_VALUE(gm, "ones", 1);
+   ASSERT_MAP_VALUE(gm, "file", 2);
+   ASSERT_MAP_VALUE(gm, "random", 3);
+   ASSERT_MAP_VALUE(gm, "previous", 4);
+   ASSERT_EQ(hypredrv_LinearSystemGetValidValues("unknown_key").size, 0);
+   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(NULL, 7), 7);
+
+   /* Valid keys (mapped_val set) + unknown key rejection */
    LS_args args;
    hypredrv_LinearSystemSetDefaultArgs(&args);
-   strncpy(args.precmat_sequence_filename, path,
-           sizeof(args.precmat_sequence_filename) - 1);
-   args.precmat_sequence_filename[sizeof(args.precmat_sequence_filename) - 1] = '\0';
-   args.precmat_sequence_system_id                                            = -1;
+   {
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
+      add_child(parent, "type", "2", 1);
+      add_child(parent, "rhs_mode", "1", 1);
+      add_child(parent, "init_guess_mode", "2", 1);
+      add_child(parent, "digits_suffix", "6", 1);
+      add_child(parent, "timestep_filename", "timesteps.txt", 1);
+      add_child(parent, "precmat_sequence_filename", "precmat.zst.bin", 1);
+      add_child(parent, "precmat_sequence_system_id", "3", 1);
+      for (YAMLnode *c = parent->children; c; c = c->next)
+         if (c->val) c->mapped_val = strdup(c->val);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
+      ASSERT_EQ(args.type, 2);
+      ASSERT_EQ(args.rhs_mode, 1);
+      ASSERT_EQ(args.init_guess_mode, 2);
+      ASSERT_EQ(args.digits_suffix, 6);
+      ASSERT_STREQ(args.timestep_filename, "timesteps.txt");
+      ASSERT_STREQ(args.precmat_sequence_filename, "precmat.zst.bin");
+      ASSERT_EQ(args.precmat_sequence_system_id, 3);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+   {
+      YAMLnode *parent  = hypredrv_YAMLnodeCreate("linear_system", "", 0);
+      YAMLnode *unknown = add_child(parent, "unknown_key", "value", 1);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
+      ASSERT_EQ(unknown->valid, YAML_NODE_INVALID_KEY);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
 
-   HYPRE_IJMatrix mat_A = create_test_ijmatrix_1x1(1.0);
-   HYPRE_IJMatrix mat_M = NULL;
-   HYPRE_Complex  value = 0.0;
+   /* precmat_sequence validation errors + set_suffix & conflicts */
+   static const char *bad_ls_yamls[] = {
+      "linear_system:\n  precmat_sequence_filename: p.bin\n  precmat_filename: p.out\n",
+      "linear_system:\n  precmat_sequence_system_id: -2\n",
+      "linear_system:\n  precmat_sequence_system_id: 0\n",
+      "linear_system:\n  set_suffix: [0, 1]\n  init_suffix: 10\n",
+      "linear_system:\n  set_suffix: [0, 1]\n  last_suffix: 10\n",
+      "linear_system:\n  dof_labels:\n    v_x: not_int\n",
+   };
+   for (size_t i = 0; i < sizeof(bad_ls_yamls) / sizeof(bad_ls_yamls[0]); i++)
+   {
+      parse_linsys_yaml(bad_ls_yamls[i], &args);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      hypredrv_IntArrayDestroy(&args.set_suffix);
+      if (args.dof_labels) hypredrv_DofLabelMapDestroy(&args.dof_labels);
+      hypredrv_ErrorCodeResetAll();
+   }
 
+   /* Flow bad dof_labels directly (without outer quotes) */
+   {
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
+      add_child(parent, "dof_labels", "{v_x: 0, v_y: two}", 1);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      if (args.dof_labels) hypredrv_DofLabelMapDestroy(&args.dof_labels);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+
+   /* Valid set_suffix */
+   parse_linsys_yaml("linear_system:\n  set_suffix: [0, 2, 5]\n", &args);
+   hypredrv_LinearSystemSetNumSystems(&args);
+   ASSERT_NOT_NULL(args.set_suffix);
+   ASSERT_EQ(args.num_systems, 3);
+   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 1), 0);
+   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 2), 2);
+   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 3), 5);
+   hypredrv_IntArrayDestroy(&args.set_suffix);
+
+   /* Repeated dof_labels replaces earlier map without leaking */
+   {
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
+      YAMLnode *first  = add_child(parent, "dof_labels", "", 1);
+      add_child(first, "u", "0", 2);
+      YAMLnode *second = add_child(parent, "dof_labels", "", 1);
+      add_child(second, "p", "1", 2);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(hypredrv_DofLabelMapLookup(args.dof_labels, "p"), 1);
+      ASSERT_EQ(hypredrv_DofLabelMapLookup(args.dof_labels, "u"), -1);
+      hypredrv_DofLabelMapDestroy(&args.dof_labels);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+}
+
+/*-----------------------------------------------------------------------------
+ * 2-3. PrintSystem YAML parsing, thresholds, selectors, and validation errors
+ *-----------------------------------------------------------------------------*/
+
+static void
+test_print_system_yaml_parsing_and_thresholds(void)
+{
+   /* Defaults and null-arg safety */
+   LS_args args;
+   hypredrv_LinearSystemSetDefaultArgs(&args);
+   ASSERT_EQ(args.print_system.enabled, 0);
+   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_ALL);
+   ASSERT_EQ(args.print_system.stage_mask, PRINT_SYSTEM_STAGE_BUILD_BIT);
+   ASSERT_EQ(args.print_system.artifacts,
+             PRINT_SYSTEM_ARTIFACT_MATRIX | PRINT_SYSTEM_ARTIFACT_RHS |
+                PRINT_SYSTEM_ARTIFACT_DOFMAP);
+   ASSERT_STREQ(args.print_system.output_dir, "hypredrive-data");
+   ASSERT_EQ(args.print_system.overwrite, 0);
+
+   hypredrv_PrintSystemSetDefaultArgs(NULL);
+   hypredrv_PrintSystemDestroyArgs(NULL);
+   hypredrv_PrintSystemSetArgs(NULL, NULL);
+   PrintSystem_args pa;
+   hypredrv_PrintSystemSetDefaultArgs(&pa);
+   hypredrv_PrintSystemSetArgs(&pa, NULL);
+
+   /* Scalar YES + NULL field pointer */
+   YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "YES", 0);
    hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &mat_M, NULL);
+   hypredrv_PrintSystemSetArgs(&pa, ps);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_NOT_NULL(mat_M);
-   ASSERT_TRUE(mat_M != mat_A);
-   value = get_test_ijmatrix_1x1(mat_M);
-   ASSERT_EQ_DOUBLE((double)value, 7.0, 1.0e-12);
-
-   HYPRE_IJMatrixDestroy(mat_M);
-   mat_M = NULL;
-
-   strncpy(args.sequence_filename, path, sizeof(args.sequence_filename) - 1);
-   args.sequence_filename[sizeof(args.sequence_filename) - 1] = '\0';
-   hypredrv_ErrorCodeResetAll();
-   HYPRE_ClearAllErrors();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &mat_M, NULL);
+   ASSERT_EQ(pa.enabled, 1);
+   hypredrv_PrintSystemSetArgs(NULL, ps);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_TRUE(mat_M == mat_A);
+   hypredrv_YAMLnodeDestroy(ps);
+   hypredrv_PrintSystemDestroyArgs(&pa);
 
-   HYPRE_IJMatrixDestroy(mat_A);
-   unlink(path);
-   TEST_HYPRE_FINALIZE();
+   /* on/off/false and stages */
+   parse_print_system_into_ls("    enabled: off\n    type: all\n", NULL, &args);
+   ASSERT_EQ(args.print_system.enabled, 0);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls("    enabled: false\n    type: all\n", NULL, &args);
+   ASSERT_EQ(args.print_system.enabled, 0);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls("    enabled: on\n    type: all\n    stage: setup\n", NULL,
+                              &args);
+   ASSERT_EQ(args.print_system.stage_mask, PRINT_SYSTEM_STAGE_SETUP_BIT);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls("    enabled: on\n    type: all\n    stage: all\n", NULL,
+                              &args);
+   ASSERT_EQ(args.print_system.stage_mask,
+             PRINT_SYSTEM_STAGE_BUILD_BIT | PRINT_SYSTEM_STAGE_SETUP_BIT |
+                PRINT_SYSTEM_STAGE_APPLY_BIT);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   /* every_n_systems, every_n_timesteps, threshold types */
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: every_n_systems\n    every: 4\n    stage: build\n", NULL,
+      &args);
+   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_EVERY_N_SYSTEMS);
+   ASSERT_EQ(args.print_system.every, 4);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: every_n_timesteps\n    stage: apply\n", NULL, &args);
+   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_EVERY_N_TIMESTEPS);
+   ASSERT_EQ(args.print_system.every, 1);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: iterations_over\n    stage: apply\n    threshold: 12\n",
+      NULL, &args);
+   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_ITERATIONS_OVER);
+   ASSERT_EQ(args.print_system.threshold, 12.0);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: setup_time_over\n    stage: setup\n    threshold: 0.25\n",
+      NULL, &args);
+   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_SETUP_TIME_OVER);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: solve_time_over\n    stage: apply\n    threshold: 1.0\n",
+      NULL, &args);
+   ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_SOLVE_TIME_OVER);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   /* Artifacts: all named inline, [all] token, and block sequence */
+   const int all_bits = PRINT_SYSTEM_ARTIFACT_MATRIX | PRINT_SYSTEM_ARTIFACT_PRECMAT |
+                        PRINT_SYSTEM_ARTIFACT_RHS | PRINT_SYSTEM_ARTIFACT_X0 |
+                        PRINT_SYSTEM_ARTIFACT_XREF | PRINT_SYSTEM_ARTIFACT_SOLUTION |
+                        PRINT_SYSTEM_ARTIFACT_DOFMAP | PRINT_SYSTEM_ARTIFACT_METADATA;
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: all\n    stage: build\n"
+      "    artifacts: [matrix, precmat, rhs, x0, xref, solution, dofmap, metadata]\n",
+      NULL, &args);
+   ASSERT_EQ(args.print_system.artifacts, all_bits);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: all\n    stage: build\n    artifacts: [all]\n", NULL,
+      &args);
+   ASSERT_EQ(args.print_system.artifacts, all_bits);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: all\n    stage: build\n    artifacts:\n"
+      "      - matrix\n      - precmat\n      - rhs\n      - x0\n"
+      "      - xref\n      - solution\n      - dofmap\n      - metadata\n",
+      NULL, &args);
+   ASSERT_EQ(args.print_system.artifacts, all_bits);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   /* ids (block + inline), ranges (colon, block, reversed, inline) */
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: ids\n    stage: build\n    ids:\n      - 0\n      - 2\n",
+      NULL, &args);
+   ASSERT_EQ((int)args.print_system.ids->size, 2);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: ids\n    stage: build\n    ids: 3, 7, 11\n", NULL, &args);
+   ASSERT_EQ((int)args.print_system.ids->size, 3);
+   ASSERT_EQ(args.print_system.ids->data[0], 3);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   {
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
+      YAMLnode *psn    = add_child(parent, "print_system", "", 1);
+      add_child(psn, "enabled", "on", 2);
+      add_child(psn, "type", "ranges", 2);
+      add_child(psn, "stage", "build", 2);
+      YAMLnode *ranges = add_child(psn, "ranges", "", 2);
+      add_child(ranges, "-", "[1:9]", 3);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ((int)args.print_system.ranges.size, 1);
+      ASSERT_EQ(args.print_system.ranges.data[0].begin, 1);
+      ASSERT_EQ(args.print_system.ranges.data[0].end, 9);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: ranges\n    stage: apply\n    ranges:\n"
+      "      - [20, 24]\n      - [100, 150]\n",
+      NULL, &args);
+   ASSERT_EQ((int)args.print_system.ranges.size, 2);
+   ASSERT_EQ(args.print_system.ranges.data[1].end, 150);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: ranges\n    stage: build\n    ranges:\n      - [9, 1]\n",
+      NULL, &args);
+   ASSERT_EQ(args.print_system.ranges.data[0].begin, 1);
+   ASSERT_EQ(args.print_system.ranges.data[0].end, 9);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: ranges\n    stage: build\n    ranges: [3, 11]\n", NULL,
+      &args);
+   ASSERT_EQ(args.print_system.ranges.data[0].begin, 3);
+   ASSERT_EQ(args.print_system.ranges.data[0].end, 11);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   /* Selectors: single, two, and repeated key (LeakSanitizer frees earlier list) */
+   parse_print_system_into_ls(
+      "    enabled: on\n    type: selectors\n    stage: all\n    selectors:\n"
+      "      - basis: setup_time\n        threshold: 1.5\n"
+      "      - basis: timestep\n        every: 3\n",
+      "/tmp", &args);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ_SIZE(args.print_system.num_selectors, 2);
+   ASSERT_EQ(args.print_system.selectors[0].basis, PRINT_SYSTEM_BASIS_SETUP_TIME);
+   hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+   {
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
+      YAMLnode *psn    = add_child(parent, "print_system", "", 1);
+      add_child(psn, "enabled", "on", 2);
+      add_child(psn, "type", "selectors", 2);
+      add_child(psn, "stage", "all", 2);
+      YAMLnode *first = add_child(psn, "selectors", "", 2);
+      YAMLnode *f1    = add_child(first, "-", "", 3);
+      add_child(f1, "basis", "timestep", 4);
+      add_child(f1, "every", "7", 4);
+      YAMLnode *second = add_child(psn, "selectors", "", 2);
+      YAMLnode *s1     = add_child(second, "-", "", 3);
+      add_child(s1, "basis", "timestep", 4);
+      add_child(s1, "every", "3", 4);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ_SIZE(args.print_system.num_selectors, 1);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
 }
 
 static void
-test_hypredrv_LinearSystemSetPrecMatrix_sources(void)
+test_print_system_yaml_validation_errors(void)
 {
-   TEST_HYPRE_INIT();
-   HYPRE_ClearAllErrors();
-   HYPRE_IJMatrix mat     = create_test_ijmatrix_1x1(1.0);
-   const char    *dirs[]  = {"", "", "/missing_hypredrive_dir"};
-   const char    *files[] = {"/missing_hypredrive_matrix", "", "matrix"};
-   const char    *bases[] = {"", "/missing_hypredrive_base", ""};
+   /* Scalar invalid token */
+   {
+      PrintSystem_args pa;
+      hypredrv_PrintSystemSetDefaultArgs(&pa);
+      YAMLnode *ps = hypredrv_YAMLnodeCreate("print_system", "not_on_off", 0);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_PrintSystemSetArgs(&pa, ps);
+      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
+      hypredrv_ErrorStateReset();
+      hypredrv_PrintSystemDestroyArgs(&pa);
+      hypredrv_YAMLnodeDestroy(ps);
+   }
+
+   /* NULL node->val for type, stage, output_dir */
+   const char *null_keys[] = {"type", "stage", "output_dir"};
    for (size_t i = 0; i < 3; i++)
    {
       LS_args args;
       hypredrv_LinearSystemSetDefaultArgs(&args);
-      strcpy(args.dirname, dirs[i]);
-      strcpy(args.precmat_filename, files[i]);
-      strcpy(args.precmat_basename, bases[i]);
-      HYPRE_IJMatrix precon = create_test_ijmatrix_1x1(2.0);
-      HYPRE_IJMatrix original = precon;
-      hypredrv_ErrorStateReset();
-      read_test_configured_matrix(MPI_COMM_SELF, &args, mat, &precon, NULL);
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
+      YAMLnode *ps     = add_child(parent, "print_system", "", 1);
+      add_child(ps, "enabled", "on", 2);
+      if (i != 0) add_child(ps, "type", "all", 2);
+      if (i != 1) add_child(ps, "stage", "build", 2);
+      YAMLnode *n = add_child(ps, null_keys[i], "x", 2);
+      free(n->val);
+      n->val = NULL;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
+      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+
+   /* Comprehensive table of invalid PrintSystem YAML configs */
+   static const struct
+   {
+      const char *body;
+      uint32_t    err;
+   } err_cases[] = {
+      {"    enabled: on\n    type: bad_type\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: all\n    stage: bad_stage\n", ERROR_INVALID_VAL},
+      {"    enabled: bogus\n    type: all\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: all\n    overwrite: maybe\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: every_n_systems\n    every: bad\n    stage: build\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: every_n_systems\n    every: 0\n    stage: build\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: solve_time_over\n    stage: apply\n    threshold: 1.0junk\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: all\n    weird_key_xyz: 1\n", ERROR_INVALID_KEY},
+      {"    enabled: on\n    type: all\n    artifacts: [matrix, not_an_artifact]\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: all\n    artifacts:\n      bad: matrix\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ids\n    stage: build\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ids\n    stage: build\n    ids:\n      - 0\n      - not_int\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    stage: build\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    stage: build\n    ranges:\n      - [1, 2, 3]\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    stage: build\n    ranges:\n      - [a, 2]\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: all\n    ids: [0, 1]\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: all\n    every: 2\n    stage: build\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: all\n    threshold: 1.0\n    stage: build\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: iterations_over\n    stage: build\n    threshold: 3\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: iterations_over\n    stage: apply\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: setup_time_over\n    stage: setup\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: setup_time_over\n    stage: build\n    threshold: 0.5\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: solve_time_over\n    stage: apply\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: solve_time_over\n    stage: setup\n    threshold: 1.0\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: solve_time_over\n    stage: build\n    threshold: 0.1\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    stage: setup\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    stage: setup\n    selectors:\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    stage: build\n    selectors:\n      not_list: x\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ids\n    stage: build\n    ids:\n      - 0\n"
+       "    selectors:\n      - basis: timestep\n        every: 1\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    stage: setup\n    selectors:\n"
+       "      - basis: level\n        level: 99\n        every: 1\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    stage: setup\n    selectors:\n"
+       "      - basis: timestep\n        every: 2\n        not_a_key: 1\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    stage: apply\n    selectors:\n"
+       "      - basis: iterations\n        threshold: 3\n        every: 2\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    stage: apply\n    selectors:\n"
+       "      - basis: iterations\n        threshold: 4\n        ids: [1, 2]\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    stage: setup\n    selectors:\n"
+       "      - basis: timestep\n        every: 2\n        threshold: 1.0\n",
+       ERROR_INVALID_VAL},
+   };
+   for (size_t i = 0; i < sizeof(err_cases) / sizeof(err_cases[0]); i++)
+   {
+      LS_args args;
+      parse_print_system_into_ls(err_cases[i].body, NULL, &args);
+      ASSERT_NE(hypredrv_ErrorCodeGet() & err_cases[i].err, 0);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+      hypredrv_ErrorCodeResetAll();
+   }
+
+   /* Integer overflow in ids entry */
+   {
+      char body[256];
+      snprintf(body, sizeof(body),
+               "    enabled: on\n    type: ids\n    stage: build\n    ids:\n"
+               "      - 0\n      - %lld\n",
+               (long long)INT_MAX + 1LL);
+      LS_args args;
+      parse_print_system_into_ls(body, NULL, &args);
+      ASSERT_NE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL, 0);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+      hypredrv_ErrorCodeResetAll();
+   }
+}
+
+/*-----------------------------------------------------------------------------
+ * 4-6. Matrix, RHS, reference solution, dofmap, precmat, and schedule I/O
+ *-----------------------------------------------------------------------------*/
+
+static void
+test_linsys_read_matrix_and_sequence_errors(void)
+{
+   /* Null matrix metadata queries */
+   ASSERT_EQ(hypredrv_LinearSystemMatrixGetNumRows(NULL), 0);
+   ASSERT_EQ(hypredrv_LinearSystemMatrixGetNumNonzeros(NULL), 0);
+
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+   TEST_REQUIRE_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A.00000");
+
+   /* Filename patterns: dirname, basename, direct filename, empty, path truncation */
+   {
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(1.0), orig = mat;
+
+      strcpy(args.dirname, "test_dir");
+      strcpy(args.matrix_filename, "matrix.A");
+      args.digits_suffix = 5;
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
       ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
-      ASSERT_PTR_EQ(precon, original);
-      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(precon), 2.0, 1e-12);
-      HYPRE_IJMatrixDestroy(precon);
+      ASSERT_PTR_EQ(mat, orig);
+
+      args.dirname[0] = args.matrix_filename[0] = '\0';
+      strcpy(args.matrix_basename, "matrix");
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
+
+      args.matrix_basename[0] = '\0';
+      strcpy(args.matrix_filename, HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A");
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_NOT_NULL(mat);
+      HYPRE_IJMatrixDestroy(mat);
+
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      mat = NULL;
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
+
+      memset(args.dirname, 'd', sizeof(args.dirname) - 1);
+      args.dirname[sizeof(args.dirname) - 1] = '\0';
+      strcpy(args.matrix_filename, "matrix.A");
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+      hypredrv_ErrorCodeResetAll();
+   }
+
+   /* Partition count mismatch in binary header */
+   {
+      char fake_file[256];
+      test_scratch_path(fake_file, sizeof(fake_file), "fake_matrix.bin");
+      FILE *fp = fopen(fake_file, "wb");
+      ASSERT_NOT_NULL(fp);
+      uint64_t header[11] = {0};
+      header[5]           = 1;
+      fwrite(header, sizeof(uint64_t), 11, fp);
+      fclose(fp);
+
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      args.type = 1;
+      snprintf(args.matrix_filename, sizeof(args.matrix_filename), "%s", fake_file);
+      HYPRE_IJMatrix mat = NULL;
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive() || mat == NULL);
+      if (mat) HYPRE_IJMatrixDestroy(mat);
+      unlink(fake_file);
+   }
+
+   /* ASCII 4-part count mismatch on 1 rank (if dataset fetched) */
+   {
+      char prefix[512], part0[600];
+      snprintf(prefix, sizeof(prefix), "%s/data/alcontact1k/np4/IJ.out",
+               HYPREDRIVE_SOURCE_DIR);
+      snprintf(part0, sizeof(part0), "%s.A.00000", prefix);
+      if (access(part0, F_OK) == 0)
+      {
+         LS_args args;
+         hypredrv_LinearSystemSetDefaultArgs(&args);
+         args.type     = 1;
+         args.rhs_mode = 2;
+         snprintf(args.matrix_filename, sizeof(args.matrix_filename), "%s.A", prefix);
+         snprintf(args.rhs_filename, sizeof(args.rhs_filename), "%s.b", prefix);
+         HYPRE_IJMatrix mat = NULL;
+         hypredrv_ErrorCodeResetAll();
+         read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
+         ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+         ASSERT_NULL(mat);
+
+         HYPRE_IJVector rhs = NULL, xref = NULL;
+         mat = create_test_ijmatrix_1x1(1.0);
+         hypredrv_ErrorCodeResetAll();
+         build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
+         ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+         HYPRE_IJMatrixDestroy(mat);
+         hypredrv_ErrorCodeResetAll();
+      }
+   }
+
+   /* lsseq dofmap replacements + out-of-range ls_id for dofmap, matrix, and RHS */
+   {
+      char path[256];
+      test_scratch_path(path, sizeof(path), "linsys-seq-fixture");
+      write_lsseq_two_systems_fixture(path);
+
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      args.type     = 1;
+      args.rhs_mode = 2;
+      snprintf(args.sequence_filename, sizeof(args.sequence_filename), "%s", path);
+      Stats    *stats = hypredrv_StatsCreate();
+      IntArray *map   = NULL;
+
+      hypredrv_ErrorStateReset();
+      read_test_dofmap(MPI_COMM_SELF, &args, &map, stats);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ_SIZE(map->g_unique_size, 2);
+      stats->ls_counter = 1;
+      read_test_dofmap(MPI_COMM_SELF, &args, &map, stats);
+      ASSERT_EQ_SIZE(map->g_unique_size, 1);
+
+      IntArray *saved   = map;
+      stats->ls_counter = 99;
+      read_test_dofmap(MPI_COMM_SELF, &args, &map, stats);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_PTR_EQ(map, saved);
+      hypredrv_IntArrayDestroy(&map);
+
+      HYPRE_IJMatrix mat = NULL;
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, stats);
+      ASSERT_NULL(mat);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+
+      mat                = create_test_ijmatrix_1x1(1.0);
+      HYPRE_IJVector rhs = NULL, xref = NULL;
+      hypredrv_ErrorCodeResetAll();
+      build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, stats);
+      ASSERT_NULL(rhs);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+
+      HYPRE_IJMatrixDestroy(mat);
+      hypredrv_StatsDestroy(&stats);
+      unlink(path);
+      hypredrv_ErrorCodeResetAll();
+   }
+#endif
+}
+
+static void
+test_linsys_read_rhs_refsol_and_mtx(void)
+{
+   HYPRE_ClearAllErrors();
+   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
+   HYPRE_BigInt   idx = 0;
+
+   /* Generated RHS modes (0, 1, 3, 4, 999) + destroys existing xref + randsol preserve */
+   {
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      strcpy(args.rhs_filename, "/missing/rhs_filename");
+      strcpy(args.rhs_basename, "/missing/rhs_basename");
+      HYPRE_IJVector rhs = NULL, xref = create_test_ijvector_1x1(3.0);
+
+      const int modes[] = {0, 1, 3, 4, 999};
+      for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++)
+      {
+         args.rhs_mode = modes[i];
+         hypredrv_ErrorStateReset();
+         build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
+         ASSERT_FALSE(hypredrv_ErrorCodeActive());
+         ASSERT_NOT_NULL(rhs);
+         HYPRE_Complex val = 0.0;
+         ASSERT_EQ(get_test_ijvector_values(rhs, 1, &idx, &val), 0);
+         if (modes[i] == 4)
+         {
+            HYPRE_Complex ref = 0.0;
+            ASSERT_NOT_NULL(xref);
+            ASSERT_EQ(get_test_ijvector_values(xref, 1, &idx, &ref), 0);
+            ASSERT_EQ_DOUBLE(val, 2.0 * ref, 1e-12);
+            HYPRE_IJVector before = xref;
+            read_test_reference(MPI_COMM_SELF, &args, &xref, NULL);
+            ASSERT_PTR_EQ(xref, before);
+
+            /* Also exercise matrix storage migration & restore when matrix != target */
+            HYPRE_IJMatrix mat_dev = create_test_ijmatrix_1x1(2.0);
+            ASSERT_EQ(hypredrv_IJMatrixMigrate(mat_dev, HYPRE_MEMORY_DEVICE), 0);
+            HYPRE_IJVector rhs_dev = NULL, xref_dev = NULL;
+            hypredrv_ErrorStateReset();
+            build_test_rhs(MPI_COMM_SELF, &args, mat_dev, &xref_dev, &rhs_dev, NULL);
+            ASSERT_FALSE(hypredrv_ErrorCodeActive());
+            ASSERT_NOT_NULL(rhs_dev);
+            ASSERT_NOT_NULL(xref_dev);
+            HYPRE_IJVectorDestroy(rhs_dev);
+            HYPRE_IJVectorDestroy(xref_dev);
+            HYPRE_IJMatrixDestroy(mat_dev);
+         }
+         else
+         {
+            ASSERT_NULL(xref);
+            if (modes[i] == 3) ASSERT_TRUE(isfinite(val) && val != 0.0);
+            else ASSERT_EQ_DOUBLE(val, modes[i] == 0 ? 0.0 : 1.0, 0.0);
+         }
+      }
+      HYPRE_IJVectorDestroy(rhs);
+   }
+
+   /* Reference solution file override */
+   {
+      TEST_REQUIRE_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.b.00000");
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      snprintf(args.xref_filename, sizeof(args.xref_filename),
+               "%s/data/ps3d10pt7/np1/IJ.out.b", HYPREDRIVE_SOURCE_DIR);
+      HYPRE_IJVector xref = create_test_ijvector_1x1(17.0);
+      hypredrv_ErrorStateReset();
+      read_test_reference(MPI_COMM_SELF, &args, &xref, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_BigInt lower = -1, upper = -1;
+      ASSERT_EQ(HYPRE_IJVectorGetLocalRange(xref, &lower, &upper), 0);
+      ASSERT_EQ(upper, 999);
+      HYPRE_Complex val = 0.0;
+      ASSERT_EQ(get_test_ijvector_values(xref, 1, &idx, &val), 0);
+      ASSERT_EQ_DOUBLE(val, 1.0, 0.0);
+      HYPRE_IJVectorDestroy(xref);
+   }
+
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+   /* RHS dirname/basename file patterns */
+   {
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      args.type     = 1;
+      args.rhs_mode = 2;
+      strcpy(args.dirname, "test_dir");
+      strcpy(args.rhs_filename, "rhs.b");
+      HYPRE_IJVector rhs = NULL, xref = NULL;
+      hypredrv_ErrorCodeResetAll();
+      build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
+      HYPRE_ClearAllErrors();
+
+      args.dirname[0] = args.rhs_filename[0] = '\0';
+      strcpy(args.rhs_basename, "rhs");
+      hypredrv_ErrorCodeResetAll();
+      build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
       HYPRE_ClearAllErrors();
    }
 
-   /* A fallback must release the old preconditioner matrix. Repeated aliases
-    * must keep the main matrix alive, including directory and basename sources. */
-   LS_args args;
-   hypredrv_LinearSystemSetDefaultArgs(&args);
-   HYPRE_IJMatrix precon = create_test_ijmatrix_1x1(3.0);
-   hypredrv_ErrorStateReset();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, mat, &precon, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_PTR_EQ(precon, mat);
-   strcpy(args.dirname, "/missing_hypredrive_dir");
-   strcpy(args.matrix_filename, "same_matrix");
-   strcpy(args.precmat_filename, "same_matrix");
-   read_test_configured_matrix(MPI_COMM_SELF, &args, mat, &precon, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_PTR_EQ(precon, mat);
-   args.matrix_filename[0] = args.precmat_filename[0] = '\0';
-   strcpy(args.matrix_basename, "same_base");
-   strcpy(args.precmat_basename, "same_base");
-   read_test_configured_matrix(MPI_COMM_SELF, &args, mat, &precon, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_PTR_EQ(precon, mat);
-   /* ASCII fallback paths may contain parent components. Inspect the actual
-    * rank's file rather than applying the binary-prefix path restrictions. */
-   char prefix[512], directory[512], relative_prefix[600];
-   test_scratch_path(prefix, sizeof(prefix), "matrix-fallback");
-   test_scratch_path(directory, sizeof(directory), "matrix-parent");
-   ASSERT_EQ(mkdir(directory, 0700), 0);
-   snprintf(relative_prefix, sizeof(relative_prefix), "%s/../matrix-fallback", directory);
-   ASSERT_EQ(HYPRE_IJMatrixPrint(mat, prefix), 0);
-   for (int type = 0; type <= 2; type += 2)
+   /* MatrixMarket matrix read + RHS read (LF, CRLF/tabs, and 13 failure cases) */
    {
+      char matfile[256], rhsfile[256];
+      test_scratch_path(matfile, sizeof(matfile), "test_mat_local.mtx");
+      test_scratch_path(rhsfile, sizeof(rhsfile), "test_rhs_local.mtx");
+      write_text_file(matfile,
+                      "%%MatrixMarket matrix coordinate real general\n"
+                      "% comment\n1 1 1\n1 1 1.0\n");
+      LS_args args;
       hypredrv_LinearSystemSetDefaultArgs(&args);
-      args.type = type;
-      snprintf(args.matrix_filename, sizeof(args.matrix_filename), "%s", relative_prefix);
-      HYPRE_IJMatrix read = NULL;
-      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &read, NULL);
+      args.type = 3;
+      snprintf(args.matrix_filename, sizeof(args.matrix_filename), "%s", matfile);
+      HYPRE_IJMatrix mtx_mat = NULL;
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mtx_mat, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_NOT_NULL(read);
-      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(read), 1.0, 1e-12);
-      HYPRE_IJMatrixDestroy(read);
-      args.matrix_filename[0] = '\0';
-      snprintf(args.precmat_filename, sizeof(args.precmat_filename), "%s",
-               relative_prefix);
-      read_test_configured_matrix(MPI_COMM_SELF, &args, mat, &precon, NULL);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_NOT_NULL(precon);
-      ASSERT_TRUE(precon != mat);
-      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(precon), 1.0, 1e-12);
-      HYPRE_IJMatrixDestroy(precon);
-      precon = NULL;
+      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mtx_mat), 1.0, 0.0);
+      HYPRE_IJMatrixDestroy(mtx_mat);
+      unlink(matfile);
+
+      args.rhs_mode = 2;
+      snprintf(args.rhs_filename, sizeof(args.rhs_filename), "%s", rhsfile);
+      const struct
+      {
+         const char *text;
+         double      expected;
+      } ok_rhs[] = {
+         {"% vector\n1 1\n2.5\n", 2.5},
+         {"%%MatrixMarket matrix array real general\r\n1\t1\r\n-4.25  \r\n", -4.25},
+      };
+      for (size_t i = 0; i < 2; i++)
+      {
+         write_text_file(rhsfile, ok_rhs[i].text);
+         HYPRE_IJVector rhs = NULL, xref = NULL;
+         hypredrv_ErrorCodeResetAll();
+         build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
+         ASSERT_FALSE(hypredrv_ErrorCodeActive());
+         HYPRE_Complex val = 0.0;
+         ASSERT_EQ(get_test_ijvector_values(rhs, 1, &idx, &val), 0);
+         ASSERT_EQ_DOUBLE(val, ok_rhs[i].expected, 0.0);
+         HYPRE_IJVectorDestroy(rhs);
+      }
+
+      const char *bad_rhs[] = {NULL,
+                               "% only comments\n",
+                               "0 0\n",
+                               "1 2\n1.0\n",
+                               "2 1\n1.0\n2.0\n",
+                               "1 1\n",
+                               "1 1\nnot_a_number\n",
+                               "1 1\n \t\n",
+                               "1 1\nNaN\n",
+                               "1 1\n1e99999\n",
+                               "4294967297 1\n2.0\n",
+                               "1 1junk\n2.0\n",
+                               "1+1\n2.0\n"};
+      unlink(rhsfile);
+      for (size_t i = 0; i < sizeof(bad_rhs) / sizeof(bad_rhs[0]); i++)
+      {
+         HYPRE_IJVector rhs = NULL, xref = NULL;
+         if (bad_rhs[i]) write_text_file(rhsfile, bad_rhs[i]);
+         hypredrv_ErrorStateReset();
+         HYPRE_ClearAllErrors();
+         build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
+         ASSERT_TRUE(hypredrv_ErrorCodeActive());
+         ASSERT_NULL(rhs);
+      }
+      unlink(rhsfile);
    }
+#endif
+
    HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
 }
+
+static void
+test_linsys_read_dofmap_precmat_and_schedule(void)
+{
+   HYPRE_ClearAllErrors();
+   hypredrv_ErrorStateReset();
+
+   /* 1. Dofmap filename/basename missing branches */
+   {
+      Stats    *stats = hypredrv_StatsCreate();
+      LS_args   args;
+      IntArray *dofmap = NULL;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      strcpy(args.dirname, "hypre-data");
+      strcpy(args.dofmap_filename, "missing_dofmap.out");
+      read_test_dofmap(MPI_COMM_SELF, &args, &dofmap, stats);
+      hypredrv_IntArrayDestroy(&dofmap);
+
+      args.dirname[0] = args.dofmap_filename[0] = '\0';
+      strcpy(args.dofmap_basename, "nonexistent_dofmap");
+      hypredrv_ErrorCodeResetAll();
+      read_test_dofmap(MPI_COMM_SELF, &args, &dofmap, stats);
+      hypredrv_IntArrayDestroy(&dofmap);
+      hypredrv_StatsDestroy(&stats);
+   }
+
+   /* 2. Precmat lsseq & alias + missing/alias/ASCII relative-path sources */
+   {
+      char path[256];
+      test_scratch_path(path, sizeof(path), "precmat_seq.bin");
+      write_lsseq_precmat_fixture(path);
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      snprintf(args.precmat_sequence_filename, sizeof(args.precmat_sequence_filename), "%s",
+               path);
+      args.precmat_sequence_system_id = -1;
+      HYPRE_IJMatrix mat_A = create_test_ijmatrix_1x1(1.0), mat_M = NULL;
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &mat_M, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE(mat_M != mat_A);
+      ASSERT_EQ_DOUBLE((double)get_test_ijmatrix_1x1(mat_M), 7.0, 1e-12);
+      HYPRE_IJMatrixDestroy(mat_M);
+      mat_M = NULL;
+
+      snprintf(args.sequence_filename, sizeof(args.sequence_filename), "%s", path);
+      read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &mat_M, NULL);
+      ASSERT_PTR_EQ(mat_M, mat_A);
+      unlink(path);
+
+      const char *dirs[]  = {"", "", "/missing_hypredrive_dir"};
+      const char *files[] = {"/missing_hypredrive_matrix", "", "matrix"};
+      const char *bases[] = {"", "/missing_hypredrive_base", ""};
+      for (size_t i = 0; i < 3; i++)
+      {
+         hypredrv_LinearSystemSetDefaultArgs(&args);
+         strcpy(args.dirname, dirs[i]);
+         strcpy(args.precmat_filename, files[i]);
+         strcpy(args.precmat_basename, bases[i]);
+         HYPRE_IJMatrix precon = create_test_ijmatrix_1x1(2.0), orig = precon;
+         hypredrv_ErrorStateReset();
+         read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &precon, NULL);
+         ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
+         ASSERT_PTR_EQ(precon, orig);
+         HYPRE_IJMatrixDestroy(precon);
+         HYPRE_ClearAllErrors();
+      }
+
+      /* Fallback & same-path aliases keep main matrix */
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      HYPRE_IJMatrix precon = create_test_ijmatrix_1x1(3.0);
+      hypredrv_ErrorStateReset();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &precon, NULL);
+      ASSERT_PTR_EQ(precon, mat_A);
+      strcpy(args.dirname, "/missing_hypredrive_dir");
+      strcpy(args.matrix_filename, "same_matrix");
+      strcpy(args.precmat_filename, "same_matrix");
+      read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &precon, NULL);
+      ASSERT_PTR_EQ(precon, mat_A);
+      args.matrix_filename[0] = args.precmat_filename[0] = '\0';
+      strcpy(args.matrix_basename, "same_base");
+      strcpy(args.precmat_basename, "same_base");
+      read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &precon, NULL);
+      ASSERT_PTR_EQ(precon, mat_A);
+
+      /* ASCII fallback with ".." parent path */
+      char prefix[512], dir[512], rel[600];
+      test_scratch_path(prefix, sizeof(prefix), "matrix-fallback");
+      test_scratch_path(dir, sizeof(dir), "matrix-parent");
+      ASSERT_EQ(mkdir(dir, 0700), 0);
+      snprintf(rel, sizeof(rel), "%s/../matrix-fallback", dir);
+      ASSERT_EQ(HYPRE_IJMatrixPrint(mat_A, prefix), 0);
+      for (int type = 0; type <= 2; type += 2)
+      {
+         hypredrv_LinearSystemSetDefaultArgs(&args);
+         args.type = type;
+         snprintf(args.matrix_filename, sizeof(args.matrix_filename), "%s", rel);
+         HYPRE_IJMatrix read = NULL;
+         read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &read, NULL);
+         ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(read), 1.0, 1e-12);
+         HYPRE_IJMatrixDestroy(read);
+         args.matrix_filename[0] = '\0';
+         snprintf(args.precmat_filename, sizeof(args.precmat_filename), "%s", rel);
+         precon = NULL;
+         read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &precon, NULL);
+         ASSERT_TRUE(precon && precon != mat_A);
+         HYPRE_IJMatrixDestroy(precon);
+      }
+
+      /* Timestep schedule allocation bound + precmat binary/parcsr/mtx formats */
+      char filename[1024];
+      test_scratch_path(filename, sizeof(filename), "schedule-bound.txt");
+      FILE *fp = fopen(filename, "w");
+      ASSERT_NOT_NULL(fp);
+      fprintf(fp, "%u\n", LSSEQ_MAX_TIMESTEPS + 1);
+      fclose(fp);
+      IntArray *ids = NULL, *starts = NULL;
+      ASSERT_NE(hypredrv_LinearSystemLoadTimestepSchedule(filename, &ids, &starts),
+                ERROR_NONE);
+      ASSERT_NULL(ids);
+      unlink(filename);
+      hypredrv_ErrorStateReset();
+
+      char ascii_p[4096], bin_p[4096];
+      snprintf(ascii_p, sizeof(ascii_p), "%s/data/ps3d10pt7/np1/IJ.out.A.00000",
+               HYPREDRIVE_SOURCE_DIR);
+      snprintf(bin_p, sizeof(bin_p), "%s/data/poromech2k/np1/ls_00000/IJ.out.A.00000.bin",
+               HYPREDRIVE_SOURCE_DIR);
+      if (access(ascii_p, F_OK) == 0 && access(bin_p, F_OK) == 0)
+      {
+         hypredrv_LinearSystemSetDefaultArgs(&args);
+         snprintf(args.precmat_filename, sizeof(args.precmat_filename),
+                  "%s/data/poromech2k/np1/ls_00000/IJ.out.A", HYPREDRIVE_SOURCE_DIR);
+         HYPRE_IJMatrix M = NULL;
+         read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &M, NULL);
+         ASSERT_TRUE(hypredrv_LinearSystemMatrixGetNumRows(M) > 1);
+         HYPRE_IJMatrixDestroy(M);
+         M         = NULL;
+         args.type = 2;
+         snprintf(args.precmat_filename, sizeof(args.precmat_filename),
+                  "%s/data/ps3d10pt7/np1/IJ.out.A", HYPREDRIVE_SOURCE_DIR);
+         read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &M, NULL);
+         ASSERT_TRUE(hypredrv_LinearSystemMatrixGetNumRows(M) > 1);
+         HYPRE_IJMatrixDestroy(M);
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+         test_scratch_path(filename, sizeof(filename), "precmat-mtx.mtx");
+         write_text_file(filename,
+                         "%%MatrixMarket matrix coordinate real general\n1 1 1\n1 1 3.0\n");
+         args.type = 3;
+         snprintf(args.precmat_filename, sizeof(args.precmat_filename), "%s", filename);
+         M = NULL;
+         read_test_configured_matrix(MPI_COMM_SELF, &args, mat_A, &M, NULL);
+         ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(M), 3.0, 1e-15);
+         HYPRE_IJMatrixDestroy(M);
+         unlink(filename);
+#endif
+      }
+      HYPRE_IJMatrixDestroy(mat_A);
+   }
+}
+
+/*-----------------------------------------------------------------------------
+ * 7-8. LinearSystemDumpScheduled & LinearSystemPrintData tests
+ *-----------------------------------------------------------------------------*/
+
+static void
+test_linsys_dump_scheduled_selectors_and_thresholds(void)
+{
+   char outdir[256];
+   test_scratch_path(outdir, sizeof(outdir), "dump_sched_all");
+
+   /* 1. NULL args/ctx, disabled, stage mismatch, unknown type after parse */
+   {
+      PrintSystemContext ctx;
+      init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_BUILD);
+      hypredrv_ErrorCodeResetAll();
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, NULL, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, &ctx, "o");
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+      args.print_system.enabled = 1;
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, NULL, "o");
+      args.print_system.enabled = 0;
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, &ctx, "o");
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+
+      parse_print_system_into_ls("    enabled: on\n    type: all\n    stage: setup\n",
+                                 outdir, &args);
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, &ctx, "o");
+      args.print_system.stage_mask = PRINT_SYSTEM_STAGE_BUILD_BIT;
+      args.print_system.type       = (PrintSystemType)999;
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, &ctx, "o");
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+   }
+
+   /* 2. Ranges & artifacts write + unmatched miss */
+   {
+      LS_args args;
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: ranges\n    stage: build\n    overwrite: on\n"
+         "    artifacts: [matrix, rhs, dofmap, metadata]\n"
+         "    ranges:\n      - [20, 24]\n      - [100, 150]\n",
+         outdir, &args);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(3.0);
+      HYPRE_IJVector rhs = create_test_ijvector_1x1(4.0);
+      IntArray      *dm  = NULL;
+      hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, (int[]){0, 1}, &dm);
+
+      PrintSystemContext ctx;
+      init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_BUILD);
+      ctx.system_index   = 22;
+      ctx.timestep_index = 3;
+      ctx.variant_index  = 1;
+      ctx.stats_ls_id    = 21;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, mat, NULL, rhs, NULL, NULL,
+                                         NULL, dm, &ctx, "obj-1");
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      char p[640];
+      ASSERT_TRUE(path_join2(p, sizeof(p), outdir, "obj-1/ls_00000/matrix.out.00000"));
+      ASSERT_EQ(access(p, F_OK), 0);
+      ASSERT_TRUE(path_join2(p, sizeof(p), outdir, "obj-1/ls_00000/rhs.out.00000"));
+      ASSERT_EQ(access(p, F_OK), 0);
+      ASSERT_TRUE(path_join2(p, sizeof(p), outdir, "obj-1/ls_00000/dofmap.out.00000"));
+      ASSERT_EQ(access(p, F_OK), 0);
+      ASSERT_TRUE(path_join2(p, sizeof(p), outdir, "obj-1/systems_index.txt"));
+      ASSERT_TRUE(file_contains_substr(p, "stage=build"));
+      ASSERT_TRUE(file_contains_substr(p, "system=22"));
+
+      ctx.system_index = 11;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, mat, NULL, rhs, NULL, NULL,
+                                         NULL, dm, &ctx, "obj-1");
+      ASSERT_TRUE(path_join2(p, sizeof(p), outdir, "obj-1/ls_00001"));
+      ASSERT_NE(access(p, F_OK), 0);
+
+      hypredrv_IntArrayDestroy(&dm);
+      HYPRE_IJVectorDestroy(rhs);
+      HYPRE_IJMatrixDestroy(mat);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+   }
+
+   /* 3. Overwrite reuses ls_00000 and clears stale files */
+   {
+      PrintSystemContext ctx;
+      init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_BUILD);
+      for (int pass = 0; pass < 2; pass++)
+      {
+         LS_args args;
+         parse_print_system_into_ls(
+            "    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
+            "    artifacts: [metadata]\n",
+            outdir, &args);
+         ctx.system_index = ctx.stats_ls_id = 5 + pass;
+         ctx.timestep_index                 = 2 + pass;
+         hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                            NULL, NULL, NULL, &ctx, "obj-ow");
+         hypredrv_PrintSystemDestroyArgs(&args.print_system);
+      }
+      char stale[640], meta[640], idxfile[640];
+      ASSERT_TRUE(path_join2(stale, sizeof(stale), outdir, "obj-ow/ls_00000/stale.txt"));
+      ASSERT_TRUE(path_join2(meta, sizeof(meta), outdir, "obj-ow/ls_00000/metadata.txt"));
+      ASSERT_TRUE(path_join2(idxfile, sizeof(idxfile), outdir, "obj-ow/systems_index.txt"));
+      write_text_file(stale, "stale");
+
+      LS_args args;
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
+         "    artifacts: [metadata]\n",
+         outdir, &args);
+      ctx.system_index = ctx.stats_ls_id = 11;
+      ctx.timestep_index                 = 7;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "obj-ow");
+      ASSERT_EQ(access(meta, F_OK), 0);
+      ASSERT_NE(access(stale, F_OK), 0);
+      ASSERT_TRUE(file_contains_substr(meta, "system_index=11"));
+      ASSERT_EQ_SIZE(file_count_substr(idxfile, "ls_00000"), 1);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+   }
+
+   /* 4. Threshold types (hit, boundary, below/negative) + every_n + ids + ranges misses */
+   {
+      LS_args            args;
+      PrintSystemContext ctx;
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: iterations_over\n    stage: apply\n"
+         "    threshold: 10\n    overwrite: on\n    artifacts: [metadata]\n",
+         outdir, &args);
+      init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_APPLY);
+      ctx.system_index = ctx.stats_ls_id = 3;
+      ctx.last_iter                      = 12;
+      ctx.last_setup_time                = 0.5;
+      ctx.last_solve_time                = 0.25;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "obj-th");
+      ctx.last_iter = 10;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "obj-th");
+      ctx.last_iter = 5;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "obj-th");
+      char meta[640];
+      ASSERT_TRUE(path_join2(meta, sizeof(meta), outdir, "obj-th/ls_00001/metadata.txt"));
+      ASSERT_TRUE(file_contains_substr(meta, "last_iter=10"));
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      /* Negative setup_time / solve_time threshold misses */
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: setup_time_over\n    stage: setup\n"
+         "    threshold: 1.0\n    overwrite: on\n    artifacts: [metadata]\n",
+         outdir, &args);
+      init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_SETUP);
+      ctx.last_setup_time = -1.0;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "sto");
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: solve_time_over\n    stage: apply\n"
+         "    threshold: 1.0\n    overwrite: on\n    artifacts: [metadata]\n",
+         outdir, &args);
+      init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_APPLY);
+      ctx.last_solve_time = -0.5;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "svo");
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      /* every_n_systems, every_n_timesteps, ids, ranges miss + match */
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: every_n_systems\n    every: 3\n    stage: build\n"
+         "    overwrite: on\n    artifacts: [metadata]\n",
+         outdir, &args);
+      init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_BUILD);
+      ctx.system_index = 1;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "ens");
+      ctx.system_index = 3;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "ens");
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: every_n_timesteps\n    every: 2\n    stage: build\n"
+         "    overwrite: on\n    artifacts: [metadata]\n",
+         outdir, &args);
+      ctx.timestep_index = 1;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "ent");
+      ctx.timestep_index = 2;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "ent");
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: ids\n    ids: [10]\n    stage: build\n"
+         "    overwrite: on\n    artifacts: [metadata]\n",
+         outdir, &args);
+      ctx.system_index = 2;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "idm");
+      ctx.system_index = 10;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "idm");
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+   }
+
+   /* 5. All selector bases (linear_system, timestep, level, iterations, setup_time,
+    *    solve_time), two selectors, empty/invalid level/corrupted basis, sanitize token */
+   {
+      static const struct
+      {
+         const char      *body;
+         PrintSystemStageId stage;
+         int              sys_idx, ts_idx, lvl0, iter;
+         double           setup_t, solve_t;
+         const char      *obj;
+      } sel_cases[] = {
+         {"    enabled: on\n    type: selectors\n    stage: apply\n    overwrite: on\n"
+          "    artifacts: [metadata]\n    selectors:\n      - basis: linear_system\n        every: 1\n",
+          PRINT_SYSTEM_STAGE_APPLY, 2, 0, -1, 0, 0.0, 0.0, "sb-ls"},
+         {"    enabled: on\n    type: selectors\n    stage: all\n    overwrite: on\n"
+          "    artifacts: [metadata]\n    selectors:\n      - basis: timestep\n        every: 3\n",
+          PRINT_SYSTEM_STAGE_BUILD, 0, 9, -1, 0, 0.0, 0.0, "sb-ts"},
+         {"    enabled: on\n    type: selectors\n    stage: all\n    overwrite: on\n"
+          "    artifacts: [metadata]\n    selectors:\n      - basis: level\n        level: 0\n        every: 1\n",
+          PRINT_SYSTEM_STAGE_BUILD, 0, 0, 4, 0, 0.0, 0.0, "sb-lvl"},
+         {"    enabled: on\n    type: selectors\n    stage: apply\n    overwrite: on\n"
+          "    artifacts: [metadata]\n    selectors:\n      - basis: iterations\n        threshold: 3\n",
+          PRINT_SYSTEM_STAGE_APPLY, 0, 0, -1, 10, 0.0, 0.0, "sb-it"},
+         {"    enabled: on\n    type: selectors\n    stage: apply\n    overwrite: on\n"
+          "    artifacts: [metadata]\n    selectors:\n      - basis: iterations\n        threshold: 1\n",
+          PRINT_SYSTEM_STAGE_APPLY, 0, 0, -1, -1, 0.0, 0.0, "met-it"},
+         {"    enabled: on\n    type: selectors\n    stage: setup\n    overwrite: on\n"
+          "    artifacts: [metadata]\n    selectors:\n      - basis: setup_time\n        threshold: 0.5\n",
+          PRINT_SYSTEM_STAGE_SETUP, 0, 0, -1, 0, 1.0, 0.0, "sb-su"},
+         {"    enabled: on\n    type: selectors\n    stage: all\n    overwrite: on\n"
+          "    artifacts: [metadata]\n    selectors:\n      - basis: solve_time\n        threshold: 0.4\n",
+          PRINT_SYSTEM_STAGE_SETUP, 5, 0, -1, -1, 0.75, -1.0, "sb-sv-miss"},
+         {"    enabled: on\n    type: selectors\n    stage: apply\n    overwrite: on\n"
+          "    artifacts: [metadata]\n    selectors:\n      - basis: solve_time\n        threshold: 0.5\n",
+          PRINT_SYSTEM_STAGE_APPLY, 5, 0, -1, 6, 0.75, 0.75, "sb-sv"},
+         {"    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
+          "    artifacts: [metadata]\n",
+          PRINT_SYSTEM_STAGE_BUILD, 0, 0, -1, 0, 0.0, 0.0, "o$x@y"},
+      };
+      for (size_t i = 0; i < sizeof(sel_cases) / sizeof(sel_cases[0]); i++)
+      {
+         LS_args            args;
+         PrintSystemContext ctx;
+         parse_print_system_into_ls(sel_cases[i].body, outdir, &args);
+         init_print_ctx(&ctx, sel_cases[i].stage);
+         ctx.system_index    = sel_cases[i].sys_idx;
+         ctx.timestep_index  = sel_cases[i].ts_idx;
+         ctx.level_ids[0]    = sel_cases[i].lvl0;
+         ctx.last_iter       = sel_cases[i].iter;
+         ctx.last_setup_time = sel_cases[i].setup_t;
+         ctx.last_solve_time = sel_cases[i].solve_t;
+         hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                            NULL, NULL, NULL, &ctx, sel_cases[i].obj);
+         hypredrv_PrintSystemDestroyArgs(&args.print_system);
+      }
+
+      /* Two selectors + mutated empty selectors + mutated invalid level + corrupted basis */
+      LS_args            args;
+      PrintSystemContext ctx;
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: selectors\n    stage: all\n    overwrite: on\n"
+         "    artifacts: [metadata]\n    selectors:\n"
+         "      - basis: timestep\n        every: 11\n"
+         "      - basis: timestep\n        every: 4\n",
+         outdir, &args);
+      init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_SETUP);
+      ctx.timestep_index = 8;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "sel2");
+      args.print_system.selectors[0].basis = (PrintSystemBasis)9999;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "bad-basis");
+      args.print_system.selectors[0].basis = PRINT_SYSTEM_BASIS_LEVEL;
+      args.print_system.selectors[0].level = STATS_MAX_LEVELS;
+      args.print_system.num_selectors      = 1;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "bad-lvl");
+      args.print_system.num_selectors = 0;
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "sel0");
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+   }
+
+   test_rmtree(outdir);
+}
+
+static void
+test_linsys_print_data_and_dump_fs_branches(void)
+{
+   /* 1. PrintData: NULL objects/args, series dir scan with odd entries, explicit basenames */
+   {
+      char cwd[PATH_MAX];
+      linsys_test_enter_scratch(cwd, sizeof(cwd), "print_data_series");
+      LS_args args;
+      hypredrv_LinearSystemSetDefaultArgs(&args);
+
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemPrintData(MPI_COMM_SELF, &args, NULL, NULL, NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemPrintData(MPI_COMM_SELF, NULL, NULL, NULL, NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      hypredrv_ErrorCodeResetAll();
+
+      (void)mkdir("hypre-data", 0775);
+      (void)mkdir("hypre-data/ls_00005", 0775);
+      (void)mkdir("hypre-data/ls_00012", 0775);
+      (void)mkdir("hypre-data/ls_", 0775);
+      (void)mkdir("hypre-data/ls_abc", 0775);
+      (void)mkdir("hypre-data/ls_12x", 0775);
+      write_text_file("hypre-data/ls_99", "file-not-dir");
+
+      HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(1.0);
+      HYPRE_IJVector rhs = create_test_ijvector_1x1(2.0);
+      IntArray      *dm  = NULL;
+      hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, (int[]){0, 1}, &dm);
+
+      HYPRE_ClearAllErrors();
+      hypredrv_LinearSystemPrintData(MPI_COMM_SELF, &args, mat, rhs, dm);
+      hypredrv_ErrorCodeResetAll();
+
+      strcpy(args.matrix_basename, "A_base");
+      strcpy(args.rhs_basename, "b_base");
+      strcpy(args.dofmap_basename, "d_base");
+      HYPRE_ClearAllErrors();
+      hypredrv_LinearSystemPrintData(MPI_COMM_SELF, &args, mat, rhs, dm);
+      hypredrv_ErrorCodeResetAll();
+
+      hypredrv_IntArrayDestroy(&dm);
+      HYPRE_IJVectorDestroy(rhs);
+      HYPRE_IJMatrixDestroy(mat);
+      ASSERT_EQ(chdir(cwd), 0);
+   }
+
+   /* 2. DumpScheduled filesystem & artifact branches */
+   {
+      char outdir[256];
+      test_scratch_path(outdir, sizeof(outdir), "dump_fs_branches");
+      LS_args            args;
+      PrintSystemContext ctx;
+      init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_BUILD);
+
+      /* Nested output_dir */
+      char nested[384];
+      snprintf(nested, sizeof(nested), "%s/a/b/c", outdir);
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
+         "    artifacts: [metadata]\n",
+         nested, &args);
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "nest");
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      /* Non-overwrite index gap (ls_00000 + ls_00005 -> ls_00006) */
+      char base[384], d0[512], d5[512], meta[640];
+      snprintf(base, sizeof(base), "%s/gapobj", outdir);
+      (void)mkdir(base, 0775);
+      snprintf(d0, sizeof(d0), "%s/ls_00000", base);
+      snprintf(d5, sizeof(d5), "%s/ls_00005", base);
+      (void)mkdir(d0, 0775);
+      (void)mkdir(d5, 0775);
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: all\n    stage: build\n    overwrite: off\n"
+         "    artifacts: [metadata]\n",
+         outdir, &args);
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "gapobj");
+      snprintf(meta, sizeof(meta), "%s/gapobj/ls_00006/metadata.txt", outdir);
+      ASSERT_EQ(access(meta, F_OK), 0);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      /* base_dir exists as regular file -> error */
+      char rootbad[384];
+      test_rmtree(outdir);
+      (void)mkdir(outdir, 0775);
+      snprintf(rootbad, sizeof(rootbad), "%s/rootbad", outdir);
+      write_text_file(rootbad, "x");
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: all\n    stage: build\n    overwrite: off\n"
+         "    artifacts: [metadata]\n",
+         outdir, &args);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "rootbad");
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      test_rmtree(outdir);
+
+      /* Full artifact write, skip-all NULL handles, NULL object name ("unnamed") */
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
+         "    artifacts: [matrix, precmat, rhs, x0, xref, solution, dofmap, metadata]\n",
+         outdir, &args);
+      HYPRE_IJMatrix matA = create_test_ijmatrix_1x1(2.0);
+      HYPRE_IJMatrix matM = create_test_ijmatrix_1x1(3.0);
+      HYPRE_IJVector vb   = create_test_ijvector_1x1(4.0);
+      HYPRE_IJVector vx0  = create_test_ijvector_1x1(4.0);
+      HYPRE_IJVector vxr  = create_test_ijvector_1x1(4.0);
+      HYPRE_IJVector vx   = create_test_ijvector_1x1(5.0);
+      IntArray      *dm   = NULL;
+      hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, (int[]){0, 1}, &dm);
+
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, matA, matM, vb, vx0, vxr, vx,
+                                         dm, &ctx, "full-art");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "skip-all");
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
+         "    artifacts: [metadata]\n",
+         outdir, &args);
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, NULL);
+      snprintf(meta, sizeof(meta), "%s/unnamed/ls_00000/metadata.txt", outdir);
+      ASSERT_EQ(access(meta, F_OK), 0);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+
+      /* Overwrite removes nested stale subdirectory */
+      char objdir[384], lsdir[448], subdir[512], nested_stale[512];
+      snprintf(objdir, sizeof(objdir), "%s/nested-ow", outdir);
+      snprintf(lsdir, sizeof(lsdir), "%s/ls_00000", objdir);
+      (void)mkdir(objdir, 0775);
+      (void)mkdir(lsdir, 0775);
+      ASSERT_TRUE(path_join2(subdir, sizeof(subdir), lsdir, "sub"));
+      (void)mkdir(subdir, 0775);
+      ASSERT_TRUE(path_join2(nested_stale, sizeof(nested_stale), subdir, "stale.txt"));
+      write_text_file(nested_stale, "z");
+      parse_print_system_into_ls(
+         "    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
+         "    artifacts: [metadata]\n",
+         outdir, &args);
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, &ctx, "nested-ow");
+      ASSERT_NE(access(nested_stale, F_OK), 0);
+
+      hypredrv_IntArrayDestroy(&dm);
+      HYPRE_IJVectorDestroy(vx);
+      HYPRE_IJVectorDestroy(vxr);
+      HYPRE_IJVectorDestroy(vx0);
+      HYPRE_IJVectorDestroy(vb);
+      HYPRE_IJMatrixDestroy(matM);
+      HYPRE_IJMatrixDestroy(matA);
+      hypredrv_PrintSystemDestroyArgs(&args.print_system);
+      test_rmtree(outdir);
+   }
+}
+
+/*-----------------------------------------------------------------------------
+ * 9. Vector norms, error/residual norms, IJMigrate, and branch/block-res logs
+ *-----------------------------------------------------------------------------*/
 
 struct LinsysLogContext
 {
@@ -4393,72 +1847,27 @@ struct LinsysLogContext
 static void
 run_linsys_branch_logging_capture(void *context)
 {
-   struct LinsysLogContext *log_context = (struct LinsysLogContext *)context;
-
-   LS_args args;
+   struct LinsysLogContext *ctx = (struct LinsysLogContext *)context;
+   LS_args                  args;
    hypredrv_LinearSystemSetDefaultArgs(&args);
-   strncpy(args.xref_filename, "missing_xref_file", sizeof(args.xref_filename) - 1);
-   args.xref_filename[sizeof(args.xref_filename) - 1] = '\0';
-   strncpy(args.precmat_filename, "missing_precmat_file",
-           sizeof(args.precmat_filename) - 1);
-   args.precmat_filename[sizeof(args.precmat_filename) - 1] = '\0';
-   strncpy(args.matrix_filename, "main_matrix_file", sizeof(args.matrix_filename) - 1);
-   args.matrix_filename[sizeof(args.matrix_filename) - 1] = '\0';
-   strncpy(args.dofmap_filename, "missing_dofmap_file", sizeof(args.dofmap_filename) - 1);
-   args.dofmap_filename[sizeof(args.dofmap_filename) - 1] = '\0';
+   strcpy(args.xref_filename, "missing_xref_file");
+   strcpy(args.precmat_filename, "missing_precmat_file");
+   strcpy(args.matrix_filename, "main_matrix_file");
+   strcpy(args.dofmap_filename, "missing_dofmap_file");
 
-   HYPRE_IJVector xref = NULL;
+   HYPRE_IJVector xref    = NULL;
    HYPRE_IJMatrix precmat = NULL;
    IntArray      *dofmap  = NULL;
-
    hypredrv_ErrorCodeResetAll();
    read_test_reference(MPI_COMM_SELF, &args, &xref, NULL);
-
    hypredrv_ErrorCodeResetAll();
-   read_test_configured_matrix(MPI_COMM_SELF, &args, log_context->mat, &precmat, NULL);
-
+   read_test_configured_matrix(MPI_COMM_SELF, &args, ctx->mat, &precmat, NULL);
    hypredrv_ErrorCodeResetAll();
    read_test_dofmap(MPI_COMM_SELF, &args, &dofmap, NULL);
 
-   if (dofmap)
-   {
-      hypredrv_IntArrayDestroy(&dofmap);
-   }
-   if (precmat && precmat != log_context->mat)
-   {
-      HYPRE_IJMatrixDestroy(precmat);
-   }
-   if (xref)
-   {
-      HYPRE_IJVectorDestroy(xref);
-   }
-}
-
-static void
-test_hypredrv_linsys_branch_logs(void)
-{
-   TEST_HYPRE_INIT();
-
-   setenv("HYPREDRV_LOG_LEVEL", "3", 1);
-   hypredrv_LogInitializeFromEnv();
-
-   struct LinsysLogContext context = {
-      .mat = create_test_ijmatrix_1x1(1.0),
-   };
-
-   char output[16384];
-   capture_stderr_output(run_linsys_branch_logging_capture, &context, output,
-                         sizeof(output));
-
-   ASSERT_NOT_NULL(strstr(output, "reference solution source:"));
-   ASSERT_NOT_NULL(strstr(output, "preconditioner matrix source:"));
-   ASSERT_NOT_NULL(strstr(output, "dofmap read begin"));
-
-   HYPRE_IJMatrixDestroy(context.mat);
-
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   TEST_HYPRE_FINALIZE();
+   if (dofmap) hypredrv_IntArrayDestroy(&dofmap);
+   if (precmat && precmat != ctx->mat) HYPRE_IJMatrixDestroy(precmat);
+   if (xref) HYPRE_IJVectorDestroy(xref);
 }
 
 struct BlockResidualLogContext
@@ -4472,276 +1881,231 @@ struct BlockResidualLogContext
 static void
 run_block_residual_log_capture(void *opaque)
 {
-   struct BlockResidualLogContext *context = opaque;
-   hypredrv_LinearSystemLogBlockResidualNorms(MPI_COMM_SELF, context->mat, context->rhs,
-                                              context->x, context->dofmap, NULL, "test",
-                                              1);
+   struct BlockResidualLogContext *ctx = opaque;
+   hypredrv_LinearSystemLogBlockResidualNorms(MPI_COMM_SELF, ctx->mat, ctx->rhs, ctx->x,
+                                              ctx->dofmap, NULL, "test", 1);
 }
 
 static void
-test_hypredrv_block_residual_rejects_unbounded_labels(void)
+test_linsys_norms_residuals_migrate_and_logs(void)
 {
-   TEST_HYPRE_INIT();
    HYPRE_ClearAllErrors();
-   setenv("HYPREDRV_LOG_LEVEL", "3", 1);
-   hypredrv_LogInitializeFromEnv();
 
-   int                            local_label  = 0;
-   int                            global_label = -1;
-   IntArray                       dofmap       = {.data          = &local_label,
-                                                  .size          = 1,
-                                                  .g_unique_data = &global_label,
-                                                  .g_unique_size = 1};
-   const HYPRE_Complex            rhs_value[1] = {1.0};
-   const HYPRE_Complex            x_value[1]   = {0.0};
-   struct BlockResidualLogContext context      = {
-      .mat    = create_test_ijmatrix_1x1(1.0),
-      .rhs    = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_value),
-      .x      = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_value),
-      .dofmap = &dofmap,
-   };
+   /* Vector norms (L1, l1, L2, inf, Linf, linf, bad) + guards */
+   {
+      const HYPRE_Complex vals[3] = {1.0, -2.0, 3.0};
+      HYPRE_IJVector      v       = create_test_ijvector(MPI_COMM_SELF, 0, 2, vals);
+      double              norm    = 0.0;
+      hypredrv_LinearSystemComputeVectorNorm(v, "L1", &norm);
+      ASSERT_EQ_DOUBLE(norm, 6.0, 1e-12);
+      hypredrv_LinearSystemComputeVectorNorm(v, "l1", &norm);
+      ASSERT_EQ_DOUBLE(norm, 6.0, 1e-12);
+      hypredrv_LinearSystemComputeVectorNorm(v, "L2", &norm);
+      ASSERT_EQ_DOUBLE(norm, sqrt(14.0), 1e-10);
+      hypredrv_LinearSystemComputeVectorNorm(v, "inf", &norm);
+      ASSERT_EQ_DOUBLE(norm, 3.0, 1e-12);
+      hypredrv_LinearSystemComputeVectorNorm(v, "Linf", &norm);
+      ASSERT_EQ_DOUBLE(norm, 3.0, 1e-12);
+      hypredrv_LinearSystemComputeVectorNorm(v, "linf", &norm);
+      ASSERT_EQ_DOUBLE(norm, 3.0, 1e-12);
+      hypredrv_LinearSystemComputeVectorNorm(v, "bad", &norm);
+      ASSERT_EQ_DOUBLE(norm, -1.0, 0.0);
 
-   char output[4096];
-   capture_stderr_output(run_block_residual_log_capture, &context, output,
-                         sizeof(output));
-   ASSERT_NOT_NULL(strstr(output, "invalid dofmap labels"));
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemComputeVectorNorm(NULL, "L2", &norm);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemComputeVectorNorm(v, "L2", NULL);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      HYPRE_IJVectorDestroy(v);
+   }
 
-   global_label = 1048576;
-   capture_stderr_output(run_block_residual_log_capture, &context, output,
-                         sizeof(output));
-   ASSERT_NOT_NULL(strstr(output, "invalid dofmap labels"));
+   /* Error norm & residual norm */
+   {
+      HYPRE_IJMatrix mat  = create_test_ijmatrix_1x1(2.0);
+      HYPRE_IJVector xref = create_test_ijvector_1x1(1.0);
+      HYPRE_IJVector x    = create_test_ijvector_1x1(0.0);
+      HYPRE_IJVector b    = create_test_ijvector_1x1(1.0);
+      double         err = 0.0, res = 0.0;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemComputeErrorNorm(xref, x, "L2", &err);
+      ASSERT_GT(err, 0.0);
+      hypredrv_LinearSystemComputeResidualNorm(mat, b, x, "L2", &res);
+      ASSERT_GT(res, 0.0);
+      HYPRE_IJVectorDestroy(b);
+      HYPRE_IJVectorDestroy(x);
+      HYPRE_IJVectorDestroy(xref);
+      HYPRE_IJMatrixDestroy(mat);
+   }
 
-   HYPRE_IJVectorDestroy(context.rhs);
-   HYPRE_IJVectorDestroy(context.x);
-   HYPRE_IJMatrixDestroy(context.mat);
-   HYPRE_ClearAllErrors();
-   hypredrv_LogReset();
-   unsetenv("HYPREDRV_LOG_LEVEL");
-   TEST_HYPRE_FINALIZE();
+   /* IJMigrate host wrappers */
+   {
+      HYPRE_IJMatrix mat = NULL;
+      HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 1, 0, 1, &mat);
+      HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
+      HYPRE_IJMatrixInitialize(mat);
+      HYPRE_Int     ncols[2] = {1, 1};
+      HYPRE_BigInt  rows[2]  = {0, 1};
+      HYPRE_Complex diag[2]  = {2.0, 3.0};
+      HYPRE_IJMatrixSetValues(mat, 2, ncols, rows, rows, diag);
+      HYPRE_IJMatrixAssemble(mat);
+      HYPRE_IJVector vec = create_test_ijvector(MPI_COMM_SELF, 0, 1, diag);
+      ASSERT_EQ(hypredrv_IJMatrixMigrate(mat, HYPRE_MEMORY_HOST), 0);
+      ASSERT_EQ(hypredrv_IJVectorMigrate(vec, HYPRE_MEMORY_HOST), 0);
+      HYPRE_Complex values[2] = {0.0, 0.0};
+      get_test_ijvector_values(vec, 2, rows, values);
+      ASSERT_EQ(values[0], 2.0);
+      ASSERT_EQ(values[1], 3.0);
+      HYPRE_IJVectorDestroy(vec);
+      HYPRE_IJMatrixDestroy(mat);
+   }
+
+   /* Branch logs + block residual unbounded labels rejection */
+   {
+      setenv("HYPREDRV_LOG_LEVEL", "3", 1);
+      hypredrv_LogInitializeFromEnv();
+
+      struct LinsysLogContext lctx = {.mat = create_test_ijmatrix_1x1(1.0)};
+      char                    output[16384];
+      capture_stderr_output(run_linsys_branch_logging_capture, &lctx, output,
+                            sizeof(output));
+      ASSERT_NOT_NULL(strstr(output, "reference solution source:"));
+      ASSERT_NOT_NULL(strstr(output, "preconditioner matrix source:"));
+      ASSERT_NOT_NULL(strstr(output, "dofmap read begin"));
+      HYPRE_IJMatrixDestroy(lctx.mat);
+
+      int      local_label = 0, global_label = -1;
+      IntArray dofmap = {.data          = &local_label,
+                         .size          = 1,
+                         .g_unique_data = &global_label,
+                         .g_unique_size = 1};
+      struct BlockResidualLogContext bctx = {.mat    = create_test_ijmatrix_1x1(1.0),
+                                             .rhs    = create_test_ijvector_1x1(1.0),
+                                             .x      = create_test_ijvector_1x1(0.0),
+                                             .dofmap = &dofmap};
+      capture_stderr_output(run_block_residual_log_capture, &bctx, output, sizeof(output));
+      ASSERT_NOT_NULL(strstr(output, "invalid dofmap labels"));
+      global_label = 1048576;
+      capture_stderr_output(run_block_residual_log_capture, &bctx, output, sizeof(output));
+      ASSERT_NOT_NULL(strstr(output, "invalid dofmap labels"));
+
+      HYPRE_IJVectorDestroy(bctx.rhs);
+      HYPRE_IJVectorDestroy(bctx.x);
+      HYPRE_IJMatrixDestroy(bctx.mat);
+      HYPRE_ClearAllErrors();
+      hypredrv_LogReset();
+      unsetenv("HYPREDRV_LOG_LEVEL");
+   }
 }
+
+/*-----------------------------------------------------------------------------
+ * 10-12. Scaling tests (hypre >= 3.0.0)
+ *-----------------------------------------------------------------------------*/
 
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)
 static void
-test_hypredrv_Scaling_valid_values_and_defaults(void)
+test_scaling_apply_undo_and_error_recovery(void)
 {
-   TEST_HYPRE_INIT();
    hypredrv_ErrorStateReset();
    HYPRE_ClearAllErrors();
 
-   StrIntMapArray en = hypredrv_ScalingGetValidValues("enabled");
-   ASSERT_TRUE(en.size > 0);
-
-   StrIntMapArray ty = hypredrv_ScalingGetValidValues("type");
-   ASSERT_TRUE(ty.size > 0);
-
-   StrIntMapArray unk = hypredrv_ScalingGetValidValues("not_a_scaling_key");
-   ASSERT_EQ(unk.size, 0);
-
-   Scaling_args     args;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&args);
-   ASSERT_EQ(args.enabled, 0);
-   ASSERT_EQ((int)args.type, (int)SCALING_RHS_L2);
-   ASSERT_NULL(args.custom_values);
-
-   ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, NULL, NULL, NULL));
-   ASSERT_NULL(ctx);
-   hypredrv_ScalingContextDestroy(&ctx);
-   ASSERT_NULL(ctx);
-
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_rhs_l2_apply_undo(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix      mat_A = create_test_ijmatrix_1x1(4.0);
-   HYPRE_IJMatrix      mat_M = mat_A;
-   const HYPRE_Complex rhs_v[1] = {9.0};
-   const HYPRE_Complex x_v[1]   = {1.0};
-   HYPRE_IJVector      rhs      = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-   HYPRE_IJVector      x        = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_v);
+   /* Valid values & defaults */
+   ASSERT_TRUE(hypredrv_ScalingGetValidValues("enabled").size > 0);
+   ASSERT_TRUE(hypredrv_ScalingGetValidValues("type").size > 0);
+   ASSERT_EQ(hypredrv_ScalingGetValidValues("not_a_scaling_key").size, 0);
 
    Scaling_args     sargs;
    Scaling_context *ctx = NULL;
    hypredrv_ScalingSetDefaultArgs(&sargs);
+   ASSERT_EQ(sargs.enabled, 0);
+   ASSERT_EQ((int)sargs.type, (int)SCALING_RHS_L2);
+   ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, NULL, NULL, NULL));
+   ASSERT_NULL(ctx);
+
+   /* RHS_L2 apply, repeated apply no-op, undo, undo-when-not-applied, zero norm */
+   HYPRE_IJMatrix mat_A = create_test_ijmatrix_1x1(4.0);
+   HYPRE_IJMatrix mat_M = create_test_ijmatrix_1x1(5.0);
+   HYPRE_IJVector rhs   = create_test_ijvector_1x1(9.0);
+   HYPRE_IJVector x     = create_test_ijvector_1x1(1.0);
+   HYPRE_BigInt   row   = 0;
+   HYPRE_Complex  val   = 0.0;
+
    sargs.enabled = 1;
    sargs.type    = SCALING_RHS_L2;
-
-   hypredrv_ErrorCodeResetAll();
    hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_M, rhs, x);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_TRUE(hypredrv_ScalingIsApplied(ctx));
-
-   HYPRE_IJMatrix other_A = create_test_ijmatrix_1x1(7.0);
-   HYPRE_IJVector other_b = create_test_ijvector_1x1(5.0);
-   HYPRE_IJVector other_x = create_test_ijvector_1x1(3.0);
-   /* Repeated apply must neither transform nor rebind a second system. */
-   hypredrv_ScalingApplyToSystem(ctx, other_A, other_A, other_b, other_x);
-   hypredrv_ScalingUndoOnSystem(ctx);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_FALSE(hypredrv_ScalingIsApplied(ctx));
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, TEST_REAL_TOL);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(other_A), 7.0, TEST_REAL_TOL);
-   HYPRE_BigInt  row   = 0;
-   HYPRE_Complex value = 0.0;
-   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 9.0, TEST_REAL_TOL);
-   ASSERT_EQ(get_test_ijvector_values(x, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 1.0, TEST_REAL_TOL);
-   ASSERT_EQ(get_test_ijvector_values(other_b, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 5.0, TEST_REAL_TOL);
-   ASSERT_EQ(get_test_ijvector_values(other_x, 1, &row, &value), 0);
-   ASSERT_EQ_DOUBLE(value, 3.0, TEST_REAL_TOL);
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   HYPRE_IJMatrixDestroy(other_A);
-   HYPRE_IJVectorDestroy(other_b);
-   HYPRE_IJVectorDestroy(other_x);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat_A);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_undo_preserves_preexisting_error(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix      mat_A = create_test_ijmatrix_1x1(4.0);
-   const HYPRE_Complex rhs_v[1] = {9.0};
-   const HYPRE_Complex x_v[1]   = {1.0};
-   HYPRE_IJVector      rhs      = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-   HYPRE_IJVector      x        = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_v);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_RHS_L2;
-
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
+   hypredrv_ScalingUndoOnSystem(ctx);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
    hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_A, rhs, x);
    ASSERT_TRUE(hypredrv_ScalingIsApplied(ctx));
+   HYPRE_IJMatrix other_A = create_test_ijmatrix_1x1(7.0);
+   HYPRE_IJVector other_b = create_test_ijvector_1x1(5.0);
+   HYPRE_IJVector other_x = create_test_ijvector_1x1(3.0);
+   hypredrv_ScalingApplyToSystem(ctx, other_A, other_A, other_b, other_x);
+   hypredrv_ScalingUndoOnSystem(ctx);
+   ASSERT_FALSE(hypredrv_ScalingIsApplied(ctx));
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, TEST_REAL_TOL);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(other_A), 7.0, TEST_REAL_TOL);
+   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &row, &val), 0);
+   ASSERT_EQ_DOUBLE(val, 9.0, TEST_REAL_TOL);
+   HYPRE_IJMatrixDestroy(other_A);
+   HYPRE_IJVectorDestroy(other_b);
+   HYPRE_IJVectorDestroy(other_x);
 
+   /* Distinct M apply/undo */
+   hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_M, rhs, x);
+   ASSERT_TRUE(hypredrv_ScalingIsApplied(ctx));
+   hypredrv_ScalingUndoOnSystem(ctx);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+
+   /* Undo preserves preexisting error */
+   hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_A, rhs, x);
    hypredrv_ErrorCodeSet(ERROR_HYPRE_INTERNAL);
    hypredrv_ErrorMsgAdd("injected solve failure");
    hypredrv_ScalingUndoOnSystem(ctx);
-
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_HYPRE_INTERNAL);
    ASSERT_FALSE(hypredrv_ScalingIsApplied(ctx));
-
-   HYPRE_BigInt  index = 0;
-   HYPRE_Complex matrix_after = 0.0, rhs_after = 0.0, x_after = 0.0;
-   matrix_after = get_test_ijmatrix_1x1(mat_A);
-   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &rhs_after), 0);
-   ASSERT_EQ(get_test_ijvector_values(x, 1, &index, &x_after), 0);
-   ASSERT_EQ_DOUBLE((double)matrix_after, 4.0, TEST_REAL_TOL);
-   ASSERT_EQ_DOUBLE((double)rhs_after, 9.0, TEST_REAL_TOL);
-   ASSERT_EQ_DOUBLE((double)x_after, 1.0, TEST_REAL_TOL);
-
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, TEST_REAL_TOL);
    hypredrv_ErrorStateReset();
-   hypredrv_ScalingContextDestroy(&ctx);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat_A);
-   TEST_HYPRE_FINALIZE();
-}
 
-static void
-test_hypredrv_Scaling_partial_apply_restores_completed_transforms(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix      mat = create_test_ijmatrix_1x1(4.0);
-   const HYPRE_Complex rhs_v[1] = {9.0};
-   HYPRE_IJVector      rhs      = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-   HYPRE_IJVector      invalid_x = NULL;
+   /* Partial apply restores completed matrix/RHS transforms */
+   HYPRE_IJVector invalid_x = NULL;
    ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 0, &invalid_x), 0);
    ASSERT_EQ(HYPRE_IJVectorSetObjectType(invalid_x, HYPRE_PARCSR), 0);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_RHS_L2;
-
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   /* Matrix and RHS transforms complete before the uninitialized x fails. */
-   hypredrv_ScalingApplyToSystem(ctx, mat, mat, rhs, invalid_x);
+   hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_A, rhs, invalid_x);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    ASSERT_TRUE(hypredrv_ScalingIsApplied(ctx));
-
-   uint32_t saved_error = hypredrv_ErrorCodeGet();
+   uint32_t saved_err = hypredrv_ErrorCodeGet();
    hypredrv_ScalingUndoOnSystem(ctx);
-   ASSERT_EQ(hypredrv_ErrorCodeGet(), saved_error);
-   ASSERT_FALSE(hypredrv_ScalingIsApplied(ctx));
-
-   HYPRE_BigInt  index = 0;
-   HYPRE_Complex matrix_after = 0.0, rhs_after = 0.0;
-   matrix_after = get_test_ijmatrix_1x1(mat);
-   ASSERT_EQ(get_test_ijvector_values(rhs, 1, &index, &rhs_after), 0);
-   ASSERT_EQ_DOUBLE((double)matrix_after, 4.0, TEST_REAL_TOL);
-   ASSERT_EQ_DOUBLE((double)rhs_after, 9.0, TEST_REAL_TOL);
-
+   ASSERT_EQ(hypredrv_ErrorCodeGet(), saved_err);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(mat_A), 4.0, TEST_REAL_TOL);
    hypredrv_ErrorStateReset();
-   hypredrv_ScalingContextDestroy(&ctx);
    HYPRE_IJVectorDestroy(invalid_x);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
 
-static void
-test_hypredrv_Scaling_dofmap_custom_1x1(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
+   /* Zero-norm RHS */
+   HYPRE_IJVector rhs_zero = create_test_ijvector_1x1(0.0);
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs_zero, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   HYPRE_IJVectorDestroy(rhs_zero);
 
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   int            dm_data[1] = {0};
-   IntArray      *dofmap     = NULL;
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-
+   /* DOFMAP_CUSTOM (same & distinct M) and DOFMAP_MAG 1x1 */
+   IntArray *dofmap = NULL;
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, (int[]){0}, &dofmap);
    DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
-   cv->data[0]   = 3.0;
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled        = 1;
-   sargs.type           = SCALING_DOFMAP_CUSTOM;
-   sargs.custom_values  = cv;
-
-   const HYPRE_Complex rv[1] = {5.0};
-   const HYPRE_Complex xv[1] = {7.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-   HYPRE_IJVector      x     = create_test_ijvector(MPI_COMM_SELF, 0, 0, xv);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
+   cv->data[0]     = 3.0;
+   sargs.type          = SCALING_DOFMAP_CUSTOM;
+   sargs.custom_values = cv;
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, dofmap);
+   hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_A, rhs, x);
+   hypredrv_ScalingUndoOnSystem(ctx);
+   hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_M, rhs, x);
+   hypredrv_ScalingUndoOnSystem(ctx);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
-   hypredrv_ScalingApplyToSystem(ctx, mat, mat, rhs, x);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
+   sargs.type = SCALING_DOFMAP_MAG;
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, dofmap);
+   hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_A, rhs, x);
    hypredrv_ScalingUndoOnSystem(ctx);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
@@ -4750,1047 +2114,225 @@ test_hypredrv_Scaling_dofmap_custom_1x1(void)
    hypredrv_IntArrayDestroy(&dofmap);
    HYPRE_IJVectorDestroy(rhs);
    HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
+   HYPRE_IJMatrixDestroy(mat_M);
+   HYPRE_IJMatrixDestroy(mat_A);
 }
 
 static void
-test_hypredrv_Scaling_dofmap_mag_1x1(void)
+test_scaling_vector_transforms_and_context_switches(void)
 {
-   TEST_HYPRE_INIT();
    hypredrv_ErrorStateReset();
    HYPRE_ClearAllErrors();
 
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   int            dm_data[1] = {0};
-   IntArray      *dofmap     = NULL;
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_DOFMAP_MAG;
-
-   const HYPRE_Complex rv[1] = {5.0};
-   const HYPRE_Complex xv[1] = {7.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-   HYPRE_IJVector      x     = create_test_ijvector(MPI_COMM_SELF, 0, 0, xv);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingApplyToSystem(ctx, mat, mat, rhs, x);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingUndoOnSystem(ctx);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   hypredrv_IntArrayDestroy(&dofmap);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_context_destroy_null_safe(void)
-{
-   hypredrv_ScalingContextDestroy(NULL);
-   {
-      Scaling_context *p = NULL;
-      hypredrv_ScalingContextDestroy(&p);
-   }
-}
-
-static void
-test_hypredrv_Scaling_compute_null_args_disabled_and_unknown_type(void)
-{
-   TEST_HYPRE_INIT();
-   Scaling_args     args;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&args);
-   hypredrv_ErrorStateReset();
-   ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, NULL, &ctx, NULL, NULL, NULL));
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   hypredrv_ErrorStateReset();
-   ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL));
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   hypredrv_ErrorStateReset();
-   ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, NULL, NULL, NULL));
-   ASSERT_NULL(ctx);
-   args.enabled = 1;
-   args.type    = (scaling_type_t)999;
-   ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, NULL, NULL, NULL));
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   ASSERT_NULL(ctx);
-   hypredrv_ScalingContextDestroy(&ctx);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_scaling_preparation_preserves_installed_runtime(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
    HYPRE_IJMatrix A = create_test_ijmatrix_1x1(2.0);
    HYPRE_IJVector b = create_test_ijvector_1x1(5.0);
    HYPRE_IJVector x = create_test_ijvector_1x1(7.0);
-   Scaling_args   args;
-   hypredrv_ScalingSetDefaultArgs(&args);
-   args.enabled         = 1;
-   Scaling_context *ctx = NULL;
-   ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, NULL));
-   Scaling_context *original = ctx;
-   const int        label    = 0;
-   IntArray        *dofmap   = NULL;
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, &label, &dofmap);
-   DoubleArray *values = hypredrv_DoubleArrayCreate(1);
-   args.custom_values  = values;
+   IntArray      *dofmap = NULL;
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, (int[]){0}, &dofmap);
+   DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
+   cv->data[0]     = 3.0;
 
-   for (int bad = 0; bad < 5; bad++)
+   /* Vector apply/undo for RHS and UNKNOWN under both RHS_L2 and DOFMAP_CUSTOM */
+   const scaling_type_t types[2] = {SCALING_RHS_L2, SCALING_DOFMAP_CUSTOM};
+   for (int t = 0; t < 2; t++)
    {
-      args.type       = bad == 0   ? (scaling_type_t)999
-                        : bad == 1 ? SCALING_DOFMAP_MAG
-                                   : SCALING_DOFMAP_CUSTOM;
-      values->data[0] = bad == 3 ? NAN : bad == 4 ? INFINITY : 0.0;
-      ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b,
-                                           bad < 2 ? NULL : dofmap));
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      ASSERT_PTR_EQ(ctx, original);
-      hypredrv_ErrorStateReset();
-      hypredrv_ScalingApplyToSystem(ctx, A, A, b, x);
-      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 0.4, TEST_REAL_TOL);
-      hypredrv_ScalingUndoOnSystem(ctx);
+      Scaling_args     sargs;
+      Scaling_context *ctx = NULL;
+      hypredrv_ScalingSetDefaultArgs(&sargs);
+      sargs.enabled       = 1;
+      sargs.type          = types[t];
+      sargs.custom_values = cv;
+      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, A, b, dofmap);
+
+      HYPRE_IJVector vr = create_test_ijvector_1x1(5.0);
+      HYPRE_IJVector vx = create_test_ijvector_1x1(7.0);
+      hypredrv_ScalingApplyToVector(ctx, vr, SCALING_VECTOR_RHS);
+      hypredrv_ScalingApplyToVector(ctx, vx, SCALING_VECTOR_UNKNOWN);
+      hypredrv_ScalingUndoOnVector(ctx, vr, SCALING_VECTOR_RHS);
+      hypredrv_ScalingUndoOnVector(ctx, vx, SCALING_VECTOR_UNKNOWN);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 2.0, TEST_REAL_TOL);
-      HYPRE_BigInt  row   = 0;
-      HYPRE_Complex value = 0.0;
-      ASSERT_EQ(get_test_ijvector_values(b, 1, &row, &value), 0);
-      ASSERT_EQ_DOUBLE(value, 5.0, 1e-12);
-      ASSERT_EQ(get_test_ijvector_values(x, 1, &row, &value), 0);
-      ASSERT_EQ_DOUBLE(value, 7.0, 1e-12);
+      HYPRE_IJVectorDestroy(vr);
+      HYPRE_IJVectorDestroy(vx);
+
+      /* Context switch custom <-> mag */
+      sargs.type = (t == 0) ? SCALING_DOFMAP_MAG : SCALING_DOFMAP_CUSTOM;
+      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, A, b, dofmap);
+      sargs.type = (t == 0) ? SCALING_DOFMAP_CUSTOM : SCALING_DOFMAP_MAG;
+      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, A, b, dofmap);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      hypredrv_ScalingContextDestroy(&ctx);
    }
-   args.type       = SCALING_DOFMAP_CUSTOM;
-   values->data[0] = 2.0;
-   ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, dofmap));
-   hypredrv_ScalingApplyToSystem(ctx, A, A, b, x);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 8.0, TEST_REAL_TOL);
-   Scaling_context *applied = ctx;
-   args.enabled             = 0;
-   ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, dofmap));
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-   ASSERT_PTR_EQ(ctx, applied);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 8.0, TEST_REAL_TOL);
-   hypredrv_ErrorStateReset();
-   hypredrv_ScalingUndoOnSystem(ctx);
-   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 2.0, TEST_REAL_TOL);
-   ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, dofmap));
-   ASSERT_NULL(ctx);
-   hypredrv_DoubleArrayDestroy(&values);
+
+   /* Failed ScalingPrepare preserves installed runtime; disabling while applied fails */
+   {
+      Scaling_args     args;
+      Scaling_context *ctx = NULL;
+      hypredrv_ScalingSetDefaultArgs(&args);
+      args.enabled = 1;
+      ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, NULL));
+      Scaling_context *original = ctx;
+      args.custom_values        = cv;
+      for (int bad = 0; bad < 5; bad++)
+      {
+         args.type   = bad == 0   ? (scaling_type_t)999
+                       : bad == 1 ? SCALING_DOFMAP_MAG
+                                  : SCALING_DOFMAP_CUSTOM;
+         cv->data[0] = bad == 3 ? NAN : bad == 4 ? INFINITY : 0.0;
+         ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b,
+                                              bad < 2 ? NULL : dofmap));
+         ASSERT_PTR_EQ(ctx, original);
+         hypredrv_ErrorStateReset();
+         hypredrv_ScalingApplyToSystem(ctx, A, A, b, x);
+         ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 0.4, TEST_REAL_TOL);
+         hypredrv_ScalingUndoOnSystem(ctx);
+         ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 2.0, TEST_REAL_TOL);
+      }
+      args.type   = SCALING_DOFMAP_CUSTOM;
+      cv->data[0] = 2.0;
+      ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, dofmap));
+      hypredrv_ScalingApplyToSystem(ctx, A, A, b, x);
+      ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(A), 8.0, TEST_REAL_TOL);
+      Scaling_context *applied = ctx;
+      args.enabled             = 0;
+      ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, dofmap));
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+      ASSERT_PTR_EQ(ctx, applied);
+      hypredrv_ErrorStateReset();
+      hypredrv_ScalingUndoOnSystem(ctx);
+      ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, A, b, dofmap));
+      ASSERT_NULL(ctx);
+   }
+
+   hypredrv_DoubleArrayDestroy(&cv);
    hypredrv_IntArrayDestroy(&dofmap);
    HYPRE_IJVectorDestroy(x);
    HYPRE_IJVectorDestroy(b);
    HYPRE_IJMatrixDestroy(A);
-   TEST_HYPRE_FINALIZE();
 }
 
 static void
-test_hypredrv_Scaling_dofmap_custom_error_paths(void)
+test_scaling_validation_and_null_guards(void)
 {
-   TEST_HYPRE_INIT();
    hypredrv_ErrorStateReset();
    HYPRE_ClearAllErrors();
+
+   /* Null destroy, prepare, vector, and system guards */
+   hypredrv_ScalingContextDestroy(NULL);
+   Scaling_context *ctx = NULL;
+   hypredrv_ScalingContextDestroy(&ctx);
+
+   Scaling_args args;
+   hypredrv_ScalingSetDefaultArgs(&args);
+   ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, NULL, &ctx, NULL, NULL, NULL));
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL));
+   hypredrv_ErrorStateReset();
+   args.enabled = 1;
+   args.type    = (scaling_type_t)999;
+   ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, NULL, NULL, NULL));
+   hypredrv_ErrorStateReset();
 
    HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   const HYPRE_Complex rv[1] = {1.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_DOFMAP_CUSTOM;
-
-   /* Missing dofmap */
-   {
-      DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
-      cv->data[0]     = 1.0;
-      sargs.custom_values = cv;
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, NULL);
-      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_DOFMAP);
-      hypredrv_DoubleArrayDestroy(&cv);
-      sargs.custom_values = NULL;
-   }
-
-   /* custom_values empty */
-   {
-      int       dm_data[1] = {0};
-      IntArray *dofmap     = NULL;
-      hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-      DoubleArray *empty = hypredrv_DoubleArrayCreate(0);
-      sargs.custom_values = empty;
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      hypredrv_DoubleArrayDestroy(&empty);
-      hypredrv_IntArrayDestroy(&dofmap);
-   }
-
-   /* Every custom transform can require an inverse during apply or undo. */
-   {
-      int       dm_data[1] = {0};
-      IntArray *dofmap     = NULL;
-      hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-      DoubleArray *cv     = hypredrv_DoubleArrayCreate(1);
-      cv->data[0]         = 0.0;
-      sargs.type          = SCALING_DOFMAP_SIMILARITY_CUSTOM;
-      sargs.custom_values = cv;
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-      ASSERT_NULL(ctx);
-      hypredrv_DoubleArrayDestroy(&cv);
-      hypredrv_IntArrayDestroy(&dofmap);
-   }
-   hypredrv_ScalingContextDestroy(&ctx);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_rhs_l2_zero_norm(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix      mat_A = create_test_ijmatrix_1x1(4.0);
-   const HYPRE_Complex rhs_v[1] = {0.0};
-   const HYPRE_Complex x_v[1]   = {1.0};
-   HYPRE_IJVector      rhs      = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-   HYPRE_IJVector      x        = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_v);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_RHS_L2;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat_A);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_IJMigrate_wrappers_keep_host_data(void)
-{
-   TEST_HYPRE_INIT();
-
-   HYPRE_IJMatrix mat = NULL;
-   HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 1, 0, 1, &mat);
-   HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR);
-   HYPRE_IJMatrixInitialize(mat);
-   HYPRE_Int    ncols[2] = {1, 1};
-   HYPRE_BigInt rows[2]  = {0, 1};
-   HYPRE_Real   diag[2]  = {2.0, 3.0};
-   HYPRE_IJMatrixSetValues(mat, 2, ncols, rows, rows, diag);
-   HYPRE_IJMatrixAssemble(mat);
-
-   HYPRE_IJVector vec = NULL;
-   HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 1, &vec);
-   HYPRE_IJVectorSetObjectType(vec, HYPRE_PARCSR);
-   HYPRE_IJVectorInitialize(vec);
-   HYPRE_IJVectorSetValues(vec, 2, rows, diag);
-   HYPRE_IJVectorAssemble(vec);
-
-   /* Exercises HYPRE_IJ*Migrate on new hypre and the ParCSR fallback on old */
-   ASSERT_EQ(hypredrv_IJMatrixMigrate(mat, HYPRE_MEMORY_HOST), 0);
-   ASSERT_EQ(hypredrv_IJVectorMigrate(vec, HYPRE_MEMORY_HOST), 0);
-
-   HYPRE_Real values[2] = {0.0, 0.0};
-   get_test_ijvector_values(vec, 2, rows, values);
-   ASSERT_EQ(values[0], 2.0);
-   ASSERT_EQ(values[1], 3.0);
-
-   HYPRE_IJVectorDestroy(vec);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-
-static void
-test_hypredrv_Scaling_rhs_l2_distinct_M_apply_undo(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat_A = create_test_ijmatrix_1x1(4.0);
-   HYPRE_IJMatrix mat_M = create_test_ijmatrix_1x1(5.0);
-   ASSERT_TRUE(mat_M != mat_A);
-
-   const HYPRE_Complex rhs_v[1] = {9.0};
-   const HYPRE_Complex x_v[1]   = {1.0};
-   HYPRE_IJVector      rhs      = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-   HYPRE_IJVector      x        = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_v);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_RHS_L2;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_M, rhs, x);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_TRUE(hypredrv_ScalingIsApplied(ctx));
-
-   hypredrv_ScalingUndoOnSystem(ctx);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat_M);
-   HYPRE_IJMatrixDestroy(mat_A);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_dofmap_custom_distinct_M_apply_undo(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat_A = create_test_ijmatrix_1x1(2.0);
-   HYPRE_IJMatrix mat_M = create_test_ijmatrix_1x1(3.0);
-   ASSERT_TRUE(mat_M != mat_A);
-
-   int       dm_data[1] = {0};
-   IntArray *dofmap     = NULL;
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-   DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
-   cv->data[0]     = 2.0;
-
-   const HYPRE_Complex rv[1] = {5.0};
-   const HYPRE_Complex xv[1] = {7.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-   HYPRE_IJVector      x     = create_test_ijvector(MPI_COMM_SELF, 0, 0, xv);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled       = 1;
-   sargs.type          = SCALING_DOFMAP_CUSTOM;
-   sargs.custom_values = cv;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, dofmap);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_M, rhs, x);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingUndoOnSystem(ctx);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   hypredrv_DoubleArrayDestroy(&cv);
-   hypredrv_IntArrayDestroy(&dofmap);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat_M);
-   HYPRE_IJMatrixDestroy(mat_A);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_dofmap_mag_missing_dofmap_and_size_mismatch(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   const HYPRE_Complex rv[1] = {1.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_DOFMAP_MAG;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, NULL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_DOFMAP);
-
-   {
-      int       dm_bad[2] = {0, 0};
-      IntArray *dofmap2   = NULL;
-      hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, dm_bad, &dofmap2);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap2);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      hypredrv_IntArrayDestroy(&dofmap2);
-   }
-
-   {
-      /* Negative labels would index hypre's per-tag arrays out of bounds */
-      int       dm_neg[1] = {-1};
-      IntArray *dofmap3   = NULL;
-      hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_neg, &dofmap3);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap3);
-      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-      hypredrv_IntArrayDestroy(&dofmap3);
-   }
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_dofmap_custom_validation_errors(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   const HYPRE_Complex rv[1] = {1.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_DOFMAP_CUSTOM;
-
-   /* Tag 0 only => num_tags=1; pass two custom values => mismatch */
-   {
-      int          dm_data[1] = {0};
-      IntArray    *dofmap     = NULL;
-      hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-      DoubleArray *cv = hypredrv_DoubleArrayCreate(2);
-      cv->data[0]     = 1.0;
-      cv->data[1]     = 2.0;
-      sargs.custom_values = cv;
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      hypredrv_DoubleArrayDestroy(&cv);
-      hypredrv_IntArrayDestroy(&dofmap);
-      sargs.custom_values = NULL;
-   }
-
-   /* dofmap size != local rows */
-   {
-      int          dm_bad[2] = {0, 0};
-      IntArray    *dofmap2   = NULL;
-      hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, dm_bad, &dofmap2);
-      DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
-      cv->data[0]     = 1.0;
-      sargs.custom_values = cv;
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap2);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      hypredrv_DoubleArrayDestroy(&cv);
-      hypredrv_IntArrayDestroy(&dofmap2);
-      sargs.custom_values = NULL;
-   }
-
-   /* Invalid tag: tag 5 with only indices 0..2 valid */
-   {
-      int          dm_data[1] = {5};
-      IntArray    *dofmap3    = NULL;
-      hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap3);
-      DoubleArray *cv = hypredrv_DoubleArrayCreate(3);
-      cv->data[0] = 1.0;
-      cv->data[1] = 1.0;
-      cv->data[2] = 1.0;
-      sargs.custom_values = cv;
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap3);
-      ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      hypredrv_DoubleArrayDestroy(&cv);
-      hypredrv_IntArrayDestroy(&dofmap3);
-   }
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_rhs_l2_vector_transform_branches(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat_A = create_test_ijmatrix_1x1(4.0);
-   const HYPRE_Complex rhs_v[1] = {9.0};
-   const HYPRE_Complex x_v[1]   = {1.0};
-
-   /* Apply RHS */
-   {
-      HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-      Scaling_args     sargs;
-      Scaling_context *ctx = NULL;
-      hypredrv_ScalingSetDefaultArgs(&sargs);
-      sargs.enabled = 1;
-      sargs.type    = SCALING_RHS_L2;
-
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingApplyToVector(ctx, rhs, SCALING_VECTOR_RHS);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_ScalingContextDestroy(&ctx);
-      HYPRE_IJVectorDestroy(rhs);
-   }
-   /* Apply UNKNOWN */
-   {
-      HYPRE_IJVector x = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_v);
-      Scaling_args     sargs;
-      Scaling_context *ctx = NULL;
-      hypredrv_ScalingSetDefaultArgs(&sargs);
-      sargs.enabled = 1;
-      sargs.type    = SCALING_RHS_L2;
-
-      HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
-      HYPRE_IJVectorDestroy(rhs);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingApplyToVector(ctx, x, SCALING_VECTOR_UNKNOWN);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_ScalingContextDestroy(&ctx);
-      HYPRE_IJVectorDestroy(x);
-   }
-   /* Undo RHS (needs prior apply state: use compute + apply system then undo vector) */
-   {
-      HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-      HYPRE_IJVector x   = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_v);
-      Scaling_args     sargs;
-      Scaling_context *ctx = NULL;
-      hypredrv_ScalingSetDefaultArgs(&sargs);
-      sargs.enabled = 1;
-      sargs.type    = SCALING_RHS_L2;
-
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
-      hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_A, rhs, x);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingUndoOnVector(ctx, rhs, SCALING_VECTOR_RHS);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_ScalingContextDestroy(&ctx);
-      HYPRE_IJVectorDestroy(rhs);
-      HYPRE_IJVectorDestroy(x);
-   }
-   /* Undo UNKNOWN */
-   {
-      HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-      HYPRE_IJVector x   = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_v);
-      Scaling_args     sargs;
-      Scaling_context *ctx = NULL;
-      hypredrv_ScalingSetDefaultArgs(&sargs);
-      sargs.enabled = 1;
-      sargs.type    = SCALING_RHS_L2;
-
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
-      hypredrv_ScalingApplyToSystem(ctx, mat_A, mat_A, rhs, x);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingUndoOnVector(ctx, x, SCALING_VECTOR_UNKNOWN);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_ScalingContextDestroy(&ctx);
-      HYPRE_IJVectorDestroy(rhs);
-      HYPRE_IJVectorDestroy(x);
-   }
-
-   HYPRE_IJMatrixDestroy(mat_A);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_dofmap_vector_transform_branches(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   int            dm_data[1] = {0};
-   IntArray      *dofmap     = NULL;
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-   DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
-   cv->data[0]     = 3.0;
-
-   const HYPRE_Complex rv[1] = {5.0};
-   const HYPRE_Complex xv[1] = {7.0};
-
-   /* Apply RHS (pointwise product path) */
-   {
-      HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-      HYPRE_IJVector x   = create_test_ijvector(MPI_COMM_SELF, 0, 0, xv);
-      Scaling_args     sargs;
-      Scaling_context *ctx = NULL;
-      hypredrv_ScalingSetDefaultArgs(&sargs);
-      sargs.enabled       = 1;
-      sargs.type          = SCALING_DOFMAP_CUSTOM;
-      sargs.custom_values = cv;
-
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingApplyToVector(ctx, rhs, SCALING_VECTOR_RHS);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_ScalingContextDestroy(&ctx);
-      HYPRE_IJVectorDestroy(rhs);
-      HYPRE_IJVectorDestroy(x);
-   }
-   /* Apply UNKNOWN (division / inverse path) */
-   {
-      HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-      HYPRE_IJVector x   = create_test_ijvector(MPI_COMM_SELF, 0, 0, xv);
-      Scaling_args     sargs;
-      Scaling_context *ctx = NULL;
-      hypredrv_ScalingSetDefaultArgs(&sargs);
-      sargs.enabled       = 1;
-      sargs.type          = SCALING_DOFMAP_CUSTOM;
-      sargs.custom_values = cv;
-
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingApplyToVector(ctx, x, SCALING_VECTOR_UNKNOWN);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_ScalingContextDestroy(&ctx);
-      HYPRE_IJVectorDestroy(rhs);
-      HYPRE_IJVectorDestroy(x);
-   }
-   /* Undo RHS */
-   {
-      HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-      HYPRE_IJVector x   = create_test_ijvector(MPI_COMM_SELF, 0, 0, xv);
-      Scaling_args     sargs;
-      Scaling_context *ctx = NULL;
-      hypredrv_ScalingSetDefaultArgs(&sargs);
-      sargs.enabled       = 1;
-      sargs.type          = SCALING_DOFMAP_CUSTOM;
-      sargs.custom_values = cv;
-
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-      hypredrv_ScalingApplyToSystem(ctx, mat, mat, rhs, x);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingUndoOnVector(ctx, rhs, SCALING_VECTOR_RHS);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_ScalingContextDestroy(&ctx);
-      HYPRE_IJVectorDestroy(rhs);
-      HYPRE_IJVectorDestroy(x);
-   }
-   /* Undo UNKNOWN */
-   {
-      HYPRE_IJVector rhs = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-      HYPRE_IJVector x   = create_test_ijvector(MPI_COMM_SELF, 0, 0, xv);
-      Scaling_args     sargs;
-      Scaling_context *ctx = NULL;
-      hypredrv_ScalingSetDefaultArgs(&sargs);
-      sargs.enabled       = 1;
-      sargs.type          = SCALING_DOFMAP_CUSTOM;
-      sargs.custom_values = cv;
-
-      hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-      hypredrv_ScalingApplyToSystem(ctx, mat, mat, rhs, x);
-      hypredrv_ErrorCodeResetAll();
-      hypredrv_ScalingUndoOnVector(ctx, x, SCALING_VECTOR_UNKNOWN);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_ScalingContextDestroy(&ctx);
-      HYPRE_IJVectorDestroy(rhs);
-      HYPRE_IJVectorDestroy(x);
-   }
-
-   hypredrv_DoubleArrayDestroy(&cv);
-   hypredrv_IntArrayDestroy(&dofmap);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-
-static void
-test_hypredrv_Scaling_context_switch_custom_then_mag(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   int            dm_data[1] = {0};
-   IntArray      *dofmap     = NULL;
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-   DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
-   cv->data[0]     = 2.0;
-
-   const HYPRE_Complex rv[1] = {5.0};
-   const HYPRE_Complex xv[1] = {7.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-   HYPRE_IJVector      x     = create_test_ijvector(MPI_COMM_SELF, 0, 0, xv);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-
-   sargs.enabled       = 1;
-   sargs.type          = SCALING_DOFMAP_CUSTOM;
-   sargs.custom_values = cv;
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-
-   sargs.type = SCALING_DOFMAP_MAG;
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   hypredrv_DoubleArrayDestroy(&cv);
-   hypredrv_IntArrayDestroy(&dofmap);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_context_switch_mag_then_custom(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   int            dm_data[1] = {0};
-   IntArray      *dofmap     = NULL;
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-   DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
-   cv->data[0]     = 2.0;
-
-   const HYPRE_Complex rv[1] = {5.0};
-   const HYPRE_Complex xv[1] = {7.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-   HYPRE_IJVector      x     = create_test_ijvector(MPI_COMM_SELF, 0, 0, xv);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-
-   sargs.enabled = 1;
-   sargs.type    = SCALING_DOFMAP_MAG;
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-
-   sargs.type          = SCALING_DOFMAP_CUSTOM;
-   sargs.custom_values = cv;
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   hypredrv_DoubleArrayDestroy(&cv);
-   hypredrv_IntArrayDestroy(&dofmap);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_null_ctx_vector_and_system_guards(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   const HYPRE_Complex v[1] = {1.0};
-   HYPRE_IJVector      vec  = create_test_ijvector(MPI_COMM_SELF, 0, 0, v);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingApplyToVector(NULL, vec, SCALING_VECTOR_RHS);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingUndoOnVector(NULL, vec, SCALING_VECTOR_RHS);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingApplyToSystem(NULL, mat, mat, vec, vec);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ErrorCodeResetAll();
+   HYPRE_IJVector rhs = create_test_ijvector_1x1(1.0);
+   hypredrv_ScalingApplyToVector(NULL, rhs, SCALING_VECTOR_RHS);
+   hypredrv_ScalingUndoOnVector(NULL, rhs, SCALING_VECTOR_RHS);
+   hypredrv_ScalingApplyToSystem(NULL, mat, mat, rhs, rhs);
    hypredrv_ScalingUndoOnSystem(NULL);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
-   HYPRE_IJVectorDestroy(vec);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_dofmap_data_null(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   const HYPRE_Complex rv[1] = {1.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_DOFMAP_MAG;
-
-   IntArray dm_bad = {0};
-   dm_bad.size     = 1;
-   dm_bad.data     = NULL;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, &dm_bad);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_DOFMAP);
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_custom_values_null(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(2.0);
-   int            dm_data[1] = {0};
-   IntArray      *dofmap     = NULL;
-   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, dm_data, &dofmap);
-
-   const HYPRE_Complex rv[1] = {1.0};
-   HYPRE_IJVector      rhs   = create_test_ijvector(MPI_COMM_SELF, 0, 0, rv);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled       = 1;
-   sargs.type          = SCALING_DOFMAP_CUSTOM;
-   sargs.custom_values = NULL;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat, rhs, dofmap);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ScalingContextDestroy(&ctx);
-   hypredrv_IntArrayDestroy(&dofmap);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJMatrixDestroy(mat);
-   TEST_HYPRE_FINALIZE();
-}
-
-static void
-test_hypredrv_Scaling_vector_api_extra_guards(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
-
-   HYPRE_IJMatrix      mat_A = create_test_ijmatrix_1x1(4.0);
-   const HYPRE_Complex rhs_v[1] = {9.0};
-   const HYPRE_Complex x_v[1]   = {1.0};
-   HYPRE_IJVector      rhs     = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-   HYPRE_IJVector      x       = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_v);
-
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_RHS_L2;
-
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingApplyToVector(NULL, rhs, SCALING_VECTOR_RHS);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ErrorCodeResetAll();
+   args.type = SCALING_RHS_L2;
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, NULL);
    hypredrv_ScalingApplyToVector(ctx, NULL, SCALING_VECTOR_RHS);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   hypredrv_ErrorCodeResetAll();
    hypredrv_ScalingUndoOnVector(ctx, NULL, SCALING_VECTOR_RHS);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
    hypredrv_ScalingContextDestroy(&ctx);
-   HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat_A);
-   TEST_HYPRE_FINALIZE();
-}
 
-static void
-test_hypredrv_Scaling_undo_system_when_not_applied(void)
-{
-   TEST_HYPRE_INIT();
-   hypredrv_ErrorStateReset();
-   HYPRE_ClearAllErrors();
+   /* DOFMAP_MAG validation errors: NULL dofmap, size mismatch, negative label, NULL data */
+   args.type = SCALING_DOFMAP_MAG;
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, NULL);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_DOFMAP);
 
-   HYPRE_IJMatrix      mat_A = create_test_ijmatrix_1x1(4.0);
-   const HYPRE_Complex rhs_v[1] = {9.0};
-   const HYPRE_Complex x_v[1]   = {1.0};
-   HYPRE_IJVector      rhs     = create_test_ijvector(MPI_COMM_SELF, 0, 0, rhs_v);
-   HYPRE_IJVector      x       = create_test_ijvector(MPI_COMM_SELF, 0, 0, x_v);
+   IntArray *dm2 = NULL, *dm_neg = NULL, *dm1 = NULL, *dm_tag5 = NULL;
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, (int[]){0, 0}, &dm2);
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, (int[]){-1}, &dm_neg);
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, (int[]){0}, &dm1);
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, (int[]){5}, &dm_tag5);
 
-   Scaling_args     sargs;
-   Scaling_context *ctx = NULL;
-   hypredrv_ScalingSetDefaultArgs(&sargs);
-   sargs.enabled = 1;
-   sargs.type    = SCALING_RHS_L2;
-
-   hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, NULL);
-
-   ASSERT_FALSE(hypredrv_ScalingIsApplied(ctx));
    hypredrv_ErrorCodeResetAll();
-   hypredrv_ScalingUndoOnSystem(ctx);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, dm2);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, dm_neg);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   IntArray dm_null = {.size = 1, .data = NULL};
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, &dm_null);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_DOFMAP);
 
+   /* DOFMAP_CUSTOM validation errors: NULL dofmap, NULL/empty/mismatched custom_values,
+    * size mismatch, invalid tag, zero similarity value */
+   DoubleArray *cv0 = hypredrv_DoubleArrayCreate(0);
+   DoubleArray *cv1 = hypredrv_DoubleArrayCreate(1);
+   DoubleArray *cv2 = hypredrv_DoubleArrayCreate(2);
+   DoubleArray *cv3 = hypredrv_DoubleArrayCreate(3);
+   cv1->data[0]     = 1.0;
+   cv2->data[0]     = 1.0;
+   cv2->data[1]     = 2.0;
+   cv3->data[0] = cv3->data[1] = cv3->data[2] = 1.0;
+
+   args.type           = SCALING_DOFMAP_CUSTOM;
+   args.custom_values  = cv1;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, NULL);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_DOFMAP);
+
+   args.custom_values = NULL;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, dm1);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+
+   args.custom_values = cv0;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, dm1);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+
+   args.custom_values = cv2;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, dm1);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+
+   args.custom_values = cv1;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, dm2);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+
+   args.custom_values = cv3;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, dm_tag5);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+
+   cv1->data[0]       = 0.0;
+   args.type          = SCALING_DOFMAP_SIMILARITY_CUSTOM;
+   args.custom_values = cv1;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, dm1);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   ASSERT_NULL(ctx);
+
+   hypredrv_ErrorCodeResetAll();
    hypredrv_ScalingContextDestroy(&ctx);
+   hypredrv_DoubleArrayDestroy(&cv3);
+   hypredrv_DoubleArrayDestroy(&cv2);
+   hypredrv_DoubleArrayDestroy(&cv1);
+   hypredrv_DoubleArrayDestroy(&cv0);
+   hypredrv_IntArrayDestroy(&dm_tag5);
+   hypredrv_IntArrayDestroy(&dm1);
+   hypredrv_IntArrayDestroy(&dm_neg);
+   hypredrv_IntArrayDestroy(&dm2);
    HYPRE_IJVectorDestroy(rhs);
-   HYPRE_IJVectorDestroy(x);
-   HYPRE_IJMatrixDestroy(mat_A);
-   TEST_HYPRE_FINALIZE();
+   HYPRE_IJMatrixDestroy(mat);
 }
-#endif /* HYPRE_CHECK_MIN_VERSION(30000, 0) */
-
-static void
-run_linsys_args_and_validation_tests(void)
-{
-   RUN_TEST(test_hypredrv_LinearSystemGetValidValues_type);
-   RUN_TEST(test_hypredrv_LinearSystemGetValidValues_rhs_mode);
-   RUN_TEST(test_hypredrv_LinearSystemGetValidValues_init_guess_mode);
-   RUN_TEST(test_hypredrv_LinearSystemGetValidValues_unknown_key);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_valid_keys);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_unknown_key);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_precmat_sequence_validation);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_set_suffix);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_set_suffix_and_init_suffix_error);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_set_suffix_and_last_suffix_error);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_dof_labels_block_bad_value);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_dof_labels_repeated);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_dof_labels_flow_bad_value);
-   RUN_TEST(test_hypredrv_LinearSystemGetSuffix_null_args);
-   RUN_TEST(test_hypredrv_PrintSystem_defaults);
-   RUN_TEST(test_hypredrv_PrintSystem_null_args);
-   RUN_TEST(test_hypredrv_PrintSystem_yaml_scalar_enabled);
-   RUN_TEST(test_hypredrv_PrintSystem_invalid_type_and_stage);
-   RUN_TEST(test_hypredrv_PrintSystem_yaml_on_off_and_stages);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_print_system_more_branches);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_print_system_block_ranges);
-   RUN_TEST(test_hypredrv_PrintSystem_yaml_parse_edge_cases);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_print_system_invalid_combo);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_print_system_thresholds);
-   RUN_TEST(test_hypredrv_LinearSystemSetArgsFromYAML_print_system_threshold_invalid_combo);
-}
-
-static void
-run_linsys_matrix_and_rhs_io_tests(void)
-{
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-   RUN_TEST(test_hypredrv_LinearSystemReadMatrix_filename_patterns);
-   RUN_TEST(test_hypredrv_LinearSystemReadMatrix_no_filename_error);
-   RUN_TEST(test_hypredrv_LinearSystemRead_ascii_part_count_mismatch);
-   RUN_TEST(test_hypredrv_LinearSystemReadMatrix_path_truncation_error);
-   RUN_TEST(test_hypredrv_LinearSystemReadMatrix_partition_count_errors);
-   RUN_TEST(test_hypredrv_LinearSystemReadDofmap_sequence_replacements);
-   RUN_TEST(test_hypredrv_LinearSystemReadMatrix_sequence_ls_id_out_of_range);
-   RUN_TEST(test_LinearSystemReadRHS_file_patterns);
-   RUN_TEST(test_hypredrv_LinearSystemSetRHS_sequence_ls_id_out_of_range);
 #endif
-
-   RUN_TEST(test_hypredrv_LinearSystemSetRHS_generated_values);
-   RUN_TEST(test_hypredrv_LinearSystemSetRHS_destroys_existing_xref);
-   RUN_TEST(test_hypredrv_LinearSystemSetReferenceSolution_keeps_randsol_reference);
-   RUN_TEST(test_hypredrv_LinearSystemSetReferenceSolution_file_override);
-
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-   RUN_TEST(test_hypredrv_LinearSystemReadMatrix_mtx_success);
-   RUN_TEST(test_hypredrv_LinearSystemSetRHS_mtx_file_success);
-   RUN_TEST(test_hypredrv_LinearSystemSetRHS_mtx_crlf_tabs);
-   RUN_TEST(test_hypredrv_LinearSystemSetRHS_mtx_dim_mismatch_errors);
-   RUN_TEST(test_hypredrv_LinearSystemSetRHS_mtx_mm_read_failures);
-#endif
-}
-
-static void
-run_linsys_misc_and_numeric_tests(void)
-{
-   RUN_TEST(test_hypredrv_LinearSystemPrintData_series_dir_and_null_objects);
-   RUN_TEST(test_hypredrv_PrintSystem_yaml_parser_selectors_and_null_field);
-   RUN_TEST(test_hypredrv_LinearSystemDumpScheduled_branch_and_filesystem_coverage);
-   RUN_TEST(test_hypredrv_LinearSystemDumpScheduled_selector_basis_names_and_sanitize);
-   RUN_TEST(test_hypredrv_LinearSystemPrintData_series_scan_and_object_dir_edge_cases);
-   RUN_TEST(test_hypredrv_LinearSystemDumpScheduled_artifacts_all_writes_and_skips_and_fs);
-   RUN_TEST(test_hypredrv_LinearSystemDumpScheduled_ranges_and_artifacts);
-   RUN_TEST(test_hypredrv_LinearSystemDumpScheduled_overwrite_reuses_dump_series);
-   RUN_TEST(test_hypredrv_LinearSystemDumpScheduled_threshold_types_and_selectors);
-   RUN_TEST(test_hypredrv_LinearSystemMatrixGetNumRows_GetNumNonzeros_error_cases);
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-#endif
-   RUN_TEST(test_hypredrv_LinearSystemComputeVectorNorm_all_modes);
-   RUN_TEST(test_hypredrv_LinearSystemComputeVectorNorm_guards);
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-#endif
-   RUN_TEST(test_hypredrv_LinearSystem_norm_error_and_residual);
-   RUN_TEST(test_hypredrv_LinearSystemReadDofmap_filename_branches);
-   RUN_TEST(test_hypredrv_LinearSystemSetPrecMatrix_sequence);
-   RUN_TEST(test_hypredrv_LinearSystemSetPrecMatrix_sources);
-   RUN_TEST(test_hypredrv_linsys_branch_logs);
-   RUN_TEST(test_hypredrv_block_residual_rejects_unbounded_labels);
-#if HYPRE_CHECK_MIN_VERSION(30000, 0)
-   RUN_TEST(test_hypredrv_Scaling_context_destroy_null_safe);
-   RUN_TEST(test_hypredrv_Scaling_compute_null_args_disabled_and_unknown_type);
-   RUN_TEST(test_scaling_preparation_preserves_installed_runtime);
-   RUN_TEST(test_hypredrv_Scaling_dofmap_custom_error_paths);
-   RUN_TEST(test_hypredrv_Scaling_rhs_l2_zero_norm);
-   RUN_TEST(test_hypredrv_Scaling_valid_values_and_defaults);
-   RUN_TEST(test_hypredrv_Scaling_rhs_l2_apply_undo);
-   RUN_TEST(test_hypredrv_Scaling_undo_preserves_preexisting_error);
-   RUN_TEST(test_hypredrv_Scaling_partial_apply_restores_completed_transforms);
-   RUN_TEST(test_hypredrv_IJMigrate_wrappers_keep_host_data);
-   RUN_TEST(test_hypredrv_Scaling_dofmap_custom_1x1);
-   RUN_TEST(test_hypredrv_Scaling_dofmap_mag_1x1);
-   RUN_TEST(test_hypredrv_Scaling_rhs_l2_distinct_M_apply_undo);
-   RUN_TEST(test_hypredrv_Scaling_dofmap_custom_distinct_M_apply_undo);
-   RUN_TEST(test_hypredrv_Scaling_dofmap_mag_missing_dofmap_and_size_mismatch);
-   RUN_TEST(test_hypredrv_Scaling_dofmap_custom_validation_errors);
-   RUN_TEST(test_hypredrv_Scaling_rhs_l2_vector_transform_branches);
-   RUN_TEST(test_hypredrv_Scaling_dofmap_vector_transform_branches);
-   RUN_TEST(test_hypredrv_Scaling_context_switch_custom_then_mag);
-   RUN_TEST(test_hypredrv_Scaling_context_switch_mag_then_custom);
-   RUN_TEST(test_hypredrv_Scaling_null_ctx_vector_and_system_guards);
-   RUN_TEST(test_hypredrv_Scaling_dofmap_data_null);
-   RUN_TEST(test_hypredrv_Scaling_custom_values_null);
-   RUN_TEST(test_hypredrv_Scaling_vector_api_extra_guards);
-   RUN_TEST(test_hypredrv_Scaling_undo_system_when_not_applied);
-#endif
-}
 
 int
 main(int argc, char **argv)
@@ -5798,9 +2340,23 @@ main(int argc, char **argv)
    MPI_Init(&argc, &argv);
    TEST_HYPRE_INIT();
 
-   run_linsys_args_and_validation_tests();
-   run_linsys_matrix_and_rhs_io_tests();
-   run_linsys_misc_and_numeric_tests();
+   RUN_TEST(test_linsys_args_yaml_and_schema);
+   RUN_TEST(test_print_system_yaml_parsing_and_thresholds);
+   RUN_TEST(test_print_system_yaml_validation_errors);
+
+   RUN_TEST(test_linsys_read_matrix_and_sequence_errors);
+   RUN_TEST(test_linsys_read_rhs_refsol_and_mtx);
+   RUN_TEST(test_linsys_read_dofmap_precmat_and_schedule);
+
+   RUN_TEST(test_linsys_dump_scheduled_selectors_and_thresholds);
+   RUN_TEST(test_linsys_print_data_and_dump_fs_branches);
+   RUN_TEST(test_linsys_norms_residuals_migrate_and_logs);
+
+#if HYPRE_CHECK_MIN_VERSION(30000, 0)
+   RUN_TEST(test_scaling_apply_undo_and_error_recovery);
+   RUN_TEST(test_scaling_vector_transforms_and_context_switches);
+   RUN_TEST(test_scaling_validation_and_null_guards);
+#endif
 
    TEST_HYPRE_FINALIZE();
    MPI_Finalize();

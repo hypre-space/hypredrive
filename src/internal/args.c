@@ -193,21 +193,10 @@ hypredrv_InputArgsDestroy(input_args **iargs_ptr)
          hypredrv_PreconArgsDestroyRuntimeState(iargs->precon_method, &iargs->precon);
          hypredrv_PreconArgsDestroyOwnedConfig(iargs->precon_method, &iargs->precon);
       }
-      if (iargs->precon_methods)
-      {
-         free(iargs->precon_methods);
-         iargs->precon_methods = NULL;
-      }
-      if (iargs->precon_variants)
-      {
-         free(iargs->precon_variants);
-         iargs->precon_variants = NULL;
-      }
+      free(iargs->precon_methods);
+      free(iargs->precon_variants);
       hypredrv_PreconReuseDestroyArgs(&iargs->precon_reuse);
-      if (iargs->scaling.custom_values)
-      {
-         hypredrv_DoubleArrayDestroy(&iargs->scaling.custom_values);
-      }
+      hypredrv_DoubleArrayDestroy(&iargs->scaling.custom_values);
       hypredrv_IntArrayDestroy(&iargs->ls.set_suffix);
       hypredrv_PrintSystemDestroyArgs(&iargs->ls.print_system);
       hypredrv_DofLabelMapDestroy(&iargs->ls.dof_labels);
@@ -1072,7 +1061,7 @@ hypredrv_InputArgsSetPreconVariant(hypredrv_t *hypredrv, int variant_idx)
    }
    /* All ranks must select the same transition before any rank retires native
     * consumers. An unchanged variant follows the same validation boundary. */
-   int selection[] = {variant_idx, current_variant, method};
+   const int selection[] = {variant_idx, current_variant, method};
    if (!hypredrv_RanksAgreeOnInts(hypredrv->comm, selection, 3))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
@@ -1150,7 +1139,7 @@ PreconVariantStorageCreate(int num_variants, precon_t **methods_ptr,
 }
 
 static void
-PresetPreparePrecon(hypredrv_t *hypredrv, input_args *iargs, const char *preset,
+PresetPreparePrecon(hypredrv_t *hypredrv, const input_args *iargs, const char *preset,
                     PresetReplacement *repl)
 {
    precon_t     precon_method      = PRECON_NONE;
@@ -1208,7 +1197,7 @@ PresetPrepareReplacement(hypredrv_t *hypredrv, input_args *iargs,
 /* All validation and allocation is complete. Release native borrowers
  * before replacing their configuration, then publish the prepared value once. */
 static void
-PresetPublish(hypredrv_t *hypredrv, input_args *iargs, input_args *created,
+PresetPublish(hypredrv_t *hypredrv, input_args *iargs, const input_args *created,
               hypredrv_PresetKind kind, PreconReuseState **reuse_state,
               const PresetReplacement *repl)
 {
@@ -1272,7 +1261,7 @@ hypredrv_InputArgsSetPreset(hypredrv_t *hypredrv, hypredrv_PresetKind kind,
    if (!hypredrv_ErrorCodeActive())
       PresetPrepareReplacement(hypredrv, iargs, kind, preset, &repl);
 
-   int selection[] = {
+   const int selection[] = {
       (int)kind, repl.method,
       kind == HYPREDRV_PRESET_PRECON && iargs ? iargs->active_precon_variant : -1};
    if (!hypredrv_RanksAgreeOnInts(hypredrv->comm, selection, 3))

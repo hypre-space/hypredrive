@@ -666,7 +666,7 @@ static const HelpNode NodeMUMPSCNTL = {
    1,
 };
 
-static const HelpNode NodePrecon   = {
+static const HelpNode NodePrecon = {
    "preconditioner",           "Preconditioner settings",
    "<preconditioner-type>",    hypredrv_PreconGetValidKeys,
    HelpPreconTypeValues,       PreconChildren,

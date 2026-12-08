@@ -188,7 +188,7 @@ HYPRE_Int hypredrv_NestedKrylovSolve(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
                                      HYPRE_Vector);
 /* Per-cycle teardown preserves a direct runtime when its reuse policy permits it.
  * The next application requires a successful setup on the current operator. */
-void      hypredrv_NestedKrylovRelease(NestedKrylov_args *);
-void      hypredrv_NestedKrylovDestroy(NestedKrylov_args *);
+void hypredrv_NestedKrylovRelease(NestedKrylov_args *);
+void hypredrv_NestedKrylovDestroy(NestedKrylov_args *);
 
 #endif /* SOLVER_HEADER */
