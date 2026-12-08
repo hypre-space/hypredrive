@@ -16,6 +16,7 @@ Unreleased
 - Fix umpire linking issues (#276, #277)
 - Code refactoring (#275, #280, #281)
 - Improve CI caching and cache cleanup (#271, #273)
+- Add a runtime precision option to the HYPRE-backed preconditioners (requires HYPRE 3.2.0 or newer built with mixed precision)
 
 #====================================
 

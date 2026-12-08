@@ -198,6 +198,7 @@ set(SOURCE_FILES
     src/internal/mgr_reuse.c
     src/internal/mgr_construct.c
     src/internal/precon.c
+    src/internal/precision.c
     src/internal/precon_reuse.c
     src/internal/presets.c
     src/internal/direct.c

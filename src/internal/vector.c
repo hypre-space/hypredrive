@@ -33,8 +33,11 @@ ParVectorValidLocal(hypre_ParVector *par)
 HYPRE_ParVector
 hypredrv_IJVectorParVector(HYPRE_IJVector vec)
 {
+   /* GetObject returns hypre's sticky error flag, which a benign leftover (e.g. the
+    * HYPRE_ERROR_CONV of an inner solver) keeps set: the object alone tells. */
    void *obj = NULL;
-   return (vec && HYPRE_IJVectorGetObject(vec, &obj) == 0) ? (HYPRE_ParVector)obj : NULL;
+   if (vec) HYPRE_IJVectorGetObject(vec, &obj);
+   return (HYPRE_ParVector)obj;
 }
 
 uint32_t

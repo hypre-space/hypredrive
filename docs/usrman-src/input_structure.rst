@@ -1039,6 +1039,46 @@ These forms are ``preconditioner: jacobi`` and ``preconditioner: gauss-seidel``.
 Internally, both forms limit BoomerAMG to one level and configure a V(1,0) cycle.
 They also set the global relaxation type for the single-level execution path.
 
+All HYPRE-backed preconditioner blocks accept a ``precision`` option:
+
+- ``precision`` - runtime precision used for that preconditioner. Available values are
+  ``single``, ``double``, and ``longdouble``. The default is the precision of the
+  linear system, that is, the precision HYPRE itself was built for (``double`` unless
+  HYPRE was configured otherwise). Any other value requires HYPRE 3.2.0 or newer built
+  with ``HYPRE_ENABLE_MIXED_PRECISION=ON``; the matrix, right-hand side, and auxiliary
+  operators are then converted to the preconditioner precision as needed.
+  With ``longdouble``, the ``print_level`` of the preconditioner and of the solvers
+  nested in it is ignored, because HYPRE does not print its statistics correctly at
+  that precision.
+
+.. code-block:: yaml
+
+    preconditioner:
+      amg:
+        precision: single
+
+.. note::
+
+   HYPRE runs an entire solver hierarchy at a given precision. For a composite
+   preconditioner such as MGR, the ``precision`` set on the top-level block governs
+   the whole hierarchy: the precision of nested components (F/G-relaxation, the
+   coarsest solver, and any nested MGR) is inherited from the top level, and any
+   ``precision`` set on those nested blocks is ignored. The same holds for the
+   ``ilu`` and ``fsai`` blocks of an AMG complex smoother. Set ``precision`` once, on
+   the outermost preconditioner.
+
+   The MGR ``symmetric_diagonal_scaling`` option is only available when the MGR
+   precision matches the precision of the linear system.
+
+.. warning::
+
+   A reduced-precision preconditioner narrows the range of problems it can handle. An
+   incomplete factorization or a coarse solve that is stable in double precision can
+   break down in single precision on a badly conditioned block, and the Krylov solver
+   may not notice. Check the relative residual norm reported in the statistics
+   summary, which is computed from the true residual of the linear system, against a
+   double-precision run before relying on a reduced-precision configuration.
+
 Preconditioner presets
 ~~~~~~~~~~~~~~~~~~~~~~
 

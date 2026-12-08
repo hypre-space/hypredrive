@@ -11,6 +11,7 @@
 #include "internal/error.h"
 #include "internal/gen_macros.h"
 #include "internal/mgr_internal.h"
+#include "internal/precision.h"
 #include "logging.h"
 
 #define MGR_FAIL_FALSE(...) (hypredrv_ErrorFail(ERROR_INVALID_VAL, __VA_ARGS__), false)
@@ -382,6 +383,7 @@ FIELD_MAP(k_mgr_relax, {"jacobi", 7}, {"h-fgs", 3}, {"h-bgs", 4}, {"ch-gs", 5},
       .values = &k_mgr_grlx_type)
 
 #define MGR_FIELDS(_X, _s)                                                \
+   PRECISION_FIELD(_X, _s)                                                \
    _X(_s, non_c_to_f, FIELD_INT, .i = 1)                                  \
    _X(_s, pmax, FIELD_INT)                                                \
    _X(_s, interp_sweeps, FIELD_INT)                                       \

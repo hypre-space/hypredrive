@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "HYPRE_parcsr_mv.h"
+#include "internal/precision.h"
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+#include "HYPRE_parcsr_mv_mp.h"
+#endif
 #include "_hypre_IJ_mv.h"     /* For hypre_IJVectorGlobalNumRows */
 #include "_hypre_parcsr_ls.h" /* For hypre_ParAMGDataSmoother */
 #include "_hypre_parcsr_mv.h" /* For hypre_ParVectorComm, hypre_ParVectorInitialize_v2 */
@@ -123,6 +127,7 @@ FIELD_MAP(k_amg_smoother, {"fsai", 4}, {"ilu", 5}, {"schwarz", 6}, {"pilut", 7},
    _X(_s, ilu, FIELD_NESTED, .schema = &hypredrv_ILUSchema)
 
 #define AMG_FIELDS(_X, _s)                                               \
+   PRECISION_FIELD(_X, _s)                                               \
    _X(_s, max_iter, FIELD_INT, .i = 1)                                   \
    _X(_s, print_level, FIELD_INT)                                        \
    _X(_s, tolerance, FIELD_REAL)                                         \
@@ -150,10 +155,7 @@ hypredrv_AMGDestroyRBMs(AMG_args *args)
 {
    if (!args) return;
    for (HYPRE_Int i = 0; i < args->num_rbms; i++)
-   {
-      HYPRE_ParVectorDestroy(args->rbms[i]);
-      args->rbms[i] = NULL;
-   }
+      hypredrv_PrecisionVectorDestroy(&args->rbms[i]);
    args->interp_vec_variant     = 2;
    args->num_rbms               = 0;
    args->rbm_source_generation  = 0;
@@ -201,6 +203,9 @@ AMGCreateRBMsFromHost(AMG_args *args, MPI_Comm comm, HYPRE_Int variant,
 {
    hypredrv_AMGDestroyRBMs(args);
    args->interp_vec_variant = variant;
+   /* Built from HYPRE_Complex host data, i.e. at the precision this file is compiled
+    * for, then converted to the AMG precision that hypre reads them at. */
+   HYPRE_Precision previous = hypredrv_PrecisionPush(HYPRE_OBJECT_PRECISION);
    for (HYPRE_Int mode = 0; mode < AMG_NUM_RBMS; mode++)
    {
       HYPRE_BigInt part[2] = {local_start, local_start + local_size};
@@ -218,7 +223,7 @@ AMGCreateRBMsFromHost(AMG_args *args, MPI_Comm comm, HYPRE_Int variant,
          hypredrv_AMGDestroyRBMs(args);
          args->interp_vec_variant = variant;
          hypredrv_AllocationFailure("Failed to create rigid-body-mode vectors");
-         return;
+         break;
       }
       HYPRE_Complex *data =
          hypre_VectorData(hypre_ParVectorLocalVector(args->rbms[mode]));
@@ -229,6 +234,11 @@ AMGCreateRBMsFromHost(AMG_args *args, MPI_Comm comm, HYPRE_Int variant,
                                           (size_t)vstride) +
                                          ((size_t)i * (size_t)istride)];
    }
+   hypredrv_PrecisionPop(previous);
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   for (HYPRE_Int mode = 0; mode < args->num_rbms; mode++)
+      HYPRE_ParVectorConvert_mp(args->rbms[mode], args->precision);
+#endif
 }
 #endif
 
@@ -303,9 +313,17 @@ static bool
 AMGProjectedRBMsMatch(const AMG_args *args, uint64_t generation, size_t size,
                       uint64_t hash)
 {
-   return (
-      bool)(args->interp_vec_variant == 1 && args->rbm_source_generation == generation &&
-            args->rbm_source_labels_size == size && args->rbm_source_labels_hash == hash);
+   bool match =
+      (bool)(args->interp_vec_variant == 1 && args->rbm_source_generation == generation &&
+             args->rbm_source_labels_size == size &&
+             args->rbm_source_labels_hash == hash);
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   /* Modes converted for another AMG precision cannot be reused. */
+   for (HYPRE_Int i = 0; match && i < args->num_rbms; i++)
+      match =
+         hypre_ParVectorPrecision((hypre_ParVector *)args->rbms[i]) == args->precision;
+#endif
+   return match;
 }
 
 static int *
@@ -452,7 +470,10 @@ hypredrv_AMGSetDofFunc(const AMG_args *args, const IntArray *dofmap, HYPRE_Solve
       hypre_TFree(h_dof, HYPRE_MEMORY_HOST);
    }
 #endif
+   /* The caller is outside the precision guard used to create `precon`. */
+   HYPRE_Precision previous = hypredrv_PrecisionPush(args->precision);
    HYPRE_BoomerAMGSetDofFunc(precon, dof_func);
+   hypredrv_PrecisionPop(previous);
 }
 
 static void
@@ -504,6 +525,19 @@ AMGApplyNodalInterpolation(HYPRE_Solver precon, AMG_args *args)
 HYPRE_Int
 hypredrv_AMGDestroy(HYPRE_Solver precon)
 {
+   /* hypre lays out hypre_ParAMGData per precision, so for another precision than this
+    * file is compiled for only the hypre_Solver header is readable. Without a completed
+    * setup, drop the smoother levels through the public setter, which dispatches on the
+    * pushed precision. The smoother array itself is the surer sign where readable:
+    * hypre clears the setup flag when a setup starts, not only when none ran. */
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   if (hypredrv_PrecisionActive() != HYPRE_OBJECT_PRECISION)
+   {
+      if (precon && !hypre_SolverSetupIsDone((hypre_Solver *)precon))
+         HYPRE_BoomerAMGSetSmoothNumLevels(precon, 0);
+      return HYPRE_BoomerAMGDestroy(precon);
+   }
+#endif
    hypre_ParAMGData *data = (hypre_ParAMGData *)precon;
    if (data && !hypre_ParAMGDataSmoother(data)) hypre_ParAMGDataSmoothNumLevels(data) = 0;
    return HYPRE_BoomerAMGDestroy(precon);
@@ -574,7 +608,7 @@ hypredrv_AMGCreate(AMG_args *args, HYPRE_Solver *precon_ptr)
       AS(AggPMaxElmts, ag->max_nnz_row),
       AS(AggP12MaxElmts, ag->P12_max_elements),
       AS(NumPaths, ag->num_paths),
-      AS(PrintLevel, args->print_level),
+      AS(PrintLevel, hypredrv_PrecisionPrintLevel(args->print_level)),
       AS(MaxIter, args->max_iter),
       AS(ChebyOrder, rx->chebyshev.order),
       AS(ChebyEigEst, rx->chebyshev.eig_est),
@@ -586,7 +620,7 @@ hypredrv_AMGCreate(AMG_args *args, HYPRE_Solver *precon_ptr)
       AS(SmoothNumLevels, sm->num_levels)};
    const struct
    {
-      HYPRE_Int (*fn)(HYPRE_Solver, HYPRE_Real);
+      HYPRE_Int (*fn)(HYPRE_Solver, hypredrv_RealArg);
       HYPRE_Real v;
    } rsets[] = {
 #if HYPRE_CHECK_MIN_VERSION(22100, 0)

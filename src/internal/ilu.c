@@ -7,6 +7,7 @@
 
 #include "internal/ilu.h"
 #include "internal/gen_macros.h"
+#include "internal/precision.h"
 
 FIELD_MAP(k_ilu_type, {"bj-iluk", 0}, {"bj-ilut", 1}, {"gmres-iluk", 10},
           {"gmres-ilut", 11}, {"nsh-iluk", 20}, {"nsh-ilut", 21}, {"ras-iluk", 30},
@@ -14,6 +15,7 @@ FIELD_MAP(k_ilu_type, {"bj-iluk", 0}, {"bj-ilut", 1}, {"gmres-iluk", 10},
           {"rap-mod-ilu0", 50});
 
 #define ILU_FIELDS(_X, _s)                                        \
+   PRECISION_FIELD(_X, _s)                                        \
    _X(_s, max_iter, FIELD_INT, .i = 1, .check = FIELD_GT0)        \
    _X(_s, print_level, FIELD_INT)                                 \
    _X(_s, type, FIELD_INT, .values = &k_ilu_type)                 \
@@ -52,7 +54,7 @@ hypredrv_ILUCreate(const ILU_args *args, HYPRE_Solver *precon_ptr)
    HYPRE_ILUSetLowerJacobiIters(precon, args->lower_jac_iters);
    HYPRE_ILUSetUpperJacobiIters(precon, args->upper_jac_iters);
 #endif
-   HYPRE_ILUSetPrintLevel(precon, args->print_level);
+   HYPRE_ILUSetPrintLevel(precon, hypredrv_PrecisionPrintLevel(args->print_level));
    HYPRE_ILUSetMaxIter(precon, args->max_iter);
    HYPRE_ILUSetTol(precon, args->tolerance);
    HYPRE_ILUSetMaxNnzPerRow(precon, args->max_row_nnz);

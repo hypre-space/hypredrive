@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include "HYPRE_parcsr_ls.h"
 #include "internal/cheby.h"
+#include "internal/compatibility.h"
 #include "internal/containers.h"
 #include "internal/fsai.h"
 #include "internal/ilu.h"
@@ -54,6 +55,7 @@ typedef struct AMGint_args_struct
 
 typedef struct AMG_args_struct
 {
+   HYPRE_Precision precision;
    AMGint_args     interpolation;
    AMGagg_args     aggressive;
    AMGcsn_args     coarsening;

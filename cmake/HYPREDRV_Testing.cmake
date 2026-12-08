@@ -951,6 +951,9 @@ endfunction()
 
 function(hypredrv_check_hypre_symbol symbol)
     set(_hypredrv_out_var "HYPREDRV_HAVE_${symbol}")
+    # check_c_source_compiles caches its result; the answer must follow the
+    # HYPRE configuration of this configure run, not that of an earlier one.
+    unset(${_hypredrv_out_var} CACHE)
     set(_hypredrv_saved_includes "${CMAKE_REQUIRED_INCLUDES}")
     _hypredrv_collect_plain_include_dirs(_hypredrv_required_includes
         ${HYPRE_INCLUDE_DIRS}
@@ -1055,6 +1058,7 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
     # Check for optional hypre features used to gate tests.
     hypredrv_check_hypre_symbol(HYPRE_DEVELOP_NUMBER)
     hypredrv_check_hypre_symbol(HYPRE_USING_DSUPERLU)
+    hypredrv_check_hypre_symbol(HYPRE_MIXED_PRECISION)
 
     # Must be called before add_subdirectory(tests) so that add_test() calls work
     enable_testing()

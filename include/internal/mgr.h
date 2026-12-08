@@ -81,26 +81,31 @@ typedef struct MGRFRelaxSlotMeta_struct
 
 struct MGR_args_struct
 {
+   HYPRE_Precision            precision;
    IntArray                  *dofmap;
    HYPRE_IJVector             vec_nn;
    uint64_t                   rbm_input_generation;
    const hypredrv_MatrixSlot *coarse_schur;
-   HYPRE_Real                 tolerance, coarse_th, interp_weight, matched_q_weight;
-   MGRlvl_args                level[MAX_MGR_LEVELS - 1];
-   MGRcls_args                coarsest_level;
-   HYPRE_Solver               csolver;
-   HYPRE_Solver               frelax[MAX_MGR_LEVELS - 1], grelax[MAX_MGR_LEVELS - 1];
-   MGRFRelaxSlotMeta          frelax_meta[MAX_MGR_LEVELS - 1];
-   HYPRE_Int                 *point_marker_data;
-   size_t                     point_marker_size;
-   MPI_Comm                   comm;
-   HYPRE_Int                  non_c_to_f, pmax, interp_sweeps, injection_upcycle;
-   HYPRE_Int                  matched_q_sweeps, max_iter, num_levels, relax_type;
-   HYPRE_Int                  print_level, cycle, cycle_smooth_pos, nonglk_max_elmts;
-   HYPRE_Int                  csolver_type, keep_csolver, num_active_levels;
-   HYPRE_Int                  keep_frelax[MAX_MGR_LEVELS - 1];
-   HYPRE_Int                  keep_grelax[MAX_MGR_LEVELS - 1];
-   HYPRE_Int                  active_level_map[MAX_MGR_LEVELS - 1];
+   /* coarse_schur operators converted to the MGR precision (NULL where they match).
+    * hypre borrows them until hypredrv_MGRDestroy and tells a borrowed coarse matrix by
+    * its address, so a refresh keeps each copy's address. */
+   HYPRE_ParCSRMatrix coarse_schur_copy[MAX_MGR_LEVELS - 1];
+   HYPRE_Real         tolerance, coarse_th, interp_weight, matched_q_weight;
+   MGRlvl_args        level[MAX_MGR_LEVELS - 1];
+   MGRcls_args        coarsest_level;
+   HYPRE_Solver       csolver;
+   HYPRE_Solver       frelax[MAX_MGR_LEVELS - 1], grelax[MAX_MGR_LEVELS - 1];
+   MGRFRelaxSlotMeta  frelax_meta[MAX_MGR_LEVELS - 1];
+   HYPRE_Int         *point_marker_data;
+   size_t             point_marker_size;
+   MPI_Comm           comm;
+   HYPRE_Int          non_c_to_f, pmax, interp_sweeps, injection_upcycle;
+   HYPRE_Int          matched_q_sweeps, max_iter, num_levels, relax_type;
+   HYPRE_Int          print_level, cycle, cycle_smooth_pos, nonglk_max_elmts;
+   HYPRE_Int          csolver_type, keep_csolver, num_active_levels;
+   HYPRE_Int          keep_frelax[MAX_MGR_LEVELS - 1];
+   HYPRE_Int          keep_grelax[MAX_MGR_LEVELS - 1];
+   HYPRE_Int          active_level_map[MAX_MGR_LEVELS - 1];
 };
 
 static inline int
@@ -113,10 +118,16 @@ hypredrv_MGRNumFineLevels(const MGR_args *args)
 
 typedef bool (*MGRTreeVisitFn)(const MGR_args *, void *);
 
-void           hypredrv_MGRSetDofmap(MGR_args *, IntArray *);
-void           hypredrv_MGRSetDofLabels(const DofLabelMap *);
-void           hypredrv_MGRSetNearNullSpace(MGR_args *, HYPRE_IJVector);
-void           hypredrv_MGRSetCoarseSchur(MGR_args *, const hypredrv_MatrixSlot *);
+void hypredrv_MGRSetDofmap(MGR_args *, IntArray *);
+void hypredrv_MGRSetDofLabels(const DofLabelMap *);
+void hypredrv_MGRSetNearNullSpace(MGR_args *, HYPRE_IJVector);
+void hypredrv_MGRSetCoarseSchur(MGR_args *, const hypredrv_MatrixSlot *);
+/* Bring the converted coarse operators up to date with their sources before a setup
+ * or a reused application. Collective; false (with an error) when a source is gone or a
+ * conversion failed. */
+bool hypredrv_MGRRefreshCoarseSchurCopies(MGR_args *);
+/* hypre runs a hierarchy at one precision: give every nested component the top one. */
+void           hypredrv_MGRArgsForcePrecision(MGR_args *, HYPRE_Precision);
 StrIntMapArray hypredrv_MGRCycleGetValidValues(void);
 bool           hypredrv_MGRWalkTree(const MGR_args *, MGRTreeVisitFn, void *);
 int            hypredrv_MGRHasMatchedSchurGMRES1(const MGR_args *);

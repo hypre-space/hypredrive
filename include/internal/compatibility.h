@@ -74,4 +74,42 @@ hypredrv_BigIntFromU64(uint64_t value, HYPRE_BigInt *out)
    return 1;
 }
 
+/* hypre < 3.0.0 has no runtime-precision infrastructure, so HYPRE_Precision and
+ * the HYPRE_REAL_* values don't exist. Provide equivalents so the precision
+ * fields in hypredrive's args structs stay compilable; the actual
+ * mixed-precision code paths are additionally guarded by HYPRE_MIXED_PRECISION,
+ * which those releases never define. */
+#if HYPREDRV_HYPRE_RELEASE_NUMBER < 30000
+typedef enum
+{
+   HYPRE_REAL_SINGLE,
+   HYPRE_REAL_DOUBLE,
+   HYPRE_REAL_LONGDOUBLE
+} HYPRE_Precision;
+
+/* Precision of the objects this hypre build creates by default. */
+#if defined(HYPRE_SINGLE)
+#define HYPRE_OBJECT_PRECISION HYPRE_REAL_SINGLE
+#elif defined(HYPRE_LONG_DOUBLE)
+#define HYPRE_OBJECT_PRECISION HYPRE_REAL_LONGDOUBLE
+#else
+#define HYPRE_OBJECT_PRECISION HYPRE_REAL_DOUBLE
+#endif
+#endif
+
+/* Selecting a preconditioner precision at runtime needs a hypre built with
+ * mixed precision that also ships the ParCSR conversion API used by the
+ * precision adapter (HYPRE_ParCSRMatrixClone_mp), first released in 3.2.0.
+ * Guard every such code path with this single macro. */
+#if defined(HYPRE_MIXED_PRECISION) && HYPREDRV_HYPRE_RELEASE_NUMBER >= 30200
+#define HYPREDRV_HAVE_MIXED_PRECISION 1
+#endif
+
+/* A mixed-precision hypre promotes the real scalars of its C API to long double. */
+#ifdef HYPRE_MIXED_PRECISION
+typedef hypre_long_double hypredrv_RealArg;
+#else
+typedef HYPRE_Real hypredrv_RealArg;
+#endif
+
 #endif /* HYPREDRV_COMPATIBILITY_HEADER */

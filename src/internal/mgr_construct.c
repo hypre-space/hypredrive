@@ -10,6 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "_hypre_parcsr_mv.h"
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+#include "HYPRE_parcsr_mv_mp.h"
+#endif
 #include "internal/error.h"
 #include "internal/linsys.h"
 #include "internal/mgr_internal.h"
@@ -496,7 +499,7 @@ MGRApplySettings(HYPRE_Solver precon, MGR_args *args, MGRCreatePlan *plan,
 #endif
    HYPRE_MGRSetMaxIter(precon, args->max_iter);
    HYPRE_MGRSetTol(precon, args->tolerance);
-   HYPRE_MGRSetPrintLevel(precon, args->print_level);
+   HYPRE_MGRSetPrintLevel(precon, hypredrv_PrecisionPrintLevel(args->print_level));
 #if HYPRE_CHECK_MIN_VERSION(30100, 50)
    HYPRE_MGRSetCycleType(precon, args->cycle);
    HYPRE_MGRSetFRelaxCycle(precon, args->cycle_smooth_pos);
@@ -512,8 +515,60 @@ MGRApplySettings(HYPRE_Solver precon, MGR_args *args, MGRCreatePlan *plan,
    MGRApplyLevelSettings(precon, args, plan, stats, next_ls_id);
 }
 
+bool
+hypredrv_MGRRefreshCoarseSchurCopies(MGR_args *args)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   /* The matching-precision path hands hypre the application matrix itself, so entries
+    * updated in place reach the next setup: mirror that for the copies. */
+   for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
+      if (args->coarse_schur_copy[i] &&
+          hypredrv_PrecisionMatrixRefresh(
+             args->comm, hypredrv_IJMatrixParCSR(args->coarse_schur[i].handle),
+             &args->coarse_schur_copy[i], NULL) == PRECISION_REFRESH_FAILED)
+         return MGR_FAIL(
+            false, ERROR_INVALID_PRECON,
+            "The application-provided MGR coarse matrix for level %d is gone "
+            "or could not be converted to the preconditioner precision",
+            i);
+#else
+   (void)args;
+#endif
+   return true;
+}
+
+static void
+MGRForceKrylovPrecision(NestedKrylov_args *krylov, HYPRE_Precision precision)
+{
+   if (!krylov || !krylov->has_precon) return;
+   if (krylov->precon.method == PRECON_MGR)
+      hypredrv_MGRArgsForcePrecision(&krylov->precon.mgr, precision);
+   else krylov->precon.amg.precision = precision;
+}
+
+/* A component created at another precision than the hierarchy's crashes in its solve
+ * (seen as a SIGSEGV in hypre_BoomerAMGSolve_dbl under hypre_MGRCycle_dbl), so the top
+ * precision wins. Relaxation and coarsest components share `.amg.precision` through the
+ * common initial sequence of their union. */
+void
+hypredrv_MGRArgsForcePrecision(MGR_args *args, HYPRE_Precision precision)
+{
+   args->precision                    = precision;
+   args->coarsest_level.amg.precision = precision;
+   MGRForceKrylovPrecision(args->coarsest_level.krylov, precision);
+   for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
+   {
+      MGRlvl_args *level                = &args->level[i];
+      level->f_relaxation.amg.precision = level->g_relaxation.amg.precision = precision;
+      MGRForceKrylovPrecision(level->f_relaxation.krylov, precision);
+      MGRForceKrylovPrecision(level->g_relaxation.krylov, precision);
+      if (level->f_relaxation.mgr)
+         hypredrv_MGRArgsForcePrecision(level->f_relaxation.mgr, precision);
+   }
+}
+
 static bool
-MGRInstallUserCoarseMatrices(HYPRE_Solver precon, const MGR_args *args,
+MGRInstallUserCoarseMatrices(HYPRE_Solver precon, MGR_args *args,
                              const MGRCreatePlan *plan)
 {
 #if !HYPRE_CHECK_MIN_VERSION(30100, 77)
@@ -536,6 +591,22 @@ MGRInstallUserCoarseMatrices(HYPRE_Solver precon, const MGR_args *args,
                          "MGR coarse_level_type 'user' requires an assembled coarse "
                          "matrix for level %d",
                          (int)orig);
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+      /* hypre uses this matrix in place, so it must be at the MGR precision. No parent
+       * can still borrow a previous copy here. */
+      HYPRE_ParCSRMatrix *copy = &args->coarse_schur_copy[orig];
+      hypredrv_PrecisionMatrixDestroy(copy);
+      if (hypre_ParCSRMatrixPrecision((hypre_ParCSRMatrix *)par) != args->precision)
+      {
+         *copy = HYPRE_ParCSRMatrixClone_mp(par, args->precision);
+         if (!hypredrv_CommAllOk(args->comm, *copy != NULL))
+            return MGR_FAIL(false, ERROR_ALLOCATION,
+                            "Failed to convert the application-provided MGR coarse "
+                            "matrix for level %d to the preconditioner precision",
+                            (int)orig);
+         par = *copy;
+      }
+#endif
       HYPRE_MGRSetCoarseGridMatrixAtLevel(precon, i, par);
 #endif
    }
@@ -678,6 +749,8 @@ hypredrv_MGRCreate(MPI_Comm comm, MGR_args *args, HYPRE_Solver *precon_ptr,
    HYPRE_Solver  precon   = NULL;
    MGRCreatePlan plan     = {0};
    HYPRE_Int     any_poly = 0;
+   hypredrv_MGRArgsForcePrecision(args, args->precision);
+   HYPRE_Precision previous = hypredrv_PrecisionPush(args->precision);
 
    int local_ok = 0;
    if (!args->dofmap) hypredrv_ErrorCodeSet(ERROR_MISSING_DOFMAP);
@@ -718,4 +791,5 @@ cleanup:
    MGRCreatePlanDispose(&plan);
    if (precon) hypredrv_MGRDestroy(args, &precon, 0);
    hypredrv_HypreConsumeErrors(comm);
+   hypredrv_PrecisionPop(previous);
 }

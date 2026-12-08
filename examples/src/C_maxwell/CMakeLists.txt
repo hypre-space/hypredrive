@@ -46,6 +46,23 @@ if(HYPREDRV_ENABLE_TESTING)
     add_executable_test(maxwell_test_4proc maxwell 4
         ARGS -n 9 9 9 -P 2 2 1 -ns 1 -v 1
     )
+    if(HYPREDRV_HAVE_HYPRE_MIXED_PRECISION AND HYPREDRV_HAVE_HYPRE_30200_DEV0)
+        # Regression for the AMS single-precision auxiliary-operator conversion
+        # (discrete gradient + coordinate vectors are cloned to the solver
+        # precision; see PreconAttachConvertedAuxOperators in
+        # src/internal/precon.c). This exercises the mixed-precision
+        # create/convert/free path that the default double AMS tests never
+        # reach. Without the conversion PCG needs about 100 iterations instead
+        # of fewer than 10, so the input caps max_iter at 30 and the driver's
+        # non-convergence warning fails the test. Two solves (-ns 2) also cover
+        # the repeated-solve path.
+        add_executable_test(maxwell_test_mixed_precision maxwell 1
+            ARGS -i examples/src/C_maxwell/pcg-ams-single.yml -n 9 9 9 -ns 2 -v 1
+            REQUIRE_CONTAINS "STATISTICS SUMMARY"
+            FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|did not converge"
+            RUN_SERIAL
+        )
+    endif()
 endif()
 
 # Install the maxwell example binary when examples are built

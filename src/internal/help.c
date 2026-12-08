@@ -116,6 +116,9 @@ static const struct
    D("min_iter", "Minimum number of iterations before convergence checks may stop"),
    D("max_iter", "Maximum number of iterations"),
    D("print_level", "Verbosity level for solver/preconditioner output"),
+   D("precision",
+     "Floating-point precision the preconditioner runs at (default: that of the linear "
+     "system)"),
    D("logging", "Enable hypre logging for this object"),
    D("relative_tol", "Relative convergence tolerance"),
    D("absolute_tol", "Absolute convergence tolerance"),

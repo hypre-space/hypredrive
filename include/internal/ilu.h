@@ -9,12 +9,14 @@
 #define ILU_HEADER
 
 #include "HYPRE_parcsr_ls.h"
+#include "internal/compatibility.h"
 
 typedef struct ILU_args_struct
 {
-   HYPRE_Int  max_iter, print_level, type, fill_level, reordering, tri_solve;
-   HYPRE_Int  lower_jac_iters, upper_jac_iters, max_row_nnz, schur_max_iter;
-   HYPRE_Real droptol, nsh_droptol, tolerance;
+   HYPRE_Precision precision;
+   HYPRE_Int       max_iter, print_level, type, fill_level, reordering, tri_solve;
+   HYPRE_Int       lower_jac_iters, upper_jac_iters, max_row_nnz, schur_max_iter;
+   HYPRE_Real      droptol, nsh_droptol, tolerance;
 } ILU_args;
 
 void hypredrv_ILUCreate(const ILU_args *, HYPRE_Solver *);

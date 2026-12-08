@@ -39,9 +39,10 @@ typedef char hypredrv_matrix_signed_bigint[((HYPRE_BigInt)-1 < 0) ? 1 : -1];
 HYPRE_ParCSRMatrix
 hypredrv_IJMatrixParCSR(HYPRE_IJMatrix mat)
 {
+   /* GetObject returns hypre's sticky error flag; the object alone tells. */
    void *obj = NULL;
-   return (mat && HYPRE_IJMatrixGetObject(mat, &obj) == 0) ? (HYPRE_ParCSRMatrix)obj
-                                                           : NULL;
+   if (mat) HYPRE_IJMatrixGetObject(mat, &obj);
+   return (HYPRE_ParCSRMatrix)obj;
 }
 
 uint32_t

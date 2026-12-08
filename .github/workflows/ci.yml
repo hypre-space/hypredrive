@@ -654,9 +654,10 @@ jobs:
   build-and-test:
     needs: select
     if: needs.select.outputs.core == 'true'
-    name: ${{ matrix.os }} | ${{ matrix.compiler }} | ${{ matrix.build_type }} | ${{ matrix.hypre_version }}
+    name: ${{ matrix.os }} | ${{ matrix.compiler }} | ${{ matrix.build_type }} | ${{ matrix.hypre_version }}${{ matrix.mixed_precision == 'ON' && ' | mixed precision' || '' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    # A mixed-precision HYPRE compiles every solver once per precision.
+    timeout-minutes: ${{ matrix.mixed_precision == 'ON' && 30 || 10 }}
     strategy:
       fail-fast: false
       matrix:
@@ -720,6 +721,7 @@ jobs:
           compiler: ${{ matrix.compiler }}
           build_type: ${{ matrix.build_type }}
           hypre_shared_libs: ${{ matrix.shared }}
+          hypre_mixed_precision: ${{ matrix.mixed_precision }}
           os: ${{ matrix.os }}
           mpi_flavor: ${{ startsWith(matrix.os, 'macos') && 'mpich' || 'openmpi' }}
 
@@ -819,7 +821,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: logs-${{ matrix.os }}-${{ matrix.compiler }}-${{ matrix.build_type }}-${{ matrix.hypre_version }}
+          name: logs-${{ matrix.os }}-${{ matrix.compiler }}-${{ matrix.build_type }}-${{ matrix.hypre_version }}${{ matrix.mixed_precision == 'ON' && '-mixed-precision' || '' }}
           path: |
             ${{ env.BUILD_DIR }}/cli-regression
             ${{ env.BUILD_DIR }}/CMakeFiles/CMakeConfigureLog.yaml

@@ -27,6 +27,30 @@ extern HYPRE_PtrToParSolverFcn _imp__HYPRE_BoomerAMGSetup;
 #define MGR_AMG_SETUP HYPRE_BoomerAMGSetup
 #endif
 
+/* hypre recognizes a native coarse solver by comparing its setup callback with a
+ * function address of its own. A mixed-precision hypre compares with the
+ * precision-specific BoomerAMG/ILU setups its MGR was compiled with, not with the
+ * dispatching entry points applications link. */
+static HYPRE_PtrToParSolverFcn
+MGRCoarseSetup(HYPRE_Int type, HYPRE_PtrToParSolverFcn setup, HYPRE_Precision precision)
+{
+#if defined(HYPRE_MIXED_PRECISION) && !defined(HYPREDRV_HYPRE_DLL)
+   static const HYPRE_PtrToParSolverFcn amg[] = {
+      [HYPRE_REAL_SINGLE]     = HYPRE_BoomerAMGSetup_flt,
+      [HYPRE_REAL_DOUBLE]     = HYPRE_BoomerAMGSetup_dbl,
+      [HYPRE_REAL_LONGDOUBLE] = HYPRE_BoomerAMGSetup_long_dbl};
+   static const HYPRE_PtrToParSolverFcn ilu[] = {[HYPRE_REAL_SINGLE] = HYPRE_ILUSetup_flt,
+                                                 [HYPRE_REAL_DOUBLE] = HYPRE_ILUSetup_dbl,
+                                                 [HYPRE_REAL_LONGDOUBLE] =
+                                                    HYPRE_ILUSetup_long_dbl};
+   if (type == 32) return ilu[precision];
+   return type == 0 ? amg[precision] : setup;
+#else
+   (void)precision;
+   return type == 0 ? MGR_AMG_SETUP : setup;
+#endif
+}
+
 void
 hypredrv_MGRComponentReuseSetDefaultArgs(MGRComponentReuse_args *reuse)
 {
@@ -225,8 +249,8 @@ hypredrv_MGRCoarseSolverAttach(MGR_args *args, HYPRE_Solver parent, int refresh,
       HYPREDRV_LOG_COMMF(2, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats), next_ls_id,
                          "reusing cached MGR coarsest solver handle");
    }
-   HYPRE_MGRSetCoarseSolver(parent, spec->solve, type == 0 ? MGR_AMG_SETUP : spec->setup,
-                            cand);
+   HYPRE_MGRSetCoarseSolver(parent, spec->solve,
+                            MGRCoarseSetup(type, spec->setup, args->precision), cand);
    if (rebuild) MGRCoarseSolverDestroy(args);
    args->csolver      = cand;
    args->csolver_type = cfg->type = type;
@@ -358,7 +382,8 @@ hypredrv_MGRRefreshComponentsForSetup(MGR_args *args, HYPRE_Solver precon,
 {
 #if HYPRE_CHECK_MIN_VERSION(30100, 50)
    if (!args || !precon || MGRHasNestedFRelaxWrapper(args)) return;
-   MGRComponent comps[MGR_MAX_COMPONENTS];
+   MGRComponent    comps[MGR_MAX_COMPONENTS];
+   HYPRE_Precision previous = hypredrv_PrecisionPush(args->precision);
    for (int i = 0, n = hypredrv_MGRListComponents(args, comps); i < n; i++)
    {
       const MGRComponent *c = &comps[i];
@@ -371,7 +396,7 @@ hypredrv_MGRRefreshComponentsForSetup(MGR_args *args, HYPRE_Solver precon,
       if (!reused)
       {
          MGRRefreshOneComponent(args, precon, c);
-         if (hypredrv_ErrorCodeActive()) return;
+         if (hypredrv_ErrorCodeActive()) break;
       }
       if (c->kind == MGR_COMPONENT_COARSE)
          HYPREDRV_LOG_COMMF(4, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats),
@@ -383,6 +408,7 @@ hypredrv_MGRRefreshComponentsForSetup(MGR_args *args, HYPRE_Solver precon,
                             c->kind == MGR_COMPONENT_FRELAX ? "F-relax" : "G-relax",
                             c->original_level, (int)reused);
    }
+   hypredrv_PrecisionPop(previous);
 #else
    (void)args;
    (void)precon;
@@ -468,6 +494,7 @@ hypredrv_MGRDestroyCachedSolvers(MGR_args *args, int hypre_destroyed)
 #else
    const int explicit_keep = 0;
 #endif
+   HYPRE_Precision previous = hypredrv_PrecisionPush(args->precision);
    if (!explicit_keep || !args->keep_csolver)
    {
       if (args->coarsest_level.krylov)
@@ -492,6 +519,7 @@ hypredrv_MGRDestroyCachedSolvers(MGR_args *args, int hypre_destroyed)
       }
    }
    MGRResetKeepFlags(args);
+   hypredrv_PrecisionPop(previous);
 }
 
 void
@@ -517,6 +545,9 @@ hypredrv_MGRDestroy(MGR_args *args, HYPRE_Solver *solver_ptr, int was_setup)
       free(args->point_marker_data);
       args->point_marker_data = NULL;
       args->point_marker_size = 0;
+      /* Likewise borrowed by the parent just destroyed. */
+      for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
+         hypredrv_PrecisionMatrixDestroy(&args->coarse_schur_copy[i]);
    }
 }
 

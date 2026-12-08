@@ -19,6 +19,7 @@
 #include "internal/ilu.h"
 #include "internal/mgr.h"
 #include "internal/object_fwd.h"
+#include "internal/precision.h"
 #include "internal/precon_reuse.h"
 #include "internal/slots.h"
 #include "internal/utils.h"
@@ -72,6 +73,19 @@ typedef struct precon_args_struct
    };
 } precon_args;
 
+/* Operands converted to the preconditioner precision; all NULL while the system's
+ * precision matches. hypre keeps the b/x of a setup, so setup_b/x live until the next
+ * setup; b/x are per-apply buffers reused across Krylov iterations. A_retired keeps the
+ * setup copy a sparsity change replaced: kept MGR components still read it. apply_A
+ * converts a matrix other than the setup one (a separate preconditioning matrix) until
+ * the next Krylov setup. The *_source members are identities, never dereferenced. */
+typedef struct
+{
+   HYPRE_ParCSRMatrix A, A_retired, apply_A, G, C;
+   HYPRE_ParCSRMatrix A_source, apply_A_source;
+   HYPRE_ParVector    coord[3], b, x, setup_b, setup_x;
+} PreconCopies;
+
 struct PreconOps_struct;
 
 typedef struct hypre_Precon_struct
@@ -80,8 +94,10 @@ typedef struct hypre_Precon_struct
    MPI_Comm                       comm;
    const struct PreconOps_struct *ops;
    HYPRE_Int                      setup_called, operators_ok;
+   HYPRE_Precision                precision;
    precon_args                   *args;
    struct Stats_struct           *stats;
+   PreconCopies                   copies;
 } hypre_Precon;
 
 typedef hypre_Precon *HYPRE_Precon;
@@ -106,6 +122,10 @@ int       hypredrv_PreconValidateSetup(HYPRE_Precon, HYPRE_ParCSRMatrix);
 HYPRE_Int hypredrv_PreconKrylovSetup(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
                                      HYPRE_ParVector);
 HYPRE_Int hypredrv_PreconKrylovSolve(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
+                                     HYPRE_ParVector);
+/* Setup callback of a reused preconditioner: hypre's solves read the operator they are
+ * handed, so a converted operator must follow the current system's entries. */
+HYPRE_Int hypredrv_PreconKrylovReuse(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
                                      HYPRE_ParVector);
 void      hypredrv_PreconSetup(HYPRE_Precon, HYPRE_IJMatrix);
 void hypredrv_PreconApply(HYPRE_Precon, HYPRE_IJMatrix, HYPRE_IJVector, HYPRE_IJVector);
