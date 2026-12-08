@@ -34,6 +34,18 @@ hypredrv_DirectCollectiveOK(MPI_Comm comm, bool local_ok)
           global;
 }
 
+/* Agree in one reduction on a local check and on the absence of a pending
+ * error. A pending error stops the operation but keeps its own message, so
+ * *check_failed tells the caller whether the check is what failed. */
+static bool
+DirectCollectiveCheck(MPI_Comm comm, bool local_ok, bool *check_failed)
+{
+   int  local[2] = {local_ok, !hypredrv_ErrorCodeActive()}, global[2] = {0, 0};
+   bool reduced = MPI_Allreduce(local, global, 2, MPI_INT, MPI_LAND, comm) == MPI_SUCCESS;
+   *check_failed = !reduced || !global[0];
+   return reduced && global[0] && global[1];
+}
+
 StrIntMapArray
 hypredrv_DirectReuseValues(bool allow_ordering)
 {
@@ -459,13 +471,17 @@ hypredrv_DirectSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
    HYPREDRV_ANNOTATE_REGION_END("%s pack", ctx->backend->name);
    if (host) hypre_ParCSRMatrixDestroy(host);
    hypredrv_HypreConsumeErrors(comm);
-   if (!hypredrv_DirectCollectiveOK(comm, packed_ok && !hypredrv_ErrorCodeActive()))
+   bool check_failed = false;
+   if (!DirectCollectiveCheck(comm, packed_ok, &check_failed))
    {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd(
-         "%s setup could not pack the ParCSR matrix: check row pointers, "
-         "column bounds, duplicate entries, and finite values",
-         ctx->backend->name);
+      if (check_failed)
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+         hypredrv_ErrorMsgAdd(
+            "%s setup could not pack the ParCSR matrix: check row pointers, "
+            "column bounds, duplicate entries, and finite values",
+            ctx->backend->name);
+      }
       goto fail;
    }
 
@@ -618,10 +634,15 @@ hypredrv_DirectSolve(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
    bool finite = true;
    for (size_t i = 0; i < rows; i++) finite &= hypredrv_DoubleIsFinite(ctx->rhs[i]) != 0;
    hypredrv_HypreConsumeErrors(comm);
-   if (!hypredrv_DirectCollectiveOK(comm, finite && !hypredrv_ErrorCodeActive()))
+   bool check_failed = false;
+   if (!DirectCollectiveCheck(comm, finite, &check_failed))
    {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("%s apply requires finite RHS values", ctx->backend->name);
+      if (check_failed)
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+         hypredrv_ErrorMsgAdd("%s apply requires finite RHS values", ctx->backend->name);
+      }
+      else if (!hypredrv_ErrorCodeActive()) hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
       return -1;
    }
    fenv_t env;

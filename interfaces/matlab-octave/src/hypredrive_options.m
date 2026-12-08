@@ -203,7 +203,7 @@ end
 function validate_method(kind, method)
 switch kind
     case 'solver'
-        allowed = {'pcg', 'gmres', 'fgmres', 'bicgstab'};
+        allowed = {'pcg', 'gmres', 'fgmres', 'bicgstab', 'dsuperlu', 'mumps'};
     otherwise
         allowed = {'amg', 'mgr', 'ilu', 'fsai', 'schwarz', 'none'};
 end
@@ -213,8 +213,8 @@ end
 end
 
 function validate_method_block(method)
-allowed = {'pcg', 'gmres', 'fgmres', 'bicgstab', 'amg', 'mgr', 'ilu', 'fsai', ...
-           'schwarz'};
+allowed = {'pcg', 'gmres', 'fgmres', 'bicgstab', 'dsuperlu', 'mumps', 'amg', ...
+           'mgr', 'ilu', 'fsai', 'schwarz'};
 if ~any(strcmp(method, allowed))
     error('hypredrive:InvalidOptions', 'unsupported method options block: %s', method);
 end

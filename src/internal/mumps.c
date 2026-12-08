@@ -18,7 +18,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <process.h>
+#define getpid _getpid
+#else
 #include <unistd.h>
 #endif
 
@@ -590,9 +593,10 @@ MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
    state->id.icntl[2] = verbosity > 2 ? 6 : -1;
    if (args->ooc_directory[0])
       memcpy(state->id.ooc_tmpdir, args->ooc_directory, strlen(args->ooc_directory) + 1);
+   /* MUMPS reads MUMPS_OOC_PREFIX only when it receives no prefix. */
    if (args->ooc_prefix[0])
       memcpy(state->id.ooc_prefix, args->ooc_prefix, strlen(args->ooc_prefix) + 1);
-   else
+   else if (!getenv("MUMPS_OOC_PREFIX"))
       snprintf(state->id.ooc_prefix, sizeof(state->id.ooc_prefix), "hypredrv-%ld-%lld",
                (long)getpid(), (long long)state->id.instance_number);
    HYPREDRV_LOG_COMMF(3, comm, "direct", 0,

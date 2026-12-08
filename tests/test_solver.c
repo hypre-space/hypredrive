@@ -907,6 +907,46 @@ test_hypredrv_SolverApply_error_cases(void)
    TEST_HYPRE_FINALIZE();
 }
 
+/* The caller opens the "solve" annotation and SolverSolveTimed closes it, also
+ * when it rejects its arguments. An open timer holds a negative start time. */
+static void
+test_hypredrv_SolverSolveTimed_closes_solve_annotation_on_rejection(void)
+{
+   TEST_HYPRE_INIT();
+   hypredrv_ErrorStateReset();
+   HYPRE_IJMatrix A = create_test_ijmatrix_1x1(2.0);
+   HYPRE_IJVector b = create_test_ijvector_1x1(1.0);
+   HYPRE_IJVector x = create_test_ijvector_1x1(0.0);
+   solver_args    args;
+   hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_PCG, &args);
+   hypredrv_Solver *solver = NULL;
+   hypredrv_SolverCreate(MPI_COMM_SELF, SOLVER_PCG, &args, &solver);
+   ASSERT_NOT_NULL(solver);
+
+   hypredrv_Solver *solvers[]  = {NULL, solver};
+   HYPRE_IJMatrix   matrices[] = {A, NULL};
+   for (size_t i = 0; i < sizeof(solvers) / sizeof(solvers[0]); i++)
+   {
+      Stats *stats = hypredrv_StatsCreate();
+      ASSERT_NOT_NULL(stats);
+      hypredrv_ErrorStateReset();
+      hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "solve");
+      ASSERT_TRUE(hypredrv_StatsGetLastSolveTime(stats) < 0.0);
+      ASSERT_EQ(hypredrv_SolverSolveTimed(solvers[i], matrices[i], b, x, NULL, stats),
+                -1);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE(hypredrv_StatsGetLastSolveTime(stats) >= 0.0);
+      hypredrv_StatsDestroy(&stats);
+   }
+
+   hypredrv_ErrorStateReset();
+   hypredrv_SolverDestroy(&solver);
+   HYPRE_IJVectorDestroy(x);
+   HYPRE_IJVectorDestroy(b);
+   HYPRE_IJMatrixDestroy(A);
+   TEST_HYPRE_FINALIZE();
+}
+
 static void
 test_hypredrv_SolverSetup_error_cases(void)
 {
@@ -1308,6 +1348,7 @@ main(int argc, char **argv)
    RUN_TEST(test_hypredrv_SolverArgsSetDefaultsForMethod_and_schema);
    RUN_TEST(test_hypredrv_SolverCreate_default_case_comprehensive);
    RUN_TEST(test_hypredrv_SolverApply_error_cases);
+   RUN_TEST(test_hypredrv_SolverSolveTimed_closes_solve_annotation_on_rejection);
    RUN_TEST(test_hypredrv_SolverSetup_error_cases);
    RUN_TEST(test_hypredrv_solver_failure_paths_emit_logs);
    RUN_TEST(test_hypredrv_SolverApply_zero_rhs_and_runtime_object_name);

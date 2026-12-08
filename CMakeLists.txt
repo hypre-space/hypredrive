@@ -68,11 +68,14 @@ option(HYPREDRV_BUILD_DSUPERLU      "Fetch and build SuperLU_DIST and enable its
 option(HYPREDRV_ENABLE_MUMPS        "Enable the MUMPS solver" OFF)
 option(HYPREDRV_BUILD_MUMPS         "Fetch and build MUMPS and enable its solver" OFF)
 option(HYPREDRV_MUMPS_SCALAPACK     "Use ScaLAPACK in automatically built MUMPS" ON)
+# A build option implies its adapter for this configure only. The cache keeps
+# the user's own choice, so turning the build option off also disables the
+# adapter unless it was enabled separately.
 if(HYPREDRV_BUILD_DSUPERLU)
-    set(HYPREDRV_ENABLE_DSUPERLU ON CACHE BOOL "Enable the independent SuperLU_DIST solver" FORCE)
+    set(HYPREDRV_ENABLE_DSUPERLU ON)
 endif()
 if(HYPREDRV_BUILD_MUMPS)
-    set(HYPREDRV_ENABLE_MUMPS ON CACHE BOOL "Enable the MUMPS solver" FORCE)
+    set(HYPREDRV_ENABLE_MUMPS ON)
 endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/HYPREDRV_Fuzzing.cmake)

@@ -10,6 +10,8 @@
 #include <limits.h>
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "internal/error.h"
@@ -227,7 +229,11 @@ hypredrv_DSuperLUParse(void *options, YAMLnode *parent, const YAMLnode *ignored_
          node, hypredrv_DSuperLUGetValidKeys(), hypredrv_DSuperLUGetValidValues);
       if (index == SIZE_MAX || node->children)
       {
-         if (node->children) node->valid = YAML_NODE_INVALID_VAL;
+         if (index != SIZE_MAX) node->valid = YAML_NODE_INVALID_VAL;
+         /* Tree validation describes the node. Without an error code the caller
+          * keeps its default Krylov method and asks for a preconditioner. */
+         hypredrv_ErrorCodeSet(node->valid == YAML_NODE_INVALID_KEY ? ERROR_INVALID_KEY
+                                                                    : ERROR_INVALID_VAL);
          valid = false;
          continue;
       }
@@ -280,6 +286,7 @@ typedef struct
    SuperLUStat_t          statistics;
    bool                   grid_initialized, scale_initialized, lu_initialized;
    bool                   statistics_initialized, factors_allocated, print_statistics;
+   bool                   statistics_requested;
    int_t                  n;
    int                    rows;
 } DSuperLUState;
@@ -354,6 +361,8 @@ DSuperLUOptions(DSuperLUState *state, const DSuperLU_args *args, bool device)
    if (DSuperLUProvided(args, "iterative_refinement"))
       state->options.IterRefine = args->iterative_refinement ? SLU_DOUBLE : NOREFINE;
    state->print_statistics = state->options.PrintStat == YES;
+   state->statistics_requested =
+      DSuperLUProvided(args, "print_statistics") && args->print_statistics;
    /* The native driver prints directly to stdout. Report its statistics through
     * hypredrive logging instead. */
    state->options.PrintStat = NO;
@@ -385,12 +394,24 @@ DSuperLUStatistics(DSuperLUState *state, MPI_Comm comm, const char *phase)
    double local[]    = {state->statistics.utime[SYMBFAC], state->statistics.utime[FACT],
                         state->statistics.utime[SOLVE], state->statistics.utime[REFINE]};
    double maximum[4] = {0};
+   int    rank       = 0;
+   char   report[256];
    MPI_Reduce(local, maximum, 4, MPI_DOUBLE, MPI_MAX, 0, comm);
-   HYPREDRV_LOG_COMMF(1, comm, "dsuperlu", -1,
-                      "%s native times analysis=%g factor=%g solve=%g refine=%g, "
-                      "tiny_pivots=%d refinement_steps=%d",
-                      phase, maximum[0], maximum[1], maximum[2], maximum[3],
-                      state->statistics.TinyPivots, state->statistics.RefineSteps);
+   MPI_Comm_rank(comm, &rank);
+   snprintf(report, sizeof(report),
+            "%s native times analysis=%g factor=%g solve=%g refine=%g, "
+            "tiny_pivots=%d refinement_steps=%d",
+            phase, maximum[0], maximum[1], maximum[2], maximum[3],
+            state->statistics.TinyPivots, state->statistics.RefineSteps);
+   /* The native default leaves statistics on, which only the log reports. An
+    * explicit print_statistics: on does not depend on the log level. */
+   if (!state->statistics_requested)
+      HYPREDRV_LOG_COMMF(1, comm, "dsuperlu", -1, "%s", report);
+   else if (!rank)
+   {
+      printf("[SuperLU_DIST] %s\n", report);
+      fflush(stdout);
+   }
 }
 
 static bool
@@ -403,8 +424,17 @@ DSuperLUSetup(void **state_ptr, MPI_Comm comm, const void *options,
       hypredrv_DSuperLUValidate(args) && DSuperLUGrid(comm, args, &nprow, &npcol);
    uint64_t local_nnz = (uint64_t)matrix->nnz, global_nnz = 0;
    MPI_Allreduce(&local_nnz, &global_nnz, 1, MPI_UINT64_T, MPI_SUM, comm);
+   /* pdgssvx gathers the global matrix with int MPI counts and displacements,
+    * except under parallel symbolic factorization without a row permutation.
+    * Only then does a 64-bit int_t raise the global nonzero limit. Dimensions
+    * and local counts pass through int arguments in every configuration. */
+   bool     gathered = !args->parallel_symbolic ||
+                       !DSuperLUProvided(args, "row_permutation") ||
+                       args->row_permutation != ROW_NONE;
+   uint64_t nnz_maximum =
+      gathered || sizeof(int_t) == sizeof(int) ? (uint64_t)INT_MAX : (uint64_t)INT64_MAX;
    if (matrix->n >= INT_MAX || matrix->first > INT_MAX || matrix->rows > INT_MAX ||
-       global_nnz > INT_MAX || matrix->nnz > INT_MAX || matrix->n <= 0 ||
+       global_nnz > nnz_maximum || matrix->nnz > INT_MAX || matrix->n <= 0 ||
        matrix->first < 0 || matrix->rows < 0 ||
        matrix->first > matrix->n - matrix->rows ||
        matrix->nnz > SIZE_MAX / sizeof(int_t) || matrix->nnz > SIZE_MAX / sizeof(double))

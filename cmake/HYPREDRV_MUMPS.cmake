@@ -14,6 +14,37 @@ set(HYPREDRV_MUMPS_SHA256 "652d28a91c7ff886b4a5ea122df4e5d014bdb2eba0545e581be4d
 find_package(MPI REQUIRED COMPONENTS C)
 add_library(HYPREDRV::MUMPS INTERFACE IMPORTED GLOBAL)
 
+# Runtime libraries of the enabled Fortran compiler, as paths where they
+# resolve, for C link lines that include Fortran archives.
+function(_hypredrv_mumps_fortran_runtime out_var)
+    set(_runtime "")
+    foreach(_lib IN LISTS CMAKE_Fortran_IMPLICIT_LINK_LIBRARIES)
+        unset(_mumps_runtime_library CACHE)
+        find_library(_mumps_runtime_library NAMES "${_lib}"
+            HINTS ${CMAKE_Fortran_IMPLICIT_LINK_DIRECTORIES})
+        if(_mumps_runtime_library)
+            list(APPEND _runtime "${_mumps_runtime_library}")
+        else()
+            list(APPEND _runtime "${_lib}")
+        endif()
+    endforeach()
+    unset(_mumps_runtime_library CACHE)
+    set(${out_var} "${_runtime}" PARENT_SCOPE)
+endfunction()
+
+# Whether a C program that initializes MUMPS links with the given libraries.
+function(_hypredrv_mumps_links out_var)
+    include(CheckCSourceCompiles)
+    set(CMAKE_REQUIRED_INCLUDES "${HYPREDRV_MUMPS_INCLUDE_DIR}")
+    set(CMAKE_REQUIRED_LIBRARIES ${ARGN} MPI::MPI_C)
+    set(CMAKE_REQUIRED_QUIET ON)
+    unset(_hypredrv_mumps_probe CACHE)
+    check_c_source_compiles("#include <dmumps_c.h>\nint main(void) { DMUMPS_STRUC_C s; s.job = -1; dmumps_c(&s); return 0; }"
+        _hypredrv_mumps_probe)
+    set(${out_var} "${_hypredrv_mumps_probe}" PARENT_SCOPE)
+    unset(_hypredrv_mumps_probe CACHE)
+endfunction()
+
 if(HYPREDRV_BUILD_MUMPS)
     if(CMAKE_VERSION VERSION_LESS 3.26)
         message(FATAL_ERROR "HYPREDRV_BUILD_MUMPS requires CMake 3.26 or newer")
@@ -132,11 +163,7 @@ if(HYPREDRV_BUILD_MUMPS)
     set(HYPREDRV_MUMPS_INSTALL_LIBRARIES "")
     foreach(_lib IN ITEMS dmumps smumps mumps_common)
         get_target_property(_type "${_lib}" TYPE)
-        if(_type STREQUAL "STATIC_LIBRARY")
-            set(_filename "${CMAKE_STATIC_LIBRARY_PREFIX}${_lib}${CMAKE_STATIC_LIBRARY_SUFFIX}")
-        else()
-            set(_filename "${CMAKE_SHARED_LIBRARY_PREFIX}${_lib}${CMAKE_SHARED_LIBRARY_SUFFIX}")
-        endif()
+        _hypredrv_direct_link_filename(_filename "${_lib}" "${_type}")
         list(APPEND HYPREDRV_MUMPS_INSTALL_LIBRARIES "\${PACKAGE_PREFIX_DIR}/${CMAKE_INSTALL_LIBDIR}/${_filename}")
     endforeach()
     # Handle requested external orderings through their native imported targets.
@@ -149,17 +176,7 @@ if(HYPREDRV_BUILD_MUMPS)
         endif()
     endforeach()
     _hypredrv_direct_external_links(_lapack_links LAPACK::LAPACK)
-    set(_mumps_fortran_runtime "")
-    foreach(_lib IN LISTS CMAKE_Fortran_IMPLICIT_LINK_LIBRARIES)
-        unset(_mumps_runtime_library CACHE)
-        find_library(_mumps_runtime_library NAMES "${_lib}"
-            HINTS ${CMAKE_Fortran_IMPLICIT_LINK_DIRECTORIES})
-        if(_mumps_runtime_library)
-            list(APPEND _mumps_fortran_runtime "${_mumps_runtime_library}")
-        else()
-            list(APPEND _mumps_fortran_runtime "${_lib}")
-        endif()
-    endforeach()
+    _hypredrv_mumps_fortran_runtime(_mumps_fortran_runtime)
     list(APPEND HYPREDRV_MUMPS_INSTALL_LIBRARIES ${_lapack_links}
         ${MPI_Fortran_LIBRARIES} MPI::MPI_C ${_mumps_fortran_runtime})
     if(MUMPS_gpu)
@@ -199,6 +216,7 @@ else()
         if(TARGET PkgConfig::PC_MUMPS)
             _hypredrv_pkg_static_link_libraries(MUMPS_LIBRARIES PC_MUMPS)
         else()
+            # No package metadata, as after the upstream Make build.
             find_library(HYPREDRV_DMUMPS_LIBRARY dmumps
                 HINTS ${MUMPS_ROOT} ${MUMPS_DIR} PATH_SUFFIXES lib lib64 ../lib ../../lib)
             find_library(HYPREDRV_MUMPS_COMMON_LIBRARY mumps_common
@@ -211,6 +229,57 @@ else()
                     list(APPEND MUMPS_LIBRARIES ${HYPREDRV_MUMPS_PORD_LIBRARY})
                 endif()
                 list(APPEND MUMPS_LIBRARIES ${LAPACK_LIBRARIES})
+                # Shared libraries record their own dependencies. Static archives
+                # leave them to the final link, so assemble the closure of a
+                # parallel MUMPS with its bundled ordering. External orderings
+                # need MUMPS_LIBRARIES.
+                if(HYPREDRV_DMUMPS_LIBRARY MATCHES "\\${CMAKE_STATIC_LIBRARY_SUFFIX}$")
+                    set(_mumps_archives ${HYPREDRV_DMUMPS_LIBRARY})
+                    # MUMPS 5.9 double precision uses the single precision library.
+                    find_library(HYPREDRV_SMUMPS_LIBRARY smumps
+                        HINTS ${MUMPS_ROOT} ${MUMPS_DIR} PATH_SUFFIXES lib lib64 ../lib ../../lib)
+                    foreach(_library IN ITEMS HYPREDRV_SMUMPS_LIBRARY
+                            HYPREDRV_MUMPS_COMMON_LIBRARY HYPREDRV_MUMPS_PORD_LIBRARY)
+                        if(${_library})
+                            list(APPEND _mumps_archives ${${_library}})
+                        endif()
+                    endforeach()
+                    set(_mumps_runtime ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES})
+                    # The archives need the runtime of the compiler that built
+                    # them, which is usually the Fortran wrapper of this MPI.
+                    if(NOT DEFINED CMAKE_Fortran_COMPILER AND NOT DEFINED ENV{FC} AND
+                       MPI_C_COMPILER)
+                        get_filename_component(_mumps_mpi_bin "${MPI_C_COMPILER}" DIRECTORY)
+                        find_program(_mumps_mpi_fortran NAMES mpifort mpif90
+                            HINTS "${_mumps_mpi_bin}" NO_DEFAULT_PATH NO_CACHE)
+                        if(_mumps_mpi_fortran)
+                            set(CMAKE_Fortran_COMPILER "${_mumps_mpi_fortran}" CACHE FILEPATH
+                                "Fortran compiler for the MUMPS link closure")
+                        endif()
+                    endif()
+                    include(CheckLanguage)
+                    check_language(Fortran)
+                    if(CMAKE_Fortran_COMPILER)
+                        enable_language(Fortran)
+                        find_package(MPI QUIET COMPONENTS Fortran)
+                        _hypredrv_mumps_fortran_runtime(_mumps_fortran_runtime)
+                        list(APPEND _mumps_runtime ${MPI_Fortran_LIBRARIES}
+                            ${_mumps_fortran_runtime})
+                    endif()
+                    set(MUMPS_LIBRARIES ${_mumps_archives} ${_mumps_runtime})
+                    # Add ScaLAPACK only when the link needs it. A library that
+                    # MUMPS was not built with can belong to another MPI.
+                    _hypredrv_mumps_links(_mumps_closed ${MUMPS_LIBRARIES})
+                    if(NOT _mumps_closed)
+                        find_library(HYPREDRV_MUMPS_SCALAPACK_LIBRARY scalapack
+                            HINTS ${MUMPS_ROOT} ${MUMPS_DIR} ${SCALAPACK_ROOT}
+                            PATH_SUFFIXES lib lib64 ../lib ../../lib)
+                        if(HYPREDRV_MUMPS_SCALAPACK_LIBRARY)
+                            set(MUMPS_LIBRARIES ${_mumps_archives}
+                                ${HYPREDRV_MUMPS_SCALAPACK_LIBRARY} ${_mumps_runtime})
+                        endif()
+                    endif()
+                endif()
             endif()
         endif()
     endif()
@@ -227,7 +296,7 @@ else()
         HYPREDRV_MUMPS_LINKS)
     unset(CMAKE_REQUIRED_LIBRARIES)
     if(NOT HYPREDRV_MUMPS_LINKS)
-        message(FATAL_ERROR "MUMPS compile/link check failed. Provide the complete MPI, ordering, BLAS/LAPACK and Fortran runtime closure in MUMPS_LIBRARIES.")
+        message(FATAL_ERROR "MUMPS compile/link check failed. Provide the complete MPI, ordering, BLAS/LAPACK and Fortran runtime closure in MUMPS_LIBRARIES. For static libraries without package metadata, CMAKE_Fortran_COMPILER must be the compiler that built MUMPS.")
     endif()
 endif()
 file(STRINGS "${HYPREDRV_MUMPS_INCLUDE_DIR}/dmumps_c.h" _mumps_version_line REGEX "^#define MUMPS_VERSION[ \t]+\"")

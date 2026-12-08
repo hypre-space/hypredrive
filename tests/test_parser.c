@@ -1329,6 +1329,29 @@ test_direct_solver_control_validation(void)
       hypredrv_YAMLnodeDestroy(mumps);
    }
 
+   /* A rejected SuperLU_DIST entry sets an error code. Without one the input
+    * parser keeps its Krylov default and reports a missing preconditioner. */
+   const struct
+   {
+      const char *key, *value, *nested;
+      uint32_t    code;
+   } rejected[] = {{"reuse", "sometimes", NULL, ERROR_INVALID_VAL},
+                   {"bogus_key", "1", NULL, ERROR_INVALID_KEY},
+                   {"nprow", "", "2", ERROR_INVALID_VAL}};
+   for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++)
+   {
+      YAMLnode *block = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
+      YAMLnode *entry = add_child(block, rejected[i].key, rejected[i].value, 1);
+      if (rejected[i].nested) add_child(entry, "value", rejected[i].nested, 2);
+      solver_t before = method;
+      hypredrv_ErrorStateReset();
+      ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, block, NULL));
+      ASSERT_EQ(method, before);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & rejected[i].code);
+      hypredrv_YAMLnodeDestroy(block);
+   }
+   hypredrv_ErrorStateReset();
+
    YAMLnode *superlu = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
    add_child(superlu, "relative_tol", "1e999", 1);
    hypredrv_ErrorStateReset();

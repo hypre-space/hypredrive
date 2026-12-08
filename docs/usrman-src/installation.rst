@@ -257,21 +257,37 @@ default Makefile generator or an existing Caliper installation.
 
 *Distributed direct solvers*
 
-- ``-DHYPREDRV_ENABLE_DSUPERLU=ON`` locates an installed SuperLU_DIST.
-  Use ``DSUPERLU_ROOT``, ``DSUPERLU_DIR``, or ``SUPERLU_DIST_ROOT`` as search
-  hints, or pass ``TPL_DSUPERLU_INCLUDE_DIRS`` and ``TPL_DSUPERLU_LIBRARIES``.
+- ``-DHYPREDRV_ENABLE_DSUPERLU=ON`` locates an installed SuperLU_DIST. The
+  adapter needs 8.2.0 or newer, and 9.0.0 or newer for a library with GPU
+  support. Use ``DSUPERLU_ROOT``, ``DSUPERLU_DIR``, or ``SUPERLU_DIST_ROOT``
+  as search hints, or pass ``TPL_DSUPERLU_INCLUDE_DIRS`` and
+  ``TPL_DSUPERLU_LIBRARIES``.
 - ``-DHYPREDRV_BUILD_DSUPERLU=ON`` builds the pinned SuperLU_DIST (v9.2.1,
-  overridable with ``SUPERLU_DIST_VERSION``) and enables the hypredrive
-  adapter. For an automatic hypre build it also defaults hypre's own
+  overridable with ``SUPERLU_DIST_VERSION`` to 9.0.0 or newer) and enables the
+  hypredrive adapter. For an automatic hypre build it also turns hypre's own
   integration on, unless ``-DHYPRE_ENABLE_DSUPERLU=OFF`` is supplied.
+- ``-DHYPRE_ENABLE_DSUPERLU=ON`` on its own enables only hypre's SuperLU_DIST
+  integration, such as the MGR ``spdirect`` solver, without the hypredrive
+  adapter. It uses an installed SuperLU_DIST when found and builds the pinned
+  release otherwise. This lower-level option is retained for compatibility.
 - ``-DHYPREDRV_ENABLE_MUMPS=ON`` locates an installed MUMPS. Search hints are
-  ``MUMPS_ROOT`` and ``MUMPS_DIR``. For an installation without usable package
-  metadata, use ``HYPREDRV_MUMPS_INCLUDE_DIR`` and ``MUMPS_LIBRARIES`` with the
-  complete ordering, BLAS/LAPACK, MPI, and Fortran runtime link dependencies.
+  ``MUMPS_ROOT`` and ``MUMPS_DIR``. Without package metadata, as after the
+  upstream Make build, the search assembles the link line of a parallel MUMPS
+  with its bundled PORD ordering. Static libraries then need the Fortran
+  compiler that built MUMPS, for the MPI Fortran and runtime libraries: the
+  Fortran wrapper of the MPI in use, unless ``CMAKE_Fortran_COMPILER`` is set.
+  A ScaLAPACK that the link requires is searched under ``MUMPS_ROOT`` and
+  ``SCALAPACK_ROOT``. For other orderings, use ``HYPREDRV_MUMPS_INCLUDE_DIR``
+  and ``MUMPS_LIBRARIES`` with the complete ordering, BLAS/LAPACK, MPI, and
+  Fortran runtime link dependencies.
 - ``-DHYPREDRV_BUILD_MUMPS=ON`` requires CMake 3.26 or later and a compatible
   MPI Fortran compiler. It builds MUMPS 5.9.2 with a pinned CMake wrapper.
   The default profile requires an installed ScaLAPACK.
   ``-DHYPREDRV_MUMPS_SCALAPACK=OFF`` selects the no-ScaLAPACK profile.
+
+Each build option enables its adapter only while it is on. Turning it off in an
+existing build tree disables the adapter again, unless the matching
+``HYPREDRV_ENABLE_`` option is also set.
 
 Both independent adapters are optional and disabled by default. Use the same
 MPI implementation for hypre, hypredrive, and the direct solver libraries.

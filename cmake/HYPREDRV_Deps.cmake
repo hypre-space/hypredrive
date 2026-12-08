@@ -556,9 +556,33 @@ if(_hypredrv_enabled_accelerator_count GREATER 1)
         "${_hypredrv_enabled_accelerators_text}")
 endif()
 
-# Keep the historical default while preserving an explicitly disabled hypre wrapper.
-if(HYPREDRV_BUILD_DSUPERLU)
-    _hypredrv_set_cache_bool_default(HYPRE_ENABLE_DSUPERLU ON "Use TPL SuperLU_DIST")
+# HYPREDRV_BUILD_DSUPERLU turns hypre's own SuperLU_DIST integration on unless
+# the user chose a value. hypre's option() caches its OFF default on the first
+# configure, so the cache value alone cannot tell a default from a choice.
+# A value given with -D has no type yet, or still carries the command-line help
+# text. A value changed in a cache editor differs from the one forced here.
+get_property(_hypredrv_hypre_dsuperlu_set CACHE HYPRE_ENABLE_DSUPERLU PROPERTY TYPE SET)
+if(NOT _hypredrv_hypre_dsuperlu_set)
+    set(HYPREDRV_HYPRE_DSUPERLU_USER_SET OFF CACHE INTERNAL
+        "HYPRE_ENABLE_DSUPERLU was chosen by the user")
+else()
+    get_property(_hypredrv_hypre_dsuperlu_type CACHE HYPRE_ENABLE_DSUPERLU PROPERTY TYPE)
+    get_property(_hypredrv_hypre_dsuperlu_help CACHE HYPRE_ENABLE_DSUPERLU
+                 PROPERTY HELPSTRING)
+    if(_hypredrv_hypre_dsuperlu_type STREQUAL "UNINITIALIZED" OR
+       _hypredrv_hypre_dsuperlu_help MATCHES "specified on the command line" OR
+       (HYPREDRV_HYPRE_DSUPERLU_FORCED AND NOT HYPRE_ENABLE_DSUPERLU))
+        set(HYPREDRV_HYPRE_DSUPERLU_USER_SET ON CACHE INTERNAL
+            "HYPRE_ENABLE_DSUPERLU was chosen by the user")
+    endif()
+endif()
+if(HYPREDRV_BUILD_DSUPERLU AND NOT HYPREDRV_HYPRE_DSUPERLU_USER_SET)
+    set(HYPRE_ENABLE_DSUPERLU ON CACHE BOOL "Use TPL SuperLU_DIST" FORCE)
+    set(HYPREDRV_HYPRE_DSUPERLU_FORCED ON CACHE INTERNAL
+        "HYPREDRV_BUILD_DSUPERLU enabled HYPRE_ENABLE_DSUPERLU")
+else()
+    set(HYPREDRV_HYPRE_DSUPERLU_FORCED OFF CACHE INTERNAL
+        "HYPREDRV_BUILD_DSUPERLU enabled HYPRE_ENABLE_DSUPERLU")
 endif()
 
 ############################################################
@@ -810,9 +834,13 @@ if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)
                 endif()
                 if(NOT TPL_DSUPERLU_LIBRARIES)
                     if(HYPREDRV_ENABLE_DSUPERLU)
+                        # Replace a generic BLAS entry by the provider resolved
+                        # below, and keep that provider in the cache. v9.2.1
+                        # writes a bare "blas" in Libs.private. Other packages
+                        # write -lblas, which must go before find_library
+                        # turns it into the path of a reference library.
+                        list(REMOVE_ITEM PC_DSUPERLU_STATIC_LIBRARIES blas)
                         _hypredrv_pkg_static_link_libraries(_links PC_DSUPERLU)
-                        # v9.2.1 writes a bare "blas" in Libs.private. Keep the
-                        # resolved provider in the cache for subsequent configures.
                         list(REMOVE_ITEM _links blas)
                         find_package(BLAS REQUIRED)
                         list(APPEND _links ${BLAS_LIBRARIES})
@@ -845,7 +873,11 @@ if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)
         endif()
     endif()
 
-    if(NOT SUPERLU_DIST_FOUND AND NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPREDRV_DSUPERLU_BUNDLED)
+    # The adapter needs an installed library unless this project builds one,
+    # and its link check covers a bare library found here. HYPRE_ENABLE_DSUPERLU
+    # on its own keeps its fallback to the automatic build below.
+    if(HYPREDRV_ENABLE_DSUPERLU AND NOT SUPERLU_DIST_FOUND AND
+       NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPREDRV_DSUPERLU_BUNDLED)
         find_path(TPL_DSUPERLU_INCLUDE_DIRS superlu_ddefs.h
             HINTS ${DSUPERLU_ROOT} ${SUPERLU_DIST_ROOT} ${DSUPERLU_DIR} ${SUPERLU_DIST_DIR}
             PATH_SUFFIXES include include/superlu_dist include/superlu-dist SRC/include)
@@ -857,11 +889,9 @@ if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)
             find_package(BLAS REQUIRED)
             list(APPEND TPL_DSUPERLU_LIBRARIES ${BLAS_LIBRARIES})
             set(SUPERLU_DIST_FOUND TRUE)
+        else()
+            message(FATAL_ERROR "SuperLU_DIST was requested but was not found. Set TPL_DSUPERLU_INCLUDE_DIRS and TPL_DSUPERLU_LIBRARIES, provide a superlu_dist pkg-config package, or enable HYPREDRV_BUILD_DSUPERLU.")
         endif()
-    endif()
-
-    if(NOT SUPERLU_DIST_FOUND AND NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPREDRV_DSUPERLU_BUNDLED)
-        message(FATAL_ERROR "SuperLU_DIST was requested but was not found. Set TPL_DSUPERLU_INCLUDE_DIRS and TPL_DSUPERLU_LIBRARIES, provide a superlu_dist pkg-config package, or enable HYPREDRV_BUILD_DSUPERLU.")
     endif()
 
     if(NOT SUPERLU_DIST_FOUND)

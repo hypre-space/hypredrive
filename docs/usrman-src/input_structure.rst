@@ -945,7 +945,8 @@ Run ``hypredrive-cli --help solver dsuperlu`` or ``hypredrive-cli --help solver 
 for the available controls. SuperLU_DIST accepts explicit process-grid
 dimensions and checks whether the installed library supplies the requested
 permutations and optional algorithms. Some tuning parameters can be overridden
-by the native ``SUPERLU_*`` environment variables.
+by the native ``SUPERLU_*`` environment variables. ``print_statistics: on``
+prints the native phase times after each setup and apply.
 
 MUMPS accepts named controls and allowlisted one-based ``icntl`` and ``cntl``
 indices. A native control may be set once, using its name or its index.
@@ -953,7 +954,9 @@ Explicit orderings must be available in the installed library.
 ``parallel_ordering`` requires ``analysis: parallel``. With fewer than two
 working processes or at most 50 unknowns, MUMPS runs that analysis sequentially
 and uses SCOTCH in place of PT-SCOTCH or METIS in place of ParMETIS. Out-of-core
-paths and prefixes preserve case. For complete null-pivot diagnostics, use
+paths and prefixes preserve case. Without ``ooc_directory`` or ``ooc_prefix``,
+MUMPS reads its ``MUMPS_OOC_TMPDIR`` or ``MUMPS_OOC_PREFIX`` environment
+variable. For complete null-pivot diagnostics, use
 key ``13: 1`` inside the ``icntl`` mapping to disable the ScaLAPACK root.
 MUMPS distributed RHS mode does not offer native iterative refinement.
 

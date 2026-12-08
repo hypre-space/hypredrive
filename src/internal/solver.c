@@ -1065,6 +1065,7 @@ SolverSolve(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b, HYPRE_I
    return iters;
 }
 
+/* The caller opens the "solve" annotation; every path here closes it. */
 HYPRE_Int
 hypredrv_SolverSolveTimed(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVector b,
                           HYPRE_IJVector x, HYPRE_IJVector reference, Stats *stats)
@@ -1075,6 +1076,7 @@ hypredrv_SolverSolveTimed(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVec
       hypredrv_ErrorMsgAdd("SolverSolveOnly: solver is NULL");
       HYPREDRV_LOG_COMMF(2, hypredrv_IJSystemComm(A, NULL, b, x), NULL, 0,
                          "solver solve failed: solver is NULL");
+      hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "solve");
       return -1;
    }
    if (!A || !b || !x)
@@ -1083,6 +1085,7 @@ hypredrv_SolverSolveTimed(hypredrv_Solver *solver, HYPRE_IJMatrix A, HYPRE_IJVec
       hypredrv_ErrorMsgAdd("SolverSolveOnly: matrix or vector is NULL");
       HYPREDRV_LOGF(2, hypredrv_LogRankFromComm(solver->comm), NULL, 0,
                     "solver solve failed: matrix or vector is NULL");
+      hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "solve");
       return -1;
    }
    return SolverSolve(solver, A, b, x, reference, stats);

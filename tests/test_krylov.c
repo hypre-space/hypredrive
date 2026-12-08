@@ -11,6 +11,7 @@
 #include "HYPRE.h"
 #include "_hypre_utilities.h"
 #include "internal/containers.h"
+#include "internal/direct.h"
 #include "internal/error.h"
 #include "internal/precon.h"
 #include "internal/solver.h"
@@ -879,6 +880,85 @@ test_nested_direct_solve_after_skipped_setup(void)
    }
 }
 
+/* A stand-in backend: the direct context logic is the same for every library. */
+static bool
+stub_direct_setup(void **state, MPI_Comm comm, const void *args,
+                  const DirectMatrix *matrix, DirectAction action, bool device)
+{
+   (void)comm, (void)args, (void)matrix, (void)action, (void)device;
+   if (!*state) *state = malloc(1);
+   return *state != NULL;
+}
+
+static bool
+stub_direct_solve(void *state, MPI_Comm comm, const double *rhs, double *solution)
+{
+   (void)state, (void)comm;
+   solution[0] = rhs[0];
+   return true;
+}
+
+static void
+stub_direct_destroy(void **state)
+{
+   free(*state);
+   *state = NULL;
+}
+
+/* An error raised before setup or apply stops them, but they must not describe
+ * it as a matrix or right-hand side defect of their own. */
+static void
+test_direct_keeps_pending_error_message(void)
+{
+#if !defined(HYPRE_COMPLEX) && !defined(HYPRE_SINGLE) && !defined(HYPRE_LONG_DOUBLE)
+   static const DirectBackend backend = {.name      = "Stub",
+                                         .available = true,
+                                         .setup     = stub_direct_setup,
+                                         .solve     = stub_direct_solve,
+                                         .destroy   = stub_direct_destroy};
+   DirectOptions              options = DIRECT_DEFAULT_OPTIONS;
+   int                        unused  = 0;
+   HYPRE_Solver               solver  = NULL;
+   hypredrv_ErrorStateReset();
+   hypredrv_DirectCreate(&backend, &options, &unused, sizeof(unused), &solver);
+   ASSERT_NOT_NULL(solver);
+   HYPRE_IJMatrix ij_A = create_test_ijmatrix_1x1(4.0);
+   HYPRE_IJVector ij_b = create_test_ijvector_1x1(1.0);
+   HYPRE_IJVector ij_x = create_test_ijvector_1x1(0.0);
+   void          *A = NULL, *b = NULL, *x = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(ij_A, &A), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(ij_b, &b), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(ij_x, &x), 0);
+
+   hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
+   ASSERT_EQ(hypredrv_DirectSetup(solver, A, b, x), -1);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
+   ASSERT_FALSE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+
+   hypredrv_ErrorStateReset();
+   ASSERT_EQ(hypredrv_DirectSetup(solver, A, b, x), 0);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
+   ASSERT_EQ(hypredrv_DirectSolve(solver, A, b, x), -1);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
+   ASSERT_FALSE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+
+   /* The same system solves once the pending error is cleared. */
+   hypredrv_ErrorStateReset();
+   ASSERT_EQ(hypredrv_DirectSolve(solver, A, b, x), 0);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   HYPRE_BigInt  index = 0;
+   HYPRE_Complex value = 0.0;
+   ASSERT_EQ(HYPRE_IJVectorGetValues(ij_x, 1, &index, &value), 0);
+   ASSERT_EQ_DOUBLE(value, 1.0, 1e-14);
+
+   ASSERT_EQ(hypredrv_DirectDestroy(solver), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(ij_x), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(ij_b), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_A), 0);
+#endif
+}
+
 #if HYPRE_CHECK_MIN_VERSION(30100, 5) &&                               \
    ((defined(HYPREDRV_ENABLE_DSUPERLU) && HYPREDRV_ENABLE_DSUPERLU) || \
     (defined(HYPREDRV_ENABLE_MUMPS) && HYPREDRV_ENABLE_MUMPS))
@@ -1036,6 +1116,7 @@ main(int argc, char **argv)
 
    RUN_TEST(test_nested_direct_release_requires_setup);
    RUN_TEST(test_nested_direct_solve_after_skipped_setup);
+   RUN_TEST(test_direct_keeps_pending_error_message);
    RUN_TEST(test_mgr_direct_coarse_and_f_hierarchy_rebuild);
    if (argc < 2 || strcmp(argv[1], "--direct"))
    {
