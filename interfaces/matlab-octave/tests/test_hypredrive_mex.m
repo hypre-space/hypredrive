@@ -56,6 +56,16 @@ check_solution(A, b, x, info);
 expect_error(@() hypredrive_solve(full(A), b, opts), 'hypredrive:InvalidMatrix');
 expect_error(@() hypredrive_solve(A, b(1:end - 1), opts), 'hypredrive:InvalidRHS');
 expect_error(@() hypredrive_options('solver', 'pcgg'), 'hypredrive:InvalidOptions');
+yaml_mumps = hypredrive_options('solver', 'mumps', 'mumps', struct('reuse', 'factors'));
+if isempty(strfind(yaml_mumps, 'mumps:')) || ...
+   isempty(strfind(yaml_mumps, 'reuse: factors')) || ...
+   ~isempty(strfind(yaml_mumps, 'preconditioner'))
+    error('hypredrive:test', 'MUMPS solver options were not emitted');
+end
+yaml_dsuperlu = hypredrive_options('solver', 'dsuperlu');
+if isempty(strfind(yaml_dsuperlu, 'dsuperlu: {}'))
+    error('hypredrive:test', 'SuperLU_DIST solver options were not emitted');
+end
 yaml_schwarz = hypredrive_options('preconditioner', 'schwarz');
 if isempty(strfind(yaml_schwarz, 'schwarz: {}'))
     error('hypredrive:test', 'Schwarz preconditioner options were not emitted');

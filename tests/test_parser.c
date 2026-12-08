@@ -9,6 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "HYPREDRV_config.h"
+#if HYPREDRV_ENABLE_MUMPS
+#include <dmumps_c.h>
+#endif
 #include "internal/amg.h"
 #include "internal/args.h"
 #include "internal/cheby.h"
@@ -751,6 +755,422 @@ test_mgr_nested_yaml_ownership_overrides_and_bounds(void)
    hypredrv_ErrorStateReset();
 }
 
+static void
+test_direct_solver_control_validation(void)
+{
+   solver_t    method = SOLVER_PCG;
+   solver_args args;
+   YAMLnode   *mumps = hypredrv_YAMLnodeCreate("mumps", "", 0);
+   add_child(mumps, "ooc_directory", "/tmp/Case Sensitive", 1);
+   add_child(mumps, "ooc_prefix", "MyFactors", 1);
+   add_child(mumps, "workspace_growth_percent", "30", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL));
+   ASSERT_EQ(method, SOLVER_MUMPS);
+   ASSERT_STREQ(args.mumps.ooc_directory, "/tmp/Case Sensitive");
+   ASSERT_STREQ(args.mumps.ooc_prefix, "MyFactors");
+   ASSERT_EQ(args.mumps.icntl[13], 30);
+
+   YAMLnode *raw = add_child(mumps, "icntl", "", 1);
+   add_child(raw, "14", "40", 2);
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL));
+   ASSERT_EQ(args.mumps.icntl[13], 30);
+   hypredrv_YAMLnodeDestroy(mumps);
+
+   mumps = hypredrv_YAMLnodeCreate("mumps", "", 0);
+   raw   = add_child(mumps, "icntl", "", 1);
+   add_child(raw, "18", "0", 2);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL));
+   hypredrv_YAMLnodeDestroy(mumps);
+
+   mumps = hypredrv_YAMLnodeCreate("mumps", "", 0);
+   add_child(mumps, "reuse", "ordering", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL));
+   hypredrv_YAMLnodeDestroy(mumps);
+
+   /* MUMPS reads the parallel ordering only for an explicit parallel analysis,
+    * and a named sequential ordering excludes that analysis. */
+   const struct
+   {
+      const char *key, *value, *analysis;
+      bool        accepted;
+   } orderings[] = {
+      {"parallel_ordering", "parmetis", NULL, false},
+      {"parallel_ordering", "ptscotch", "auto", false},
+      {"parallel_ordering", "ptscotch", "sequential", false},
+      {"parallel_ordering", "auto", NULL, true},
+      {"ordering", "metis", "parallel", false},
+      {"parallel_ordering", "parmetis", "parallel", true},
+      {"ordering", "metis", NULL, true},
+   };
+   for (size_t i = 0; i < sizeof(orderings) / sizeof(orderings[0]); i++)
+   {
+      mumps = hypredrv_YAMLnodeCreate("mumps", "", 0);
+      add_child(mumps, orderings[i].key, orderings[i].value, 1);
+      if (orderings[i].analysis) add_child(mumps, "analysis", orderings[i].analysis, 1);
+      hypredrv_ErrorStateReset();
+      ASSERT_EQ(hypredrv_SolverSetArgsFromYAML(&method, &args, mumps, NULL),
+                orderings[i].accepted);
+      hypredrv_YAMLnodeDestroy(mumps);
+   }
+
+   /* A rejected SuperLU_DIST entry sets an error code. Without one the input
+    * parser keeps its Krylov default and reports a missing preconditioner. */
+   const struct
+   {
+      const char *key, *value, *nested;
+      uint32_t    code;
+   } rejected[] = {{"reuse", "sometimes", NULL, ERROR_INVALID_VAL},
+                   {"bogus_key", "1", NULL, ERROR_INVALID_KEY},
+                   {"nprow", "", "2", ERROR_INVALID_VAL}};
+   for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++)
+   {
+      YAMLnode *block = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
+      YAMLnode *entry = add_child(block, rejected[i].key, rejected[i].value, 1);
+      if (rejected[i].nested) add_child(entry, "value", rejected[i].nested, 2);
+      solver_t before = method;
+      hypredrv_ErrorStateReset();
+      ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, block, NULL));
+      ASSERT_EQ(method, before);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & rejected[i].code);
+      hypredrv_YAMLnodeDestroy(block);
+   }
+   hypredrv_ErrorStateReset();
+
+   YAMLnode *superlu = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
+   add_child(superlu, "relative_tol", "1e999", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, superlu, NULL));
+   ASSERT_EQ(method, SOLVER_MUMPS);
+   hypredrv_YAMLnodeDestroy(superlu);
+   hypredrv_ErrorStateReset();
+}
+
+static void
+test_direct_solver_preconditioner_config(void)
+{
+   const struct
+   {
+      const char *name;
+      solver_t    method;
+      bool        available;
+   } methods[] = {
+      {"dsuperlu", SOLVER_DSUPERLU, hypredrv_DSuperLUBackend.available},
+      {"mumps", SOLVER_MUMPS, hypredrv_MUMPSBackend.available},
+   };
+   const char *preconditioners[] = {"", "preconditioner: none\n", "preconditioner: amg\n",
+                                    "preconditioner:\n  - none\n  - amg\n"};
+   for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
+   {
+      for (size_t j = 0; j < sizeof(preconditioners) / sizeof(preconditioners[0]); j++)
+      {
+         char yaml[256];
+         snprintf(yaml, sizeof(yaml), "solver: %s\n%s", methods[i].name,
+                  preconditioners[j]);
+         input_args *args = parse_full_config(yaml);
+         if (j >= 2) ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
+         else if (!methods[i].available)
+            ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_LIB);
+         else
+         {
+            ASSERT_FALSE(hypredrv_ErrorCodeActive());
+            ASSERT_NOT_NULL(args);
+            ASSERT_EQ(args->solver_method, methods[i].method);
+            ASSERT_EQ(args->precon_method, PRECON_NONE);
+         }
+         hypredrv_InputArgsDestroy(&args);
+      }
+   }
+   hypredrv_ErrorStateReset();
+}
+
+static void
+test_dsuperlu_option_bounds_and_duplicate_keys(void)
+{
+   YAMLnode *parent = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
+   add_child(parent, "reuse", "ordering", 1);
+   add_child(parent, "relative_tol", "0.25", 1);
+   add_child(parent, "row_permutation", "none", 1);
+   add_child(parent, "iterative_refinement", "double", 1);
+   add_child(parent, "relaxed_supernode_size", "5", 1);
+   add_child(parent, "max_supernode_size", "40", 1);
+   solver_t    method = SOLVER_PCG;
+   solver_args args;
+   hypredrv_ErrorStateReset();
+   ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   ASSERT_EQ(args.dsuperlu.common.reuse, DIRECT_REUSE_ORDERING);
+   ASSERT_EQ_DOUBLE(args.dsuperlu.common.relative_tol, 0.25, 0);
+   ASSERT_EQ(args.dsuperlu.iterative_refinement, 1);
+
+   /* Typed callers receive the same bounds checks as YAML users. */
+   DSuperLU_args dsuperlu          = args.dsuperlu;
+   dsuperlu.relaxed_supernode_size = 0;
+   ASSERT_FALSE(hypredrv_DSuperLUValidate(&dsuperlu));
+   hypredrv_ErrorStateReset();
+   dsuperlu                    = args.dsuperlu;
+   dsuperlu.max_supernode_size = 513;
+   ASSERT_FALSE(hypredrv_DSuperLUValidate(&dsuperlu));
+   hypredrv_ErrorStateReset();
+   dsuperlu                     = args.dsuperlu;
+   dsuperlu.common.relative_tol = -1;
+   ASSERT_FALSE(hypredrv_DSuperLUValidate(&dsuperlu));
+   hypredrv_ErrorStateReset();
+   dsuperlu.common.relative_tol = 1;
+   ASSERT_FALSE(hypredrv_DSuperLUValidate(&dsuperlu));
+   hypredrv_ErrorStateReset();
+   dsuperlu.parallel_symbolic   = 1;
+   dsuperlu.common.relative_tol = 0.25;
+   ASSERT_FALSE(hypredrv_DSuperLUValidate(&dsuperlu));
+   hypredrv_ErrorStateReset();
+
+   add_child(parent, "reuse", "none", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   ASSERT_EQ(args.dsuperlu.common.reuse, DIRECT_REUSE_ORDERING);
+   hypredrv_YAMLnodeDestroy(parent);
+
+   const char *rejected[][2] = {{"relative_tol", "-1"},
+                                {"relative_tol", "1"},
+                                {"nprow", "-1"},
+                                {"num_lookaheads", "50"},
+                                {"max_supernode_size", "0"}};
+   for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++)
+   {
+      parent = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
+      add_child(parent, rejected[i][0], rejected[i][1], 1);
+      hypredrv_ErrorStateReset();
+      ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+   parent = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
+   add_child(parent, "relaxed_supernode_size", "5", 1);
+   add_child(parent, "max_supernode_size", "3", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   hypredrv_YAMLnodeDestroy(parent);
+   hypredrv_ErrorStateReset();
+}
+
+static void
+test_mumps_native_control_maps(void)
+{
+   const struct
+   {
+      const char *map, *key, *value;
+      bool        accepted;
+   } cases[] = {
+      {"cntl", "1", "0.125", true},  {"cntl", "7", "0.001", true},
+      {"cntl", "1", "1.1", false},   {"cntl", "7", "-1", false},
+      {"cntl", "1", "NaN", false},   {"cntl", "14", "1", false},
+      {"icntl", "8", "0", true},     {"icntl", "8", "7", true},
+      {"icntl", "8", "8", true},     {"icntl", "8", "77", true},
+      {"icntl", "8", "4", false},    {"icntl", "7", "1", false},
+      {"icntl", "14", "1.5", false}, {"icntl", "0", "1", false},
+      {"icntl", "61", "1", false},   {"icntl", "9999999999999999999999", "1", false},
+      {"icntl", "7x", "1", false},
+   };
+   solver_t    method = SOLVER_PCG;
+   solver_args args;
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("mumps", "", 0);
+      YAMLnode *map    = add_child(parent, cases[i].map, "", 1);
+      add_child(map, cases[i].key, cases[i].value, 2);
+      hypredrv_ErrorStateReset();
+      ASSERT_EQ(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL),
+                cases[i].accepted);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+
+   YAMLnode *parent = hypredrv_YAMLnodeCreate("mumps", "", 0);
+   add_child(parent, "matrix_type", "spd", 1);
+   add_child(parent, "pivot_threshold", "0.25", 1);
+   add_child(parent, "out_of_core", "on", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   ASSERT_EQ(args.mumps.matrix_type, 1);
+   ASSERT_EQ_DOUBLE(args.mumps.cntl[0], 0.25, 0);
+   ASSERT_EQ(args.mumps.icntl[21], 1);
+   MUMPS_args mumps   = args.mumps;
+   mumps.common.reuse = DIRECT_REUSE_ORDERING;
+   ASSERT_FALSE(hypredrv_MUMPSValidate(&mumps));
+   hypredrv_ErrorStateReset();
+   YAMLnode *map = add_child(parent, "cntl", "", 1);
+   add_child(map, "1", "0.5", 2);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   ASSERT_EQ_DOUBLE(args.mumps.cntl[0], 0.25, 0);
+   hypredrv_YAMLnodeDestroy(parent);
+
+   const struct
+   {
+      const char *key, *value, *child_key, *child_value;
+   } invalid[] = {
+      {"matrix_type", "positive", NULL, NULL},  {"matrix_type", "spd", "extra", "1"},
+      {"ooc_directory", "", NULL, NULL},        {"ooc_prefix", "path", "extra", "1"},
+      {"pivot_threshold", "0.5", "extra", "1"}, {"reuse", "symbolic", "extra", "1"},
+      {"cntl", "scalar", "1", "0.5"},
+   };
+   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+   {
+      parent         = hypredrv_YAMLnodeCreate("mumps", "", 0);
+      YAMLnode *node = add_child(parent, invalid[i].key, invalid[i].value, 1);
+      if (invalid[i].child_key)
+         add_child(node, invalid[i].child_key, invalid[i].child_value, 2);
+      hypredrv_ErrorStateReset();
+      ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+   parent = hypredrv_YAMLnodeCreate("mumps", "", 0);
+   add_child(parent, "matrix_type", "symmetric", 1);
+   add_child(parent, "matrix_type", "spd", 1);
+   hypredrv_ErrorStateReset();
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   hypredrv_YAMLnodeDestroy(parent);
+   hypredrv_ErrorStateReset();
+}
+
+#if HYPREDRV_ENABLE_MUMPS
+static void
+test_mumps_native_path_limits(void)
+{
+   const char  *keys[]  = {"ooc_directory", "ooc_prefix"};
+   const size_t sizes[] = {sizeof(((DMUMPS_STRUC_C *)0)->ooc_tmpdir),
+                           sizeof(((DMUMPS_STRUC_C *)0)->ooc_prefix)};
+   solver_t     method  = SOLVER_PCG;
+   solver_args  args;
+   for (size_t i = 0; i < 2; i++)
+   {
+      char *path = malloc(sizes[i] + 1);
+      ASSERT_NOT_NULL(path);
+      for (size_t len = sizes[i] - 1; len <= sizes[i]; len++)
+      {
+         memset(path, 'a', len);
+         path[len]      = '\0';
+         YAMLnode *node = hypredrv_YAMLnodeCreate("mumps", "", 0);
+         add_child(node, keys[i], path, 1);
+         hypredrv_ErrorStateReset();
+         ASSERT_EQ(hypredrv_SolverSetArgsFromYAML(&method, &args, node, NULL),
+                   len < sizes[i]);
+         hypredrv_YAMLnodeDestroy(node);
+      }
+      free(path);
+   }
+   hypredrv_ErrorStateReset();
+}
+#endif
+
+static void
+test_nested_direct_preconditioner_replacement_is_transactional(void)
+{
+   const char *methods[] = {"dsuperlu", "mumps"};
+   for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
+   {
+      NestedKrylov_args args;
+      hypredrv_NestedKrylovSetDefaultArgs(&args);
+      YAMLnode *initial = hypredrv_YAMLnodeCreate("gmres", "", 0);
+      add_child(initial, "max_iter", "17", 1);
+      add_child(initial, "preconditioner", "amg", 1);
+      hypredrv_ErrorStateReset();
+      hypredrv_NestedKrylovSetArgsFromYAML(&args, initial);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+
+      YAMLnode *replacement = hypredrv_YAMLnodeCreate(methods[i], "", 0);
+      hypredrv_NestedKrylovSetArgsFromYAML(&args, replacement);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
+      ASSERT_EQ(args.solver_method, SOLVER_GMRES);
+      ASSERT_EQ(args.solver.gmres.max_iter, 17);
+      ASSERT_EQ(args.precon_method, PRECON_BOOMERAMG);
+
+      add_child(replacement, "preconditioner", "none", 1);
+      hypredrv_ErrorStateReset();
+      hypredrv_NestedKrylovSetArgsFromYAML(&args, replacement);
+      if (i == 0 ? hypredrv_DSuperLUBackend.available : hypredrv_MUMPSBackend.available)
+      {
+         ASSERT_FALSE(hypredrv_ErrorCodeActive());
+         ASSERT_TRUE(hypredrv_SolverIsDirect(args.solver_method));
+         ASSERT_EQ(args.precon_method, PRECON_NONE);
+      }
+      else
+      {
+         ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_LIB);
+         ASSERT_EQ(args.solver_method, SOLVER_GMRES);
+         ASSERT_EQ(args.precon_method, PRECON_BOOMERAMG);
+      }
+      hypredrv_ErrorStateReset();
+      hypredrv_NestedKrylovDestroy(&args);
+      hypredrv_YAMLnodeDestroy(initial);
+      hypredrv_YAMLnodeDestroy(replacement);
+   }
+}
+
+static void
+test_mgr_direct_solver_component_paths(void)
+{
+   const char *methods[] = {"dsuperlu", "mumps"};
+   for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
+   {
+      bool available = (i == 0) ? hypredrv_DSuperLUBackend.available
+                                : hypredrv_MUMPSBackend.available;
+      MGR_args args;
+      hypredrv_MGRSetDefaultArgs(&args);
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("coarsest_level", "", 0);
+      add_child(parent, methods[i], "", 1);
+      hypredrv_ErrorStateReset();
+      hypredrv_MGRclsSetArgsFromYAML(&args.coarsest_level, parent);
+      if (available)
+      {
+         ASSERT_FALSE(hypredrv_ErrorCodeActive());
+         ASSERT_TRUE(args.coarsest_level.use_krylov);
+         ASSERT_NOT_NULL(args.coarsest_level.krylov);
+         ASSERT_TRUE(hypredrv_SolverIsDirect(args.coarsest_level.krylov->solver_method));
+      }
+      else
+      {
+         ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_LIB);
+         ASSERT_NOT_NULL(args.coarsest_level.krylov);
+         ASSERT_FALSE(args.coarsest_level.krylov->is_set);
+      }
+      hypredrv_ErrorStateReset();
+      hypredrv_YAMLnodeDestroy(parent);
+
+      parent = hypredrv_YAMLnodeCreate("f_relaxation", "", 0);
+      add_child(parent, methods[i], "", 1);
+      hypredrv_MGRfrlxSetArgsFromYAML(&args.level[0].f_relaxation, parent);
+      if (available)
+      {
+         ASSERT_FALSE(hypredrv_ErrorCodeActive());
+         ASSERT_TRUE(args.level[0].f_relaxation.use_krylov);
+         ASSERT_NOT_NULL(args.level[0].f_relaxation.krylov);
+         ASSERT_TRUE(
+            hypredrv_SolverIsDirect(args.level[0].f_relaxation.krylov->solver_method));
+      }
+      else
+      {
+         ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_LIB);
+         ASSERT_NOT_NULL(args.level[0].f_relaxation.krylov);
+         ASSERT_FALSE(args.level[0].f_relaxation.krylov->is_set);
+      }
+      hypredrv_ErrorStateReset();
+      hypredrv_YAMLnodeDestroy(parent);
+
+      parent = hypredrv_YAMLnodeCreate("g_relaxation", "", 0);
+      add_child(parent, methods[i], "", 1);
+      hypredrv_MGRgrlxSetArgsFromYAML(&args.level[0].g_relaxation, parent);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
+      ASSERT_FALSE(args.level[0].g_relaxation.use_krylov);
+      ASSERT_NULL(args.level[0].g_relaxation.krylov);
+      hypredrv_YAMLnodeDestroy(parent);
+      hypredrv_MGRDestroyNestedSolverArgs(&args);
+      hypredrv_ErrorStateReset();
+   }
+}
+
 int
 main(int argc, char **argv)
 {
@@ -762,6 +1182,15 @@ main(int argc, char **argv)
    RUN_TEST(test_nested_krylov_parser_and_error_recovery);
    RUN_TEST(test_mgr_nested_yaml_fixtures_and_blocks);
    RUN_TEST(test_mgr_nested_yaml_ownership_overrides_and_bounds);
+   RUN_TEST(test_direct_solver_control_validation);
+   RUN_TEST(test_direct_solver_preconditioner_config);
+   RUN_TEST(test_dsuperlu_option_bounds_and_duplicate_keys);
+   RUN_TEST(test_mumps_native_control_maps);
+#if HYPREDRV_ENABLE_MUMPS
+   RUN_TEST(test_mumps_native_path_limits);
+#endif
+   RUN_TEST(test_nested_direct_preconditioner_replacement_is_transactional);
+   RUN_TEST(test_mgr_direct_solver_component_paths);
 
    MPI_Finalize();
    return 0;

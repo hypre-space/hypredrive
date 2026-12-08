@@ -90,6 +90,10 @@
 /* Define to 1 when hypredrive is built in Debug mode. */
 #cmakedefine HYPREDRV_USING_DEBUG 1
 
+/* Independent sparse direct solver adapters. */
+#cmakedefine HYPREDRV_ENABLE_DSUPERLU 1
+#cmakedefine HYPREDRV_ENABLE_MUMPS 1
+
 /* Define to 1 if zlib compression support is enabled. */
 #cmakedefine HYPREDRV_USING_ZLIB
 

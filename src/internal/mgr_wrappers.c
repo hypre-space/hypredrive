@@ -1418,7 +1418,7 @@ MGRFRelaxValidateScaling(const MGR_args *args, const MGRfrlx_args *f_relaxation)
       hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
       hypredrv_ErrorMsgAdd(
          "MGR symmetric_diagonal_scaling currently requires a managed AMG F-solver "
-         "without nested Krylov, component reuse, or projected RBMs");
+         "without nested solver, component reuse, or projected RBMs");
    }
 #endif
 }

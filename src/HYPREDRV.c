@@ -1052,6 +1052,7 @@ HYPREDRV_LinearSolverSetRelativeTol(HYPREDRV_t hypredrv, double tol)
                                      &hypredrv->iargs->solver, tol);
    /* Update the live solver, if any (it stays valid across reuse cycles). */
    hypredrv_SolverSetRelativeTol(hypredrv->solver, tol);
+   hypredrv_SolverSetRelativeTol(hypredrv->kept_solver, tol);
 
    return hypredrv_ErrorCodeGet();
 }

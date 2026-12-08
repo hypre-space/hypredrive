@@ -91,6 +91,55 @@ capture_stderr_output(CapturedStreamFn fn, void *context, char *buffer, size_t b
    fclose(tmp);
 }
 
+/* MGR reads a nested solver's arguments past the active union member, so
+ * parsing defines every byte of the union. */
+static void
+test_solver_args_clear_inactive_union_bytes(void)
+{
+   solver_args args;
+   memset(&args, 0xA5, sizeof(args));
+   YAMLnode *parent = hypredrv_YAMLnodeCreate("gmres", "", 0);
+   hypredrv_YAMLnodeAddChild(parent, make_scalar_node("max_iter", "7"));
+   hypredrv_ErrorCodeResetAll();
+   solver_t method = SOLVER_PCG;
+   ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   ASSERT_EQ(method, SOLVER_GMRES);
+   ASSERT_EQ(args.gmres.max_iter, 7);
+   const unsigned char *bytes = (const unsigned char *)&args;
+   for (size_t i = sizeof(args.gmres); i < sizeof(args); i++) ASSERT_EQ(bytes[i], 0);
+   hypredrv_YAMLnodeDestroy(parent);
+}
+
+static void
+print_error_messages(void *context)
+{
+   (void)context;
+   hypredrv_ErrorMsgPrint();
+}
+
+/* Parallel symbolic factorization works only with the orderings for which
+ * SuperLU_DIST builds its separator tree. */
+static void
+test_dsuperlu_parallel_symbolic_requires_tree_ordering(void)
+{
+   YAMLnode *parent = hypredrv_YAMLnodeCreate("dsuperlu", "", 0);
+   hypredrv_YAMLnodeAddChild(parent,
+                             hypredrv_YAMLnodeCreate("parallel_symbolic", "on", 1));
+   hypredrv_YAMLnodeAddChild(
+      parent, hypredrv_YAMLnodeCreate("column_permutation", "mmd_at_plus_a", 1));
+   hypredrv_ErrorStateReset();
+   solver_t    method = SOLVER_PCG;
+   solver_args args;
+   ASSERT_FALSE(hypredrv_SolverSetArgsFromYAML(&method, &args, parent, NULL));
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   char output[4096];
+   capture_stderr_output(print_error_messages, NULL, output, sizeof(output));
+   ASSERT_NOT_NULL(strstr(
+      output, "parallel_symbolic requires column_permutation: natural or parmetis"));
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLnodeDestroy(parent);
+}
+
 static HYPRE_IJMatrix
 create_test_diag_2x2(double d0, double d1)
 {
@@ -1282,6 +1331,50 @@ test_solver_precon_integration(void)
    HYPREDRV_Finalize();
 }
 
+/* The caller opens the "solve" annotation and SolverSolveTimed closes it, also
+ * when it rejects its arguments. An open timer holds a negative start time. */
+static void
+test_hypredrv_SolverSolveTimed_closes_solve_annotation_on_rejection(void)
+{
+   hypredrv_ErrorStateReset();
+   HYPRE_IJMatrix A = create_test_ijmatrix_1x1(2.0);
+   HYPRE_IJVector b = create_test_ijvector_1x1(1.0);
+   HYPRE_IJVector x = create_test_ijvector_1x1(0.0);
+   solver_args    args;
+   hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_PCG, &args);
+   hypredrv_Solver *solver = NULL;
+   hypredrv_SolverCreate(MPI_COMM_SELF, SOLVER_PCG, &args, &solver);
+   ASSERT_NOT_NULL(solver);
+
+   hypredrv_Solver *solvers[]  = {NULL, solver};
+   HYPRE_IJMatrix   matrices[] = {A, NULL};
+   for (size_t i = 0; i < sizeof(solvers) / sizeof(solvers[0]); i++)
+   {
+      Stats *stats = hypredrv_StatsCreate();
+      ASSERT_NOT_NULL(stats);
+      hypredrv_ErrorStateReset();
+      /* Some MPI implementations return zero on the first call. */
+      const double before = MPI_Wtime();
+      const double tick = MPI_Wtick();
+      while (MPI_Wtime() <= before + tick)
+      {
+      }
+      hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "solve");
+      ASSERT_TRUE(hypredrv_StatsGetLastSolveTime(stats) < 0.0);
+      ASSERT_EQ(hypredrv_SolverSolveTimed(solvers[i], matrices[i], b, x, NULL, stats),
+                -1);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE(hypredrv_StatsGetLastSolveTime(stats) >= 0.0);
+      hypredrv_StatsDestroy(&stats);
+   }
+
+   hypredrv_ErrorStateReset();
+   hypredrv_SolverDestroy(&solver);
+   HYPRE_IJVectorDestroy(x);
+   HYPRE_IJVectorDestroy(b);
+   HYPRE_IJMatrixDestroy(A);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1289,10 +1382,13 @@ main(int argc, char **argv)
    TEST_HYPRE_INIT();
 
    RUN_TEST(test_solver_method_args_and_schema);
+   RUN_TEST(test_solver_args_clear_inactive_union_bytes);
+   RUN_TEST(test_dsuperlu_parallel_symbolic_requires_tree_ordering);
    RUN_TEST(test_cheby_args_and_schema);
    RUN_TEST(test_solver_create_solve_destroy_all_methods);
    RUN_TEST(test_solver_reuse_and_live_relative_tol);
    RUN_TEST(test_solver_error_and_logging_paths);
+   RUN_TEST(test_hypredrv_SolverSolveTimed_closes_solve_annotation_on_rejection);
    RUN_TEST(test_solver_stats_and_skip_precon_setup);
 
    HYPRE_ClearAllErrors();

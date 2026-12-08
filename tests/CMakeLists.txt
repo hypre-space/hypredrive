@@ -134,6 +134,7 @@ set(_hypredrv_unit_test_cases
     "test_precon|test_precon.c|TRUE"
     "test_parser|test_parser.c|TRUE"
     "test_solver|test_solver.c|TRUE"
+    "test_direct_nested|test_direct_nested.c|TRUE"
     "test_hypredrv|test_hypredrv.c|TRUE"
     "test_api_contract|test_api_contract.c|TRUE"
     "test_comp|test_comp.c|FALSE"
@@ -155,6 +156,10 @@ foreach(_case IN LISTS _hypredrv_unit_test_cases)
         register_unit_test_case(${_target} ${_source})
     endif()
 endforeach()
+
+if(HYPREDRV_ENABLE_MUMPS)
+    target_link_libraries(test_parser PRIVATE HYPREDRV::MUMPS)
+endif()
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
@@ -200,4 +205,24 @@ if(HYPREDRV_ENABLE_EIGSPEC)
     setup_test_executable(test_eigspec_mpi test_eigspec_mpi.c)
     register_mpi_unit_test_case(eigspec_mpi_2proc test_eigspec_mpi 2 TIMEOUT 30)
     register_mpi_unit_test_case(eigspec_mpi_4proc test_eigspec_mpi 4 TIMEOUT 30)
+endif()
+
+register_mpi_unit_test_case(mgr_direct_mpi_4proc test_direct_nested 4 TIMEOUT 90)
+
+if(HYPREDRV_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_MUMPS)
+    setup_test_executable(test_direct_mpi test_direct_mpi.c)
+    foreach(_ranks IN ITEMS 1 2 4)
+        add_executable_test(direct_mpi_${_ranks}proc test_direct_mpi ${_ranks} RUN_SERIAL)
+        set_tests_properties(direct_mpi_${_ranks}proc PROPERTIES TIMEOUT 90)
+        set_property(TEST direct_mpi_${_ranks}proc APPEND PROPERTY FAIL_REGULAR_EXPRESSION "FAIL:")
+        if(_hypredrv_gpu_enabled)
+            add_executable_test(direct_device_mpi_${_ranks}proc test_direct_mpi ${_ranks}
+                RUN_SERIAL ARGS --device)
+            # Unlike the other unit-test drivers, this variant runs on the GPU.
+            hypredrv_set_gpu_test_resources(direct_device_mpi_${_ranks}proc ${_ranks})
+            set_tests_properties(direct_device_mpi_${_ranks}proc PROPERTIES TIMEOUT 90)
+            set_property(TEST direct_device_mpi_${_ranks}proc APPEND PROPERTY
+                FAIL_REGULAR_EXPRESSION "FAIL:")
+        endif()
+    endforeach()
 endif()

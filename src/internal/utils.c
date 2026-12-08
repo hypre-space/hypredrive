@@ -98,6 +98,26 @@ hypredrv_ParseDouble(const char *text, double *value)
    return hypredrv_ParseReal(text, sizeof(*value), value);
 }
 
+bool
+hypredrv_RanksAgreeOnInts(MPI_Comm comm, const int *values, int count)
+{
+   int agree = 1;
+   while (count > 0)
+   {
+      int root[16];
+      int n = count < 16 ? count : 16;
+      memcpy(root, values, (size_t)n * sizeof(int));
+      if (MPI_Bcast(root, n, MPI_INT, 0, comm) != MPI_SUCCESS ||
+          memcmp(root, values, (size_t)n * sizeof(int)) != 0)
+         agree = 0;
+      values += n;
+      count -= n;
+   }
+   return (MPI_Allreduce(MPI_IN_PLACE, &agree, 1, MPI_INT, MPI_MIN, comm) ==
+              MPI_SUCCESS &&
+           agree) != 0;
+}
+
 /* Local calls only record failures. Each builder reaches the next collective
  * agreement point before any rank can leave its current construction phase. */
 uint32_t

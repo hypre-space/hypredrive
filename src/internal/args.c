@@ -270,20 +270,6 @@ DropActivePrecon(hypredrv_t *hypredrv, const char *discard_reason)
    hypredrv->precon_is_setup = false;
 }
 
-/* Collective: true when every rank passed the same `count` (at most 3) values. */
-static bool
-RanksAgreeOnInts(MPI_Comm comm, const int *values, int count)
-{
-   int minimum[3], maximum[3];
-   MPI_Allreduce(values, minimum, count, MPI_INT, MPI_MIN, comm);
-   MPI_Allreduce(values, maximum, count, MPI_INT, MPI_MAX, comm);
-   for (int i = 0; i < count; i++)
-   {
-      if (minimum[i] != maximum[i]) return false;
-   }
-   return true;
-}
-
 static YAMLnode *
 InputArgsFindUniqueRootSection(const YAMLtree *tree, const char *key)
 {
@@ -614,13 +600,22 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
    PreconLayout layout          = {.method = PRECON_NONE};
    YAMLnode    *parent          = InputArgsFindUniqueRootSection(tree, "preconditioner");
 
+   bool direct = hypredrv_SolverIsDirect(iargs->solver_method);
    hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
    if (!parent)
    {
       if (!hypredrv_ErrorCodeActive())
       {
-         hypredrv_ErrorCodeSet(ERROR_MISSING_KEY);
-         hypredrv_ErrorMsgAddMissingKey("preconditioner");
+         if (direct)
+         {
+            iargs->precon_method = PRECON_NONE;
+            hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, &iargs->precon);
+         }
+         else
+         {
+            hypredrv_ErrorCodeSet(ERROR_MISSING_KEY);
+            hypredrv_ErrorMsgAddMissingKey("preconditioner");
+         }
       }
       goto cleanup;
    }
@@ -636,6 +631,12 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
 
    if (!PreconLayoutClassify(&layout, parent, reuse_node)) goto cleanup;
    if (!PreconLayoutResolveMethod(&layout)) goto cleanup;
+   if (direct && layout.sequence)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("Direct solvers do not support preconditioner variants");
+      goto cleanup;
+   }
    if (!PreconVariantsAllocate(layout.num_variants, &methods, &variants)) goto cleanup;
 
    YAMLnode *sequence = layout.sequence;
@@ -647,6 +648,12 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
          goto cleanup;
    }
 
+   if (direct && methods[0] != PRECON_NONE)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("A direct solver requires preconditioner: none");
+      goto cleanup;
+   }
    iargs->num_precon_variants   = (int)layout.num_variants;
    iargs->active_precon_variant = 0;
    iargs->precon_methods        = methods;
@@ -858,7 +865,7 @@ hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, ch
    /* File input enters broadcasts; inline input is rank-local. No rank may
     * choose a different collective path or leave before this agreement. */
    int from_file = config_idx >= 0;
-   if (!RanksAgreeOnInts(comm, &from_file, 1))
+   if (!hypredrv_RanksAgreeOnInts(comm, &from_file, 1))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
       hypredrv_ErrorMsgAdd("Configuration source kind must agree across ranks");
@@ -907,6 +914,9 @@ hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, ch
                                  "args parse failed during post-parse validation");
       goto cleanup;
    }
+   if (!hypredrv_SolverOptionsAgree(comm, iargs->solver_method, &iargs->solver) ||
+       !hypredrv_SolverValidateAvailable(iargs->solver_method))
+      goto cleanup;
    if (!myid && iargs->general.print_config_params)
       hypredrv_YAMLtreePrint(tree, YAML_PRINT_MODE_ANY);
    HYPREDRV_LOGF(2, myid, log_object_name, 0,
@@ -1054,7 +1064,7 @@ hypredrv_InputArgsSetPreconVariant(hypredrv_t *hypredrv, int variant_idx)
    /* All ranks must select the same transition before any rank retires native
     * consumers. An unchanged variant follows the same validation boundary. */
    const int selection[] = {variant_idx, current_variant, method};
-   if (!RanksAgreeOnInts(hypredrv->comm, selection, 3))
+   if (!hypredrv_RanksAgreeOnInts(hypredrv->comm, selection, 3))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
       hypredrv_ErrorMsgAdd("Preconditioner variant transition must agree across ranks");
@@ -1076,6 +1086,7 @@ hypredrv_InputArgsSetPreconVariant(hypredrv_t *hypredrv, int variant_idx)
                               "solver");
       }
       hypredrv_SolverDestroy(&hypredrv->solver);
+      hypredrv_SolverDestroy(&hypredrv->kept_solver);
 
       if (hypredrv->precon)
       {
@@ -1159,11 +1170,23 @@ PresetPrepareReplacement(hypredrv_t *hypredrv, input_args *iargs,
    if (kind == HYPREDRV_PRESET_PRECON)
    {
       PresetPreparePrecon(hypredrv, iargs, preset, repl);
+      if (hypredrv_SolverIsDirect(iargs->solver_method) && repl->method != PRECON_NONE)
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+         hypredrv_ErrorMsgAdd("A direct solver requires preconditioner: none");
+      }
    }
    else if (kind == HYPREDRV_PRESET_SOLVER)
    {
       solver_t solver_method = SOLVER_PCG;
-      hypredrv_SolverArgsFromPreset(preset, &solver_method, &repl->solver);
+      if (hypredrv_SolverArgsFromPreset(preset, &solver_method, &repl->solver) &&
+          hypredrv_SolverValidateAvailable(solver_method) &&
+          hypredrv_SolverIsDirect(solver_method) && hypredrv->iargs &&
+          (iargs->precon_method != PRECON_NONE || iargs->num_precon_variants != 1))
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+         hypredrv_ErrorMsgAdd("A direct solver preset requires preconditioner: none");
+      }
       repl->method = (int)solver_method;
    }
    else
@@ -1189,6 +1212,7 @@ PresetPublish(hypredrv_t *hypredrv, input_args *iargs, const input_args *created
    }
    hypredrv_VectorTagsClear(hypredrv);
    hypredrv_SolverDestroy(&hypredrv->solver);
+   hypredrv_SolverDestroy(&hypredrv->kept_solver);
    if (kind == HYPREDRV_PRESET_PRECON)
    {
       DropActivePrecon(
@@ -1209,6 +1233,11 @@ PresetPublish(hypredrv_t *hypredrv, input_args *iargs, const input_args *created
    {
       iargs->solver_method = (solver_t)repl->method;
       iargs->solver        = repl->solver;
+      if (created && hypredrv_SolverIsDirect(iargs->solver_method))
+      {
+         iargs->precon_method = PRECON_NONE;
+         hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, &iargs->precon);
+      }
    }
    if (created) InputArgsLogExecutionPolicy(hypredrv);
 }
@@ -1237,7 +1266,7 @@ hypredrv_InputArgsSetPreset(hypredrv_t *hypredrv, hypredrv_PresetKind kind,
    const int selection[] = {
       (int)kind, repl.method,
       kind == HYPREDRV_PRESET_PRECON && iargs ? iargs->active_precon_variant : -1};
-   if (!RanksAgreeOnInts(hypredrv->comm, selection, 3))
+   if (!hypredrv_RanksAgreeOnInts(hypredrv->comm, selection, 3))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
       hypredrv_ErrorMsgAdd(
@@ -1248,6 +1277,9 @@ hypredrv_InputArgsSetPreset(hypredrv_t *hypredrv, hypredrv_PresetKind kind,
          hypredrv_PreconReuseStateCreate(&created->precon_reuse, NULL, hypredrv->stats);
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) goto failure;
 
+   if (kind == HYPREDRV_PRESET_SOLVER &&
+       !hypredrv_SolverOptionsAgree(hypredrv->comm, (solver_t)repl.method, &repl.solver))
+      goto failure;
    PresetPublish(hypredrv, iargs, created, kind, &reuse_state, &repl);
    return hypredrv_ErrorCodeGet();
 

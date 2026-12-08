@@ -155,8 +155,10 @@ CMake options reference
   device-code split mode for an automatic HYPRE build. Default: ``per_source``.
 - ``-DHYPREDRV_SYCL_DEVICE_SELECTOR=<selector>`` — Set ``ONEAPI_DEVICE_SELECTOR`` for
   SYCL CTest and smoke tests. Default: empty.
-- ``-DHYPREDRV_BUILD_DSUPERLU=ON`` — Fetch and build SuperLU_DIST and
-  enable it in the automatic HYPRE build. Default: ``OFF``.
+- ``-DHYPREDRV_ENABLE_DSUPERLU=ON`` — Enable the independent adapter with an installed SuperLU_DIST.
+- ``-DHYPREDRV_BUILD_DSUPERLU=ON`` — Build SuperLU_DIST and enable the adapter.
+- ``-DHYPREDRV_ENABLE_MUMPS=ON`` — Enable the direct solver with an installed MUMPS.
+- ``-DHYPREDRV_BUILD_MUMPS=ON`` — Build pinned MUMPS 5.9.2 and enable the adapter.
 - ``-DHYPREDRV_ENABLE_CPP=ON`` — Build the C++ interface. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_RUST=ON`` — Build the Rust interface. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_FORTRAN=ON`` — Build the Fortran interface. Default: ``OFF``.
@@ -180,7 +182,10 @@ are propagated by HYPRE to nested dependencies such as Umpire. When
 SuperLU_DIST is built with ``HYPREDRV_BUILD_DSUPERLU=ON``, CUDA also
 enables ``TPL_ENABLE_CUDALIB`` and HIP enables ``TPL_ENABLE_HIPLIB``.
 SuperLU_DIST 9.2.1 has no SYCL backend, so a SYCL-enabled HYPRE build uses its
-CPU implementation. CUDA, HIP, and SYCL are mutually exclusive.
+CPU implementation. When MUMPS is built with ``HYPREDRV_BUILD_MUMPS=ON``, CUDA
+also enables its cuBLAS GPU layer (``MUMPS_gpu``). MUMPS reaches AMD GPUs only
+through XKBlas, which the bundled build does not provide, so HIP and SYCL builds
+use its CPU implementation. CUDA, HIP, and SYCL are mutually exclusive.
 
 Examples:
 
@@ -250,22 +255,49 @@ value to log the selected mode.
 Caliper automatic retrieval does not support the Ninja generator. Use the
 default Makefile generator or an existing Caliper installation.
 
-*SuperLU_DIST (optional HYPRE DSUPERLU support)*
+*Distributed direct solvers*
 
-- ``-DHYPREDRV_BUILD_DSUPERLU=ON`` — Always fetch and build SuperLU_DIST,
-  and automatically enable HYPRE's SuperLU_DIST integration by setting
-  ``HYPRE_ENABLE_DSUPERLU=ON``.
-- ``-DSUPERLU_DIST_VERSION=<version>`` — Override the SuperLU_DIST revision to
-  fetch. The default is the latest release, ``v9.2.1``.
-- ``-DHYPRE_ENABLE_DSUPERLU=ON`` — Use an existing SuperLU_DIST installation
-  when found, falling back to an automatic fetch. This lower-level option is
-  retained for compatibility.
-- ``DSUPERLU_DIR`` / ``DSUPERLU_ROOT`` / ``SUPERLU_DIST_ROOT`` — Search hints for an
-  existing SuperLU_DIST installation.
+- ``-DHYPREDRV_ENABLE_DSUPERLU=ON`` locates an installed SuperLU_DIST. The
+  adapter needs 8.2.0 or newer, and 9.0.0 or newer for a library with GPU
+  support. Use ``DSUPERLU_ROOT``, ``DSUPERLU_DIR``, or ``SUPERLU_DIST_ROOT``
+  as search hints, or pass ``TPL_DSUPERLU_INCLUDE_DIRS`` and
+  ``TPL_DSUPERLU_LIBRARIES``.
+- ``-DHYPREDRV_BUILD_DSUPERLU=ON`` builds the pinned SuperLU_DIST (v9.2.1,
+  overridable with ``SUPERLU_DIST_VERSION`` to 9.0.0 or newer) and enables the
+  hypredrive adapter. For an automatic hypre build it also turns hypre's own
+  integration on, unless ``-DHYPRE_ENABLE_DSUPERLU=OFF`` is supplied.
+- ``-DHYPRE_ENABLE_DSUPERLU=ON`` on its own enables only hypre's SuperLU_DIST
+  integration, such as the MGR ``spdirect`` solver, without the hypredrive
+  adapter. It uses an installed SuperLU_DIST when found and builds the pinned
+  release otherwise. This lower-level option is retained for compatibility.
+- ``-DHYPREDRV_ENABLE_MUMPS=ON`` locates an installed MUMPS. Search hints are
+  ``MUMPS_ROOT`` and ``MUMPS_DIR``. Without package metadata, as after the
+  upstream Make build, the search assembles the link line of a parallel MUMPS
+  with its bundled PORD ordering. Static libraries then need the Fortran
+  compiler that built MUMPS, for the MPI Fortran and runtime libraries: the
+  Fortran wrapper of the MPI in use, unless ``CMAKE_Fortran_COMPILER`` is set.
+  A ScaLAPACK that the link requires is searched under ``MUMPS_ROOT`` and
+  ``SCALAPACK_ROOT``. For other orderings, use ``HYPREDRV_MUMPS_INCLUDE_DIR``
+  and ``MUMPS_LIBRARIES`` with the complete ordering, BLAS/LAPACK, MPI, and
+  Fortran runtime link dependencies.
+- ``-DHYPREDRV_BUILD_MUMPS=ON`` requires CMake 3.26 or later and a compatible
+  MPI Fortran compiler. It builds MUMPS 5.9.2 with a pinned CMake wrapper.
+  The default profile requires an installed ScaLAPACK.
+  ``-DHYPREDRV_MUMPS_SCALAPACK=OFF`` selects the no-ScaLAPACK profile.
 
-``BUILD_SHARED_LIBS`` applies to HYPREDRV, automatic HYPRE, and automatic
-SuperLU_DIST builds. With the default ``BUILD_SHARED_LIBS=OFF``, all three are
-static libraries.
+Each build option enables its adapter only while it is on. Turning it off in an
+existing build tree disables the adapter again, unless the matching
+``HYPREDRV_ENABLE_`` option is also set. In that case the next configure
+searches for an installed library, using the search hints above.
+
+The installed hypredrive library and executables record the directories of
+external shared direct solver libraries in their run path, so the loader finds
+those libraries without ``LD_LIBRARY_PATH``.
+
+Both independent adapters are optional and disabled by default. Use the same
+MPI implementation for hypre, hypredrive, and the direct solver libraries.
+Autotools builds provide the disabled adapters and require no direct solver
+dependencies. Use CMake to enable either adapter.
 
 *Compression backends*
 

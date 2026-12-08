@@ -125,6 +125,14 @@ opts.preconditioner.amg.print_level = 0;
 [x, info] = hypredrive_solve(A, b, opts);
 ```
 
+The direct solvers `dsuperlu` and `mumps` take no preconditioner. They need a
+library built with `HYPREDRV_ENABLE_DSUPERLU` or `HYPREDRV_ENABLE_MUMPS`:
+
+```matlab
+opts = hypredrive_options('solver', 'mumps', ...
+                          'mumps', struct('reuse', 'factors'));
+```
+
 MATLAB/Octave usage is quiet by default: `hypredrive_options` adds
 `general.statistics = 0`, and the no-options path uses the same policy. Request
 the HYPREDRV statistics table explicitly when needed:

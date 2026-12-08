@@ -628,7 +628,7 @@ MGRRebuildNestedKrylovSolver(NestedKrylov_args *krylov, MGR_args *mgr_args,
       }
       amg->num_rbms = 0;
    }
-   hypredrv_NestedKrylovDestroy(krylov);
+   hypredrv_NestedKrylovRelease(krylov);
    if (keep_projected_rbms)
    {
       amg->num_rbms               = cached_num_rbms;
@@ -1393,7 +1393,7 @@ MGRDestroyCachedCoarsestSolver(MGR_args *args, const MGRDestroyPolicy *policy)
    if (drop_csolver)
    {
       if (args->coarsest_level.krylov)
-         hypredrv_NestedKrylovDestroy(args->coarsest_level.krylov);
+         hypredrv_NestedKrylovRelease(args->coarsest_level.krylov);
       MGRCoarseSolverDestroy(args);
    }
 }
@@ -1405,7 +1405,7 @@ MGRDestroyCachedFRelax(MGR_args *args, int i, const MGRDestroyPolicy *policy)
    if (drop_frelax)
    {
       if (args->level[i].f_relaxation.krylov)
-         hypredrv_NestedKrylovDestroy(args->level[i].f_relaxation.krylov);
+         hypredrv_NestedKrylovRelease(args->level[i].f_relaxation.krylov);
       hypredrv_MGRFRelaxDestroy(&args->frelax[i], policy->hypre_destroyed);
       if (args->level[i].f_relaxation.type == 2)
          hypredrv_AMGDestroyRBMs(&args->level[i].f_relaxation.amg);
@@ -1419,7 +1419,7 @@ MGRDestroyCachedGRelax(MGR_args *args, int i, const MGRDestroyPolicy *policy)
    if (drop_grelax)
    {
       if (args->level[i].g_relaxation.krylov)
-         hypredrv_NestedKrylovDestroy(args->level[i].g_relaxation.krylov);
+         hypredrv_NestedKrylovRelease(args->level[i].g_relaxation.krylov);
       hypredrv_MGRGRelaxDestroy(&args->grelax[i]);
    }
 }

@@ -12,10 +12,8 @@
 /* gcovr: branch-exclusion regions below narrow branch-count noise from YAML
  * helpers and MGR validation/dispatch; single-line exclusions flag allocator
  * and defensive branches that are impractical to fault-inject here. */
-#include "_hypre_parcsr_mv.h"
-#if HYPRE_CHECK_MIN_VERSION(30100, 5)
 #include "_hypre_parcsr_ls.h"
-#endif
+#include "_hypre_parcsr_mv.h"
 #include "_hypre_utilities.h" // for hypre_Solver
 #include "internal/compatibility.h"
 #include "internal/error.h"
@@ -643,7 +641,7 @@ MGRInstallUserCoarseMatrices(HYPRE_Solver precon, MGR_args *args,
  * Configure the F-relaxation solver of each active MGR level.
  *-----------------------------------------------------------------------------*/
 
-/* Builds (or reuses) the nested Krylov F-solver and attaches it at level `i`. */
+/* Builds (or reuses) the nested solver F-solver and attaches it at level `i`. */
 static int
 MGRConfigNestedKrylovFRelax(MGR_args *args, HYPRE_Solver precon, MGRlvl_args *level_args,
                             HYPRE_Int i, HYPRE_Int orig_lvl, const Stats *stats,
@@ -652,7 +650,7 @@ MGRConfigNestedKrylovFRelax(MGR_args *args, HYPRE_Solver precon, MGRlvl_args *le
    int krylov_was_cached = (level_args->f_relaxation.krylov->runtime != NULL);
    if (!krylov_was_cached)
    {
-      /* Nested-Krylov F-relaxation whose preconditioner is a nodal AMG:
+      /* Nested solver F-relaxation whose preconditioner is a nodal AMG:
        * project the rigid-body modes onto this level's F-points before the
        * AMG is built, so its GM interpolation resolves the elasticity
        * rotation modes. Without this, PreconCreate would attach full-system
@@ -670,7 +668,7 @@ MGRConfigNestedKrylovFRelax(MGR_args *args, HYPRE_Solver precon, MGRlvl_args *le
    else
    {
       HYPREDRV_LOG_COMMF(2, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats), next_ls_id,
-                         "reusing cached MGR F-relax nested Krylov handle at level %d",
+                         "reusing cached MGR F-relax nested solver handle at level %d",
                          (int)orig_lvl);
    }
 #if HYPRE_CHECK_MIN_VERSION(23100, 9)
@@ -682,7 +680,8 @@ MGRConfigNestedKrylovFRelax(MGR_args *args, HYPRE_Solver precon, MGRlvl_args *le
    (void)precon;
    (void)i;
    hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
-   hypredrv_ErrorMsgAdd("Nested Krylov F-relaxation requires hypre >= 2.31.0");
+   hypredrv_ErrorMsgAdd("Nested solver F-relaxation requires hypre 2.31.0 develop >= 9 "
+                        "or a newer release");
    return 0;
 #endif
 
@@ -799,7 +798,7 @@ MGRConfigKrylovGRelax(MGR_args *args, HYPRE_Solver precon, HYPRE_Int i,
    else
    {
       HYPREDRV_LOG_COMMF(2, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats), next_ls_id,
-                         "reusing cached MGR G-relax nested Krylov handle at level %d",
+                         "reusing cached MGR G-relax nested solver handle at level %d",
                          (int)orig_lvl);
    }
    HYPRE_MGRSetGlobalSmootherAtLevel(precon,
@@ -843,7 +842,7 @@ MGRConfigGRelaxSolvers(MGR_args *args, HYPRE_Solver precon, const MGRCreatePlan 
 }
 
 /*-----------------------------------------------------------------------------
- * Configure the coarsest-level solver (nested Krylov or a managed handle).
+ * Configure the coarsest-level solver (nested solver or a managed handle).
  *-----------------------------------------------------------------------------*/
 
 static int
@@ -868,7 +867,7 @@ MGRConfigCoarsestSolver(MGR_args *args, HYPRE_Solver precon, const Stats *stats,
       {
          HYPREDRV_LOG_COMMF(2, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats),
                             next_ls_id,
-                            "reusing cached MGR coarsest nested Krylov handle");
+                            "reusing cached MGR coarsest nested solver handle");
       }
 #if HYPRE_CHECK_MIN_VERSION(30100, 5)
       HYPRE_MGRSetCoarseSolver(precon, hypredrv_MGRBaseParSolverSolve,
@@ -876,7 +875,8 @@ MGRConfigCoarsestSolver(MGR_args *args, HYPRE_Solver precon, const Stats *stats,
                                (HYPRE_Solver)args->coarsest_level.krylov);
 #else
       hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
-      hypredrv_ErrorMsgAdd("Nested Krylov coarsest solver requires hypre >= 3.1.0");
+      hypredrv_ErrorMsgAdd("Nested coarse solver requires hypre 3.1.0 develop >= 5 "
+                           "or a newer release");
       return 0;
 #endif
    }
@@ -1171,7 +1171,7 @@ MGRValidateMatchedQ(const MGR_args *args, const MGRCreatePlan *plan,
 
 #if HYPREDRV_HAS_MGR_DEV_FEATURES
 /* gmres1 back-solve needs a managed AMG coarsest solver pinned to one
- * iteration, with no nested Krylov or component reuse of its own. */
+ * iteration, with no nested solver or component reuse of its own. */
 static int
 MGRBacksolveCoarsestIsManagedAMG(const MGR_args *args)
 {
@@ -1240,7 +1240,7 @@ MGRValidateMatchedFBacksolve(const MGR_args *args, const MGRCreatePlan *plan,
          hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
          hypredrv_ErrorMsgAdd("MGR matched_f_backsolve: gmres1 requires a managed AMG "
                               "coarsest solver with max_iter: 1, tolerance: 0, and no "
-                              "nested Krylov or component reuse");
+                              "nested solver or component reuse");
          return 0;
       }
 
@@ -1262,7 +1262,7 @@ MGRValidateMatchedFBacksolve(const MGR_args *args, const MGRCreatePlan *plan,
          hypredrv_ErrorMsgAdd(
             "MGR matched_f_backsolve level requires P2/R0/Galerkin, one managed "
             "symmetric-diagonally-scaled AMG F sweep with max_iter: 1 and "
-            "tolerance: 0, no nested Krylov/component reuse/projected RBMs, and "
+            "tolerance: 0, no nested solver/component reuse/projected RBMs, and "
             "no global relaxation");
          return 0;
       }

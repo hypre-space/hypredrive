@@ -1893,8 +1893,8 @@ YAMLscalarValueCreate(const char *key, const char *val)
 {
    char *value = hypredrv_StrTrim(strdup(val ? val : ""));
    if (!value) return NULL;
-   if (!key ||
-       !(strstr(key, "name") || strstr(key, "_dir") || !strcmp(key, "output_prefix")))
+   if (!key || !(strstr(key, "name") || strstr(key, "_dir") ||
+                 !strcmp(key, "output_prefix") || !strcmp(key, "ooc_prefix")))
       hypredrv_StrToLowerCase(value);
 
    size_t len = strlen(value);

@@ -1,0 +1,11 @@
+prefix=${pcfiledir}/@HYPREDRV_PC_PREFIX_RELATIVE@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: hypredrive
+Description: Distributed linear solver driver and library
+Version: @PROJECT_VERSION@
+URL: @PROJECT_URL@
+Libs: -L${libdir} -lHYPREDRV
+Libs.private: @HYPREDRV_PC_PRIVATE_LIBRARIES@
+Cflags: -I${includedir} @HYPREDRV_PC_HYPRE_INCLUDES@

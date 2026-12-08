@@ -34,6 +34,7 @@ struct hypredrv_struct
    hypredrv_MatrixSlot     mat_coarse_schur[MAX_MGR_LEVELS - 1];
    HYPRE_Precon            precon; /* Preconditioner object */
    hypredrv_Solver        *solver; /* Bound solver runtime */
+   hypredrv_Solver        *kept_solver;
    hypredrv_VectorTags    *vector_tags;
    Scaling_context        *scaling_ctx; /* Scaling context */
    Stats                  *stats;       /* Solver statistics structure */

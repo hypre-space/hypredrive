@@ -150,6 +150,7 @@ hypredrv_ObjectReplaceMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
       before[i] = after[i] = (Slot){slots[i]->handle, slots[i]->owned};
       if (slot == slots[i]) after[i] = (Slot){handle, owned};
    }
+   if (slot == &hypredrv->mat_A) hypredrv_SolverInvalidate(hypredrv->solver);
    SlotsSettleOwnership(before, after, nslots, DestroyMatrixHandle);
    for (int i = 0; i < nslots; i++)
    {
@@ -399,6 +400,7 @@ void
 hypredrv_ObjectDestroySolvers(hypredrv_t *hypredrv)
 {
    hypredrv_SolverDestroy(&hypredrv->solver);
+   hypredrv_SolverDestroy(&hypredrv->kept_solver);
    ReleasePrecon(hypredrv);
 }
 
@@ -758,8 +760,11 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation operation,
       (operation == PREPARE_SOLVER_SETUP || operation == PREPARE_SOLVER_APPLY) != 0;
    bool apply =
       (operation == PREPARE_SOLVER_APPLY || operation == PREPARE_PRECON_APPLY) != 0;
-   HYPRE_IJMatrix matrix =
-      operation == PREPARE_SOLVER_SETUP ? hypredrv->mat_M.handle : hypredrv->mat_A.handle;
+   bool           direct = (solver && hypredrv->iargs &&
+                  hypredrv_SolverIsDirect(hypredrv->iargs->solver_method)) != 0;
+   HYPRE_IJMatrix matrix = operation == PREPARE_SOLVER_SETUP && !direct
+                              ? hypredrv->mat_M.handle
+                              : hypredrv->mat_A.handle;
    RequireSolverArguments(hypredrv);
    if (solver && !hypredrv->solver)
    {
@@ -772,6 +777,13 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation operation,
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) return true;
 #ifdef HYPRE_USING_GPU
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
+#endif
+   if (direct && !hypredrv_SolverValidateDirectSystem(hypredrv->solver, matrix, rhs,
+                                                      solution, apply))
+      return true;
+#ifdef HYPRE_USING_GPU
+   /* Direct solvers stage their own host copies, but the residual check and
+    * deferred scaling run hypre kernels on A, b and x after the solve. */
    HYPRE_MemoryLocation location =
       hypredrv->iargs->general.exec_policy ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST;
    if (matrix) hypredrv_IJMatrixMigrate(matrix, location);
@@ -1115,9 +1127,12 @@ hypredrv_ObjectLinearSolverCreate(hypredrv_t *hypredrv)
       return hypredrv_ErrorCodeGet();
    }
 
-   /* Always recreate solver per linear system.
-    * Reuse policy applies to preconditioner lifecycle; solver internals should
-    * be rebuilt against the current system vectors/matrix each cycle. */
+   if (hypredrv->kept_solver)
+   {
+      hypredrv->solver      = hypredrv->kept_solver;
+      hypredrv->kept_solver = NULL;
+      return hypredrv_ErrorCodeGet();
+   }
    hypredrv_Solver *created = NULL;
    hypredrv_SolverCreate(hypredrv->comm, hypredrv->iargs->solver_method,
                          &hypredrv->iargs->solver, &created);
@@ -1185,12 +1200,31 @@ SyncLibraryModeSystemIndex(hypredrv_t *hypredrv)
    }
 }
 
+static HYPRE_IJMatrix
+SolverSetupMatrix(const hypredrv_t *hypredrv)
+{
+   return hypredrv_SolverIsDirect(hypredrv->iargs->solver_method)
+             ? hypredrv->mat_A.handle
+             : hypredrv->mat_M.handle;
+}
+
 /* Compute and apply the scaling before setup. On failure, returns false with
  * any applied scaling already undone. */
 static bool
 ScaleSystemForSetup(hypredrv_t *hypredrv)
 {
    if (!hypredrv->iargs->scaling.enabled) return true;
+   /* Scaling does not change a direct solution, and the backends equilibrate
+    * the matrix themselves. Factoring the caller's operator keeps the RHS
+    * intact, lets factor reuse compare unchanged values, and leaves no scaled
+    * factors behind for an unscaled apply. */
+   if (hypredrv_SolverIsDirect(hypredrv->iargs->solver_method))
+   {
+      hypredrv_ScalingContextDestroy(&hypredrv->scaling_ctx);
+      HYPREDRV_LOG_OBJECTF(2, hypredrv,
+                           "scaling skipped: direct solvers factor the unscaled system");
+      return true;
+   }
    if (!hypredrv_ScalingPrepare(hypredrv->comm, &hypredrv->iargs->scaling,
                                 &hypredrv->scaling_ctx, hypredrv->mat_A.handle,
                                 hypredrv->vec_b.handle, hypredrv->dofmap))
@@ -1198,7 +1232,7 @@ ScaleSystemForSetup(hypredrv_t *hypredrv)
       return false;
    }
    hypredrv_ScalingApplyToSystem(hypredrv->scaling_ctx, hypredrv->mat_A.handle,
-                                 hypredrv->mat_M.handle, hypredrv->vec_b.handle,
+                                 SolverSetupMatrix(hypredrv), hypredrv->vec_b.handle,
                                  hypredrv->vec_x.handle);  /* GCOVR_EXCL_BR_LINE */
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) /* GCOVR_EXCL_BR_LINE */
    {
@@ -1229,6 +1263,7 @@ uint32_t
 hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
 {
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverSetup begin");
+   hypredrv_SolverInvalidate(hypredrv->solver);
 
    if (PrepareSolverExecution(hypredrv, PREPARE_SOLVER_SETUP, hypredrv->vec_b.handle,
                               hypredrv->vec_x.handle))
@@ -1279,7 +1314,7 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
    }
 
    hypredrv_SolverSetupWithReuse(hypredrv->solver, hypredrv->precon,
-                                 hypredrv->mat_M.handle, hypredrv->vec_b.handle,
+                                 SolverSetupMatrix(hypredrv), hypredrv->vec_b.handle,
                                  hypredrv->vec_x.handle, hypredrv->vec_xref.handle,
                                  hypredrv->stats, skip_precon_setup);
 
@@ -1350,7 +1385,7 @@ hypredrv_ObjectLinearSolverDestroy(hypredrv_t *hypredrv)
       return hypredrv_ErrorCodeGet();
    }
 
-   hypredrv_SolverDestroy(&hypredrv->solver);
+   hypredrv_SolverRelease(&hypredrv->solver, &hypredrv->kept_solver);
    hypredrv_VectorTagsClear(hypredrv);
    HYPREDRV_LOG_OBJECTF(2, hypredrv, "linear solver destroy: solver object released");
 
@@ -1398,9 +1433,9 @@ SolveScaledSystem(hypredrv_t *hypredrv)
    hypredrv_StatsAnnotate(hypredrv->stats, HYPREDRV_ANNOTATE_BEGIN, "solve");
    hypredrv_StatsInitialResNormSet(hypredrv->stats, r0_norm);
 
-   HYPRE_Int iters = hypredrv_SolverSolveOnly(
+   HYPRE_Int iters = hypredrv_SolverSolveTimed(
       hypredrv->solver, hypredrv->mat_A.handle, hypredrv->vec_b.handle,
-      hypredrv->vec_x.handle, hypredrv->vec_xref.handle);
+      hypredrv->vec_x.handle, hypredrv->vec_xref.handle, hypredrv->stats);
    if (iters < 0 && !hypredrv_ErrorCodeActive()) /* GCOVR_EXCL_BR_LINE */
    {
       hypredrv_ErrorCodeSet(ERROR_HYPRE_INTERNAL);
@@ -1410,15 +1445,10 @@ SolveScaledSystem(hypredrv_t *hypredrv)
           hypredrv->comm)) /* GCOVR_EXCL_BR_LINE */ /* solver failure injection */
    {
       hypredrv_StatsIterSet(hypredrv->stats, 0);
-      hypredrv_StatsAnnotate(hypredrv->stats, HYPREDRV_ANNOTATE_END,
-                             "solve"); /* GCOVR_EXCL_BR_LINE */
       RestoreScaledSystemState(hypredrv, xref_scaled);
       hypredrv_PreconReuseRecordSolve(hypredrv, false);
       goto cleanup;
    }
-
-   hypredrv_StatsIterSet(hypredrv->stats, (int)iters);
-   hypredrv_StatsAnnotate(hypredrv->stats, HYPREDRV_ANNOTATE_END, "solve");
 
    /* Undo scaling on the solution/reference and restore the caller's system. */
    if (RestoreScaledSystemState(hypredrv, xref_scaled)) /* GCOVR_EXCL_BR_LINE */
@@ -1482,7 +1512,7 @@ hypredrv_ObjectLinearSolverApply(hypredrv_t *hypredrv)
       HYPREDRV_LOG_OBJECTF(2, hypredrv,
                            "applying deferred system scaling"); /* GCOVR_EXCL_BR_LINE */
       hypredrv_ScalingApplyToSystem(hypredrv->scaling_ctx, hypredrv->mat_A.handle,
-                                    hypredrv->mat_M.handle, hypredrv->vec_b.handle,
+                                    SolverSetupMatrix(hypredrv), hypredrv->vec_b.handle,
                                     hypredrv->vec_x.handle);  /* GCOVR_EXCL_BR_LINE */
       if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) /* GCOVR_EXCL_BR_LINE */
       {

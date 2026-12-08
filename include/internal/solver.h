@@ -10,7 +10,13 @@
 
 #include "HYPRE_krylov.h"
 #include "HYPRE_parcsr_ls.h"
+#include "internal/dsuperlu.h"
+#include "internal/mumps.h"
 #include "internal/precon.h"
+
+#if HYPRE_CHECK_MIN_VERSION(23100, 9) && !HYPRE_CHECK_MIN_VERSION(30201, 8)
+#include "_hypre_parcsr_ls.h"
+#endif
 
 /*--------------------------------------------------------------------------
  * Solver types enum
@@ -22,6 +28,8 @@ typedef enum solver_type_enum
    SOLVER_GMRES,
    SOLVER_FGMRES,
    SOLVER_BICGSTAB,
+   SOLVER_DSUPERLU,
+   SOLVER_MUMPS,
 } solver_t;
 
 typedef struct PCG_args_struct
@@ -86,6 +94,8 @@ typedef union solver_args_union
    GMRES_args    gmres;
    FGMRES_args   fgmres;
    BiCGSTAB_args bicgstab;
+   DSuperLU_args dsuperlu;
+   MUMPS_args    mumps;
 } solver_args;
 
 /*--------------------------------------------------------------------------
@@ -127,7 +137,16 @@ void hypredrv_SolverApply(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
                           HYPRE_IJVector, HYPRE_IJVector, Stats *);
 HYPRE_Int hypredrv_SolverSolveOnly(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
                                    HYPRE_IJVector, HYPRE_IJVector);
+HYPRE_Int hypredrv_SolverSolveTimed(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
+                                    HYPRE_IJVector, HYPRE_IJVector, Stats *);
 void      hypredrv_SolverDestroy(hypredrv_Solver **);
+bool      hypredrv_SolverIsDirect(solver_t);
+bool      hypredrv_SolverValidateAvailable(solver_t);
+bool      hypredrv_SolverOptionsAgree(MPI_Comm, solver_t, const solver_args *);
+void      hypredrv_SolverInvalidate(hypredrv_Solver *);
+void      hypredrv_SolverRelease(hypredrv_Solver **, hypredrv_Solver **);
+bool      hypredrv_SolverValidateDirectSystem(hypredrv_Solver *, HYPRE_IJMatrix,
+                                              HYPRE_IJVector, HYPRE_IJVector, bool);
 /* Change the relative tolerance of a live solver; tol must be finite and in [0, 1). */
 void hypredrv_SolverSetRelativeTol(hypredrv_Solver *, HYPRE_Real);
 /* Change the relative tolerance stored in the arguments used to (re)create solvers. */
@@ -147,9 +166,15 @@ struct NestedKrylovRuntime_struct;
 typedef struct NestedKrylov_args_struct
 {
    hypredrv_SolverBase base;
-   int                 is_set;
-   solver_t            solver_method;
-   solver_args         solver;
+#if HYPRE_CHECK_MIN_VERSION(23100, 9) && !HYPRE_CHECK_MIN_VERSION(30201, 8)
+   /* Older hypre reads BoomerAMG fields when inspecting a custom MGR F-solver.
+    * Keep those reads in zeroed storage, before any solver options. */
+   unsigned char
+      legacy_amg_padding[sizeof(hypre_ParAMGData) - sizeof(hypredrv_SolverBase)];
+#endif
+   int         is_set;
+   solver_t    solver_method;
+   solver_args solver;
 
    int         has_precon;
    precon_t    precon_method;
@@ -171,6 +196,9 @@ HYPRE_Int hypredrv_NestedKrylovSetup(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
                                      HYPRE_Vector);
 HYPRE_Int hypredrv_NestedKrylovSolve(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
                                      HYPRE_Vector);
-void      hypredrv_NestedKrylovDestroy(NestedKrylov_args *);
+/* Per-cycle teardown preserves a direct runtime when its reuse policy permits it.
+ * The next application requires a successful setup on the current operator. */
+void hypredrv_NestedKrylovRelease(NestedKrylov_args *);
+void hypredrv_NestedKrylovDestroy(NestedKrylov_args *);
 
 #endif /* SOLVER_HEADER */

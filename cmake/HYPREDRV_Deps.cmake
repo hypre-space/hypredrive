@@ -24,6 +24,25 @@ function(_hypredrv_set_cache_bool_default var_name value doc)
     endif()
 endfunction()
 
+# Preserve pkg-config's private dependencies when a package provides a static archive.
+function(_hypredrv_pkg_static_link_libraries out_var prefix)
+    set(_links "")
+    foreach(_lib IN LISTS ${prefix}_STATIC_LIBRARIES)
+        unset(_pkg_library CACHE)
+        find_library(_pkg_library NAMES "${_lib}" HINTS ${${prefix}_STATIC_LIBRARY_DIRS})
+        if(_pkg_library)
+            list(APPEND _links "${_pkg_library}")
+        else()
+            list(APPEND _links "${_lib}")
+        endif()
+    endforeach()
+    unset(_pkg_library CACHE)
+    if(NOT _links)
+        set(_links ${${prefix}_LINK_LIBRARIES})
+    endif()
+    set(${out_var} ${_links} ${${prefix}_STATIC_LDFLAGS_OTHER} PARENT_SCOPE)
+endfunction()
+
 function(_hypredrv_seed_msmpi_library)
     if(NOT WIN32 OR NOT DEFINED ENV{MSMPI_LIB64} OR MPI_msmpi_LIBRARY)
         return()
@@ -537,11 +556,38 @@ if(_hypredrv_enabled_accelerator_count GREATER 1)
         "${_hypredrv_enabled_accelerators_text}")
 endif()
 
-# Enable HYPRE's SuperLU_DIST integration whenever HYPREDRV owns the
-# SuperLU_DIST build.
-if(HYPREDRV_BUILD_DSUPERLU)
-    set(HYPRE_ENABLE_DSUPERLU ON CACHE BOOL
-        "Use TPL SuperLU_DIST" FORCE)
+# HYPREDRV_BUILD_DSUPERLU turns hypre's own SuperLU_DIST integration on unless
+# the user chose a value. hypre's option() caches its OFF default on the first
+# configure, so the cache value alone cannot tell a default from a choice.
+# A value given with -D has no type yet, or still carries the command-line help
+# text. A value changed in a cache editor differs from the one forced here.
+get_property(_hypredrv_hypre_dsuperlu_set CACHE HYPRE_ENABLE_DSUPERLU PROPERTY TYPE SET)
+if(NOT _hypredrv_hypre_dsuperlu_set)
+    set(HYPREDRV_HYPRE_DSUPERLU_USER_SET OFF CACHE INTERNAL
+        "HYPRE_ENABLE_DSUPERLU was chosen by the user")
+else()
+    get_property(_hypredrv_hypre_dsuperlu_type CACHE HYPRE_ENABLE_DSUPERLU PROPERTY TYPE)
+    get_property(_hypredrv_hypre_dsuperlu_help CACHE HYPRE_ENABLE_DSUPERLU
+                 PROPERTY HELPSTRING)
+    if(_hypredrv_hypre_dsuperlu_type STREQUAL "UNINITIALIZED" OR
+       _hypredrv_hypre_dsuperlu_help MATCHES "specified on the command line" OR
+       (HYPREDRV_HYPRE_DSUPERLU_FORCED AND NOT HYPRE_ENABLE_DSUPERLU))
+        set(HYPREDRV_HYPRE_DSUPERLU_USER_SET ON CACHE INTERNAL
+            "HYPRE_ENABLE_DSUPERLU was chosen by the user")
+    endif()
+endif()
+if(HYPREDRV_BUILD_DSUPERLU AND NOT HYPREDRV_HYPRE_DSUPERLU_USER_SET)
+    set(HYPRE_ENABLE_DSUPERLU ON CACHE BOOL "Use TPL SuperLU_DIST" FORCE)
+    set(HYPREDRV_HYPRE_DSUPERLU_FORCED ON CACHE INTERNAL
+        "HYPREDRV_BUILD_DSUPERLU enabled HYPRE_ENABLE_DSUPERLU")
+else()
+    # Withdraw the value that an earlier HYPREDRV_BUILD_DSUPERLU=ON forced, as
+    # a first configure without that option would leave hypre's default.
+    if(HYPREDRV_HYPRE_DSUPERLU_FORCED AND NOT HYPREDRV_HYPRE_DSUPERLU_USER_SET)
+        set(HYPRE_ENABLE_DSUPERLU OFF CACHE BOOL "Use TPL SuperLU_DIST" FORCE)
+    endif()
+    set(HYPREDRV_HYPRE_DSUPERLU_FORCED OFF CACHE INTERNAL
+        "HYPREDRV_BUILD_DSUPERLU enabled HYPRE_ENABLE_DSUPERLU")
 endif()
 
 ############################################################
@@ -737,10 +783,50 @@ endif()
 set(SUPERLU_DIST_VERSION "v9.2.1" CACHE STRING
     "SuperLU_DIST version/branch/tag to fetch (e.g., v9.2.1)")
 
-if(HYPRE_ENABLE_DSUPERLU)
+# Resolve one BLAS/LAPACK stack before either direct dependency is configured.
+if(HYPREDRV_ENABLE_MUMPS)
+    find_package(BLAS REQUIRED)
+    find_package(LAPACK REQUIRED)
+    if(HYPREDRV_BUILD_DSUPERLU)
+        if(TPL_ENABLE_INTERNAL_BLASLIB)
+            message(FATAL_ERROR "MUMPS requires external BLAS. Set TPL_ENABLE_INTERNAL_BLASLIB=OFF for the shared dependency stack.")
+        endif()
+        set(TPL_BLAS_LIBRARIES "${BLAS_LIBRARIES}" CACHE STRING "BLAS shared by direct solvers" FORCE)
+        set(TPL_ENABLE_INTERNAL_BLASLIB OFF CACHE BOOL "Build SuperLU_DIST internal BLAS" FORCE)
+    endif()
+endif()
+
+# Turning HYPREDRV_BUILD_DSUPERLU off drops the bundled SuperLU_DIST of an
+# earlier configure, including the TPL_DSUPERLU_* values forced to it, so that
+# the external search runs again. Values given for this configure stay.
+if(NOT HYPREDRV_BUILD_DSUPERLU AND HYPREDRV_DSUPERLU_BUNDLED)
+    message(STATUS "HYPREDRV_BUILD_DSUPERLU=OFF: no longer using the bundled SuperLU_DIST")
+    if(TPL_DSUPERLU_INCLUDE_DIRS STREQUAL DSUPERLU_INCLUDE_DIR_FOR_HYPRE)
+        unset(TPL_DSUPERLU_INCLUDE_DIRS CACHE)
+        unset(TPL_DSUPERLU_INCLUDE_DIRS)
+    endif()
+    # The bundled library lives in this build's library output directory.
+    if(TPL_DSUPERLU_LIBRARIES)
+        list(GET TPL_DSUPERLU_LIBRARIES 0 _hypredrv_dsuperlu_first)
+        get_filename_component(_hypredrv_dsuperlu_first "${_hypredrv_dsuperlu_first}"
+                               DIRECTORY)
+        cmake_path(COMPARE "${_hypredrv_dsuperlu_first}" EQUAL "${CMAKE_BINARY_DIR}/lib"
+                   _hypredrv_dsuperlu_bundled)
+        if(_hypredrv_dsuperlu_bundled)
+            unset(TPL_DSUPERLU_LIBRARIES CACHE)
+            unset(TPL_DSUPERLU_LIBRARIES)
+        endif()
+        unset(_hypredrv_dsuperlu_first)
+        unset(_hypredrv_dsuperlu_bundled)
+    endif()
+    unset(HYPREDRV_DSUPERLU_BUNDLED CACHE)
+    unset(DSUPERLU_INCLUDE_DIR_FOR_HYPRE CACHE)
+endif()
+
+if(HYPRE_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_DSUPERLU)
     set(SUPERLU_DIST_FOUND FALSE)
 
-    if(HYPRE_BUILD_DSUPERLU)
+    if(HYPREDRV_DSUPERLU_BUNDLED)
         message(STATUS "Reconfiguring auto-built SuperLU_DIST dependency")
     elseif(HYPREDRV_BUILD_DSUPERLU)
         message(STATUS
@@ -779,7 +865,23 @@ if(HYPRE_ENABLE_DSUPERLU)
                         CACHE PATH "SuperLU_DIST include directories for HYPRE" FORCE)
                 endif()
                 if(NOT TPL_DSUPERLU_LIBRARIES)
-                    if(PC_DSUPERLU_LINK_LIBRARIES)
+                    if(HYPREDRV_ENABLE_DSUPERLU)
+                        # Replace a generic BLAS entry by the provider resolved
+                        # below, and keep that provider in the cache. v9.2.1
+                        # writes a bare "blas" in Libs.private. Other packages
+                        # write -lblas, which must go before find_library
+                        # turns it into the path of a reference library.
+                        list(REMOVE_ITEM PC_DSUPERLU_STATIC_LIBRARIES blas)
+                        _hypredrv_pkg_static_link_libraries(_links PC_DSUPERLU)
+                        list(REMOVE_ITEM _links blas)
+                        find_package(BLAS REQUIRED)
+                        list(APPEND _links ${BLAS_LIBRARIES})
+                        if(NOT WIN32)
+                            list(APPEND _links m)
+                        endif()
+                        set(TPL_DSUPERLU_LIBRARIES "${_links}" CACHE STRING
+                            "SuperLU_DIST libraries for HYPRE" FORCE)
+                    elseif(PC_DSUPERLU_LINK_LIBRARIES)
                         set(TPL_DSUPERLU_LIBRARIES ${PC_DSUPERLU_LINK_LIBRARIES}
                             CACHE STRING "SuperLU_DIST libraries for HYPRE" FORCE)
                     elseif(PC_DSUPERLU_LDFLAGS)
@@ -800,6 +902,27 @@ if(HYPRE_ENABLE_DSUPERLU)
                 message(STATUS "  include directories: ${TPL_DSUPERLU_INCLUDE_DIRS}")
                 message(STATUS "  libraries: ${TPL_DSUPERLU_LIBRARIES}")
             endif()
+        endif()
+    endif()
+
+    # The adapter needs an installed library unless this project builds one,
+    # and its link check covers a bare library found here. HYPRE_ENABLE_DSUPERLU
+    # on its own keeps its fallback to the automatic build below.
+    if(HYPREDRV_ENABLE_DSUPERLU AND NOT SUPERLU_DIST_FOUND AND
+       NOT HYPREDRV_BUILD_DSUPERLU AND NOT HYPREDRV_DSUPERLU_BUNDLED)
+        find_path(TPL_DSUPERLU_INCLUDE_DIRS superlu_ddefs.h
+            HINTS ${DSUPERLU_ROOT} ${SUPERLU_DIST_ROOT} ${DSUPERLU_DIR} ${SUPERLU_DIST_DIR}
+            PATH_SUFFIXES include include/superlu_dist include/superlu-dist SRC/include)
+        find_library(_hypredrv_external_superlu_dist NAMES superlu_dist
+            HINTS ${DSUPERLU_ROOT} ${SUPERLU_DIST_ROOT} ${DSUPERLU_DIR} ${SUPERLU_DIST_DIR}
+            PATH_SUFFIXES lib lib64)
+        if(TPL_DSUPERLU_INCLUDE_DIRS AND _hypredrv_external_superlu_dist)
+            set(TPL_DSUPERLU_LIBRARIES "${_hypredrv_external_superlu_dist}")
+            find_package(BLAS REQUIRED)
+            list(APPEND TPL_DSUPERLU_LIBRARIES ${BLAS_LIBRARIES})
+            set(SUPERLU_DIST_FOUND TRUE)
+        else()
+            message(FATAL_ERROR "SuperLU_DIST was requested but was not found. Set TPL_DSUPERLU_INCLUDE_DIRS and TPL_DSUPERLU_LIBRARIES, provide a superlu_dist pkg-config package, or enable HYPREDRV_BUILD_DSUPERLU.")
         endif()
     endif()
 
@@ -965,8 +1088,12 @@ if(HYPRE_ENABLE_DSUPERLU)
         set(TPL_DSUPERLU_INCLUDE_DIRS "${superlu_dist_SOURCE_DIR}/SRC/include"
             CACHE PATH "SuperLU_DIST include directories for HYPRE" FORCE)
 
-        set(HYPRE_BUILD_DSUPERLU ON CACHE INTERNAL
+        set(HYPREDRV_DSUPERLU_BUNDLED ON CACHE INTERNAL
             "SuperLU_DIST is being built as part of this project" FORCE)
+        # HYPRE's own HYPRE_BUILD_DSUPERLU downloads and links a second
+        # SuperLU_DIST release; this project supplies it through TPL_DSUPERLU_*.
+        set(HYPRE_BUILD_DSUPERLU OFF CACHE BOOL
+            "Automatically download, build, and install SuperLU_DIST before hypre" FORCE)
         set(DSUPERLU_INCLUDE_DIR_FOR_HYPRE "${superlu_dist_SOURCE_DIR}/SRC/include"
             CACHE INTERNAL "SuperLU_DIST include directory for manual addition to HYPRE" FORCE)
         set(SUPERLU_DIST_FOUND TRUE)
@@ -979,6 +1106,9 @@ if(HYPRE_ENABLE_DSUPERLU)
         unset(_hypredrv_superlu_dist_target_type)
     endif()
 endif()
+
+include(${CMAKE_CURRENT_LIST_DIR}/HYPREDRV_DirectDeps.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/HYPREDRV_MUMPS.cmake)
 
 ############################################################
 # Find and configure HYPRE
@@ -1475,7 +1605,7 @@ if(NOT HYPRE_FOUND)
         endif()
     endif()
 
-    if(HYPRE_BUILD_DSUPERLU AND TARGET HYPRE)
+    if(HYPREDRV_DSUPERLU_BUNDLED AND TARGET HYPRE)
         if(DSUPERLU_INCLUDE_DIR_FOR_HYPRE)
             get_target_property(HYPRE_INCLUDE_DIRS HYPRE INTERFACE_INCLUDE_DIRECTORIES)
             if(HYPRE_INCLUDE_DIRS)
