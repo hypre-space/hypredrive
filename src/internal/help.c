@@ -90,14 +90,8 @@ HelpRootKeys(void)
    return STR_ARRAY_CREATE(k);
 }
 
-#define D(k, t)  \
-   {             \
-      NULL, k, t \
-   }
-#define SD(k, t)                           \
-   {                                       \
-      k, t " for the auxiliary sub-solver" \
-   }
+#define D(k, t) {NULL, k, t}
+#define SD(k, t) {k, t " for the auxiliary sub-solver"}
 // Section-scoped entries come first so they win over the unscoped ones.
 static const struct
 {

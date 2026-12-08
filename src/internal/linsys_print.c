@@ -85,10 +85,7 @@ static const PrintTypeSpec k_type_specs[] = {
                                    PS(STAGE_APPLY_BIT), true},
    [PS(TYPE_SELECTORS)]         = {-1, SEEN_SELECTORS, 0, false}};
 
-#define M(s, v) \
-   {            \
-      s, v      \
-   }
+#define M(s, v) {s, v}
 static const StrIntMap k_types[]  = {M("all", PS(TYPE_ALL)),
                                      M("every_n_systems", PS(TYPE_EVERY_N_SYSTEMS)),
                                      M("every_n_timesteps", PS(TYPE_EVERY_N_TIMESTEPS)),
@@ -147,10 +144,7 @@ StrArray hypredrv_PrintSystemGetValidKeys(void) { return (StrArray){k_print_keys
 StrArray hypredrv_PrintSystemSelectorGetValidKeys(void) { return (StrArray){k_print_keys + 7, 6}; }
 // clang-format on
 
-#define KM(k, a, n) \
-   {                \
-      (k), (a), (n) \
-   }
+#define KM(k, a, n) {(k), (a), (n)}
 StrIntMapArray
 hypredrv_PrintSystemGetValidValues(const char *key)
 {
@@ -1008,10 +1002,8 @@ WriteArtifact(MPI_Comm comm, const PrintSystemArtifact *art, int mask,
                : ERROR_NONE;
 }
 
-#define PRINT_ART(lbl, note, fld, ptr, bit, k)                               \
-   {                                                                         \
-      lbl ".out", (lbl), (note), {.fld = (ptr)}, PS(ARTIFACT_##bit), ART_##k \
-   }
+#define PRINT_ART(lbl, note, fld, ptr, bit, k) \
+   {lbl ".out", (lbl), (note), {.fld = (ptr)}, PS(ARTIFACT_##bit), ART_##k}
 
 uint32_t
 hypredrv_LinearSystemDumpScheduled(MPI_Comm comm, LS_args *args, HYPRE_IJMatrix mat_A,

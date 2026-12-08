@@ -800,10 +800,10 @@ MGRGRelaxReplace(MGR_args *args, HYPRE_Solver parent, int active_level, int orig
       (MGRSolverAdapter *)hypredrv_Calloc(1, sizeof(*cand), "MGR global smoother");
    if (!hypredrv_CommAllOk(args->comm, cand != NULL))
    {
-      free(cand);
       if (cand)
          hypredrv_ErrorFail(ERROR_INVALID_PRECON,
                             "MGR global smoother allocation failed on another rank");
+      free(cand);
       return 0;
    }
    HYPRE_Solver inner = NULL;

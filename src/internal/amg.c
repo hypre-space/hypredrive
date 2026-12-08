@@ -509,10 +509,7 @@ hypredrv_AMGDestroy(HYPRE_Solver precon)
    return HYPRE_BoomerAMGDestroy(precon);
 }
 
-#define AS(fn, val)                 \
-   {                                \
-      HYPRE_BoomerAMGSet##fn, (val) \
-   }
+#define AS(fn, val) {HYPRE_BoomerAMGSet##fn, (val)}
 
 void
 hypredrv_AMGCreate(AMG_args *args, HYPRE_Solver *precon_ptr)

@@ -2484,7 +2484,7 @@ hypredrv_LinearSystemLogBlockResidualNorms(MPI_Comm comm, HYPRE_IJMatrix mat_A,
                                 ? hypre_ParVectorLocalVector(
                                    (hypre_ParVector *)hypredrv_IJVectorParVector(vec_r))
                                 : NULL;
-   const HYPRE_Int size    = (built) ? hypre_VectorSize(local_r) : 0;
+   const HYPRE_Int size    = (local_r) ? hypre_VectorSize(local_r) : 0;
    const int       B       = bd.num_blocks;
    double         *norms   = NULL;
    HYPRE_Complex  *host    = NULL;

@@ -20,10 +20,7 @@
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define PR(x) PRECON_REUSE_##x
-#define M(s, v) \
-   {            \
-      s, v      \
-   }
+#define M(s, v) {s, v}
 #define REUSE_FAIL(...) (hypredrv_ErrorFail(ERROR_INVALID_VAL, __VA_ARGS__), false)
 #define MAX_OBS PRECON_REUSE_MAX_OBSERVATIONS
 #define BOOT_SOLVES PRECON_REUSE_BOOTSTRAP_SOLVES
@@ -106,26 +103,21 @@ hypredrv_PreconReuseGetValidKeys(PreconReuseSection section)
    static const char *k_comp[] = {"name",   "enabled", "metric", "weight",    "direction",
                                   "target", "scale",   "mean",   "transform", "history"};
    static const char *k_mean[] = {"kind", "power"};
-   static const char *k_xform[]  = {"kind", "baseline", "amortization_window"};
-   static const char *k_hist[]   = {"source", "level", "max_points", "reduction"};
-   static const StrArray k_all[] = {[PR(SECTION_ROOT)]     = STR_ARRAY_CREATE(k_root),
-                                    [PR(SECTION_GUARDS)]   = STR_ARRAY_CREATE(k_guards),
-                                    [PR(SECTION_ADAPTIVE)] = STR_ARRAY_CREATE(k_adaptive),
-                                    [PR(SECTION_COMPONENT)] = STR_ARRAY_CREATE(k_comp),
-                                    [PR(SECTION_MEAN)]      = STR_ARRAY_CREATE(k_mean),
-                                    [PR(SECTION_TRANSFORM)] = STR_ARRAY_CREATE(k_xform),
-                                    [PR(SECTION_HISTORY)]   = STR_ARRAY_CREATE(k_hist)};
+   static const char *k_xform[] = {"kind", "baseline", "amortization_window"};
+   static const char *k_hist[]  = {"source", "level", "max_points", "reduction"};
+/* Brace initializers: MSVC rejects compound literals in static initializers. */
+#define KEYS(a) {(a), ARRAY_SIZE(a)}
+   static const StrArray k_all[] = {
+      [PR(SECTION_ROOT)] = KEYS(k_root),         [PR(SECTION_GUARDS)] = KEYS(k_guards),
+      [PR(SECTION_ADAPTIVE)] = KEYS(k_adaptive), [PR(SECTION_COMPONENT)] = KEYS(k_comp),
+      [PR(SECTION_MEAN)] = KEYS(k_mean),         [PR(SECTION_TRANSFORM)] = KEYS(k_xform),
+      [PR(SECTION_HISTORY)] = KEYS(k_hist)};
+#undef KEYS
    return (unsigned)section < ARRAY_SIZE(k_all) ? k_all[section] : STR_ARRAY_VOID();
 }
 
-#define VM(sec, k, tbl)                  \
-   {                                     \
-      (sec), (k), (tbl), ARRAY_SIZE(tbl) \
-   }
-#define VO(k)          \
-   {                   \
-      -1, (k), NULL, 0 \
-   }
+#define VM(sec, k, tbl) {(sec), (k), (tbl), ARRAY_SIZE(tbl)}
+#define VO(k) {-1, (k), NULL, 0}
 StrIntMapArray
 hypredrv_PreconReuseGetValidValues(PreconReuseSection section, const char *key)
 {
@@ -869,15 +861,11 @@ typedef struct
    uint16_t         seen_bit;
 } ReuseFieldSpec;
 
-#define RFE(st, fld, k, chk, bit)                                                 \
-   {                                                                              \
-      #fld, NULL, offsetof(st, fld), sizeof(((st *)0)->fld), 0, (k), (chk), (bit) \
-   }
-#define RFM(st, fld, m, bit)                                                           \
-   {                                                                                   \
-      #fld, (m), offsetof(st, fld), sizeof(((st *)0)->fld), ARRAY_SIZE(m), RF_ENUM, 0, \
-         (bit)                                                                         \
-   }
+#define RFE(st, fld, k, chk, bit) \
+   {#fld, NULL, offsetof(st, fld), sizeof(((st *)0)->fld), 0, (k), (chk), (bit)}
+#define RFM(st, fld, m, bit)                                                       \
+   {#fld, (m),  offsetof(st, fld), sizeof(((st *)0)->fld), ARRAY_SIZE(m), RF_ENUM, \
+    0,    (bit)}
 
 static bool
 RejectVal(YAMLnode *node, const char *what, const char *val)

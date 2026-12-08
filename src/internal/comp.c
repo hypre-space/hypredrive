@@ -189,6 +189,8 @@ CodecCompressPayload(const CodecMeta *c, comp_alg_t algo, const uint8_t *in, siz
    (void)bound;
    (void)comp_size;
    (void)compression_level;
+#if defined(HYPREDRV_USING_ZLIB) || defined(HYPREDRV_USING_LZ4) || \
+   defined(HYPREDRV_USING_BLOSC) || defined(HYPREDRV_USING_ZSTD)
    switch (algo)
    {
 #ifdef HYPREDRV_USING_ZLIB
@@ -247,6 +249,9 @@ CodecCompressPayload(const CodecMeta *c, comp_alg_t algo, const uint8_t *in, siz
       default:
          break;
    }
+#else
+   (void)algo;
+#endif
    return ok;
 }
 
@@ -318,6 +323,8 @@ CodecDecompressPayload(comp_alg_t algo, const uint8_t *payload, size_t psize,
    (void)out;
    (void)orig_size;
    *dec_size = 0;
+#if defined(HYPREDRV_USING_ZLIB) || defined(HYPREDRV_USING_LZ4) || \
+   defined(HYPREDRV_USING_BLOSC) || defined(HYPREDRV_USING_ZSTD)
    switch (algo)
    {
 #ifdef HYPREDRV_USING_ZLIB
@@ -374,6 +381,10 @@ CodecDecompressPayload(comp_alg_t algo, const uint8_t *payload, size_t psize,
       default:
          return false;
    }
+#else
+   (void)algo;
+   return false;
+#endif
 }
 
 static int
