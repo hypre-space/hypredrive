@@ -207,8 +207,9 @@ if(HYPREDRV_ENABLE_EIGSPEC)
     register_mpi_unit_test_case(eigspec_mpi_4proc test_eigspec_mpi 4 TIMEOUT 30)
 endif()
 
+register_mpi_unit_test_case(mgr_direct_mpi_4proc test_direct_nested 4 TIMEOUT 90)
+
 if(HYPREDRV_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_MUMPS)
-    register_mpi_unit_test_case(mgr_direct_mpi_4proc test_direct_nested 4 TIMEOUT 90)
     setup_test_executable(test_direct_mpi test_direct_mpi.c)
     foreach(_ranks IN ITEMS 1 2 4)
         add_executable_test(direct_mpi_${_ranks}proc test_direct_mpi ${_ranks} RUN_SERIAL)
