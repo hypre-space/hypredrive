@@ -6,10 +6,12 @@
  ******************************************************************************/
 
 #if !defined(_WIN32) && !defined(__APPLE__)
-#define _GNU_SOURCE 1
+#define _GNU_SOURCE 1 /* NOLINT(cert-dcl37-c,cert-dcl51-cpp) */
 #endif
 
 #include "internal/info.h"
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -17,20 +19,17 @@
 #include "HYPRE_config.h"
 #include "internal/utils.h"
 
-/* Format the current local time; returns 1 on success. */
-static int
-FormatLocalTime(char *buffer, size_t len)
+static bool
+FormatLocalTime(char *buf, size_t len)
 {
    time_t now = time(NULL);
 #ifdef _WIN32
    struct tm *tm_now = localtime(&now);
-
-   return tm_now && strftime(buffer, len, "%Y-%m-%d %H:%M:%S", tm_now);
+   return (bool)(tm_now && strftime(buf, len, "%Y-%m-%d %H:%M:%S", tm_now) > 0);
 #else
    struct tm tm_buf;
-
-   return localtime_r(&now, &tm_buf) &&
-          strftime(buffer, len, "%Y-%m-%d %H:%M:%S", &tm_buf);
+   return (bool)(localtime_r(&now, &tm_buf) &&
+                 strftime(buf, len, "%Y-%m-%d %H:%M:%S", &tm_buf) > 0);
 #endif
 }
 
@@ -40,64 +39,37 @@ void
 hypredrv_PrintSystemInfo(MPI_Comm comm)
 {
    int myid = 0;
-
    MPI_Comm_rank(comm, &myid);
    if (!myid)
-   {
       printf("================================== System Information "
-             "=================================\n\n");
-      printf("Windows system information is not available in this build.\n\n");
-   }
+             "=================================\n\n"
+             "Windows system information is not available in this build.\n\n");
 }
 
-void
-hypredrv_PrintExitInfo(MPI_Comm comm, const char *argv0)
-{
-   int myid = 0;
-
-   MPI_Comm_rank(comm, &myid);
-   if (!myid)
-   {
-      char        buffer[100];
-      const char *driver_name = (argv0 && argv0[0]) ? argv0 : "Driver";
-
-      if (!FormatLocalTime(buffer, sizeof(buffer)))
-      {
-         (void)snprintf(buffer, sizeof(buffer), "(time unavailable)");
-      }
-      printf("Date and time: %s\n%s done!\n", buffer, driver_name);
-   }
-}
-
-#else
+#else /* !_WIN32 */
 
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <stdbool.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <sys/utsname.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #ifdef HYPRE_USING_OPENMP
 #include <omp.h>
 #endif
-
 #ifdef HAVE_HWLOC
 #include <hwloc.h>
 #endif
-
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #else
 #include <dirent.h>
-#include <elf.h>
 #include <link.h>
 #include <sys/ioctl.h>
-#include <sys/stat.h>
 #include <sys/sysinfo.h>
 #if defined(__has_include)
 #if __has_include(<drm/xe_drm.h>)
@@ -107,4791 +79,1202 @@ hypredrv_PrintExitInfo(MPI_Comm comm, const char *argv0)
 #endif
 #endif
 
-#ifndef STRINGIFY
-#define STRINGIFY(x) #x
-#endif
-#ifndef TOSTRING
-#define TOSTRING(x) STRINGIFY(x)
-#endif
-
-#define HYPRE_MAX_HOSTNAME 256
-#define HYPRE_MAX_GPU_BINDING 512
-
-#ifndef __APPLE__
-struct DynamicLibList;
-struct DependencyGraph;
-struct PrintedNodeSet;
-
-static void PrintLinuxNumaInformation(double bytes_to_gib);
-static void PrintNetworkInformation(void);
-static void PrintAcceleratorRuntimeInformation(void);
-static void PrintLinuxKernelTuningInformation(void);
-static int  ReadUllFromProcMeminfo(const char *field, unsigned long long *value);
-#endif
-static void BuildGpuBindingString(char *buffer, size_t len);
-static void PrintMpiRuntimeInformation(MPI_Comm comm);
-static void PrintCompilationInfo(void);
-static void PrintThreadingEnvironmentInformation(void);
-static void PrintCpuMemoryInformation(double bytes_to_gib);
-
-static void
-PrintCompilerOptimizationLevel(void)
-{
-   /* Check optimization level */
-#if defined(__OPTIMIZE__)
-   printf("Optimization          : Enabled\n");
-#elif defined(__OPTIMIZE_SIZE__)
-   printf("Optimization          : Enabled (size)\n");
-#elif defined(_MSC_VER)
-   /* MSVC doesn't define __OPTIMIZE__, optimization detection is complex */
-   printf("Optimization          : Unknown (MSVC)\n");
-#else
-   printf("Optimization          : Disabled\n");
-#endif
-   /* Check debug symbols:
-    * - NDEBUG means "not debug" (when defined, assertions are disabled, typically
-    * release)
-    * - _DEBUG is MSVC's debug macro
-    * - DEBUG might be user-defined
-    * Note: This detects debug macros, not necessarily debug symbols (-g flag) */
-#if defined(HYPRE_DEBUG)
-   printf("Debugging             : Enabled (HYPRE)\n");
-#elif defined(_DEBUG) || defined(DEBUG)
-   printf("Debugging             : Enabled\n");
-#elif defined(NDEBUG)
-   printf("Debugging             : Disabled\n");
-#else
-   printf("Debugging             : Unknown\n");
-#endif
-}
-
-static void
-PrintCompilerIdentity(void)
-{
-#ifdef __clang_version__
-   printf("Compiler              : Clang %s\n", (const char *)__clang_version__);
-#elif defined(__clang__)
-   printf("Compiler              : Clang %d.%d.%d\n", __clang_major__, __clang_minor__,
-          __clang_patchlevel__);
-#elif defined(__INTEL_COMPILER)
-   printf("Compiler              : Intel %d.%d\n", __INTEL_COMPILER / 100,
-          (__INTEL_COMPILER % 100) / 10);
-#elif defined(__GNUC__)
-   printf("Compiler              : GCC %d.%d.%d\n", __GNUC__, __GNUC_MINOR__,
-          __GNUC_PATCHLEVEL__);
-#else
-   printf("Compiler              : Unknown\n");
-#endif
-#if defined(HYPRE_USING_OPENMP) && defined(_OPENMP)
-   printf("OpenMP                : Supported (Version: %d)\n", _OPENMP);
-#else
-   printf("OpenMP                : Not used\n");
-#endif
-}
-
-static void
-PrintMpiLibraryIdentity(void)
-{
-   printf("MPI library           : ");
-#ifdef CRAY_MPICH_VERSION
-   printf("Cray MPI (Version: %s)\n", TOSTRING(CRAY_MPICH_VERSION));
-#elif defined(INTEL_MPI_VERSION)
-   printf("Intel MPI (Version: %s)\n", (const char *)INTEL_MPI_VERSION);
-#elif defined(__IBM_MPI__)
-   printf("IBM Spectrum MPI (Version: %d.%d.%d)\n", __IBM_MPI_MAJOR_VERSION,
-          __IBM_MPI_MINOR_VERSION, __IBM_MPI_RELEASE_VERSION);
-#elif defined(MVAPICH2_VERSION)
-   printf("MVAPICH2 (Version: %s)\n", (const char *)MVAPICH2_VERSION);
-#elif defined(MPICH_NAME)
-   printf("MPICH (Version: %s)\n", MPICH_VERSION);
-#elif defined(OMPI_MAJOR_VERSION)
-   printf("OpenMPI (Version: %d.%d.%d)\n", OMPI_MAJOR_VERSION, OMPI_MINOR_VERSION,
-          OMPI_RELEASE_VERSION);
-#elif defined(SGI_MPI)
-   printf("SGI MPI\n");
-#else
-   printf("N/A\n");
-#endif
-}
-
-static void
-PrintTargetArchitecture(void)
-{
-#ifdef __x86_64__
-   printf("Target architecture   : x86_64\n");
-#elif defined(__i386__)
-   printf("Target architecture   : x86 (32-bit)\n");
-#elif defined(__aarch64__)
-   printf("Target architecture   : ARM64\n");
-#elif defined(__arm__)
-   printf("Target architecture   : ARM\n");
-#else
-   printf("Target architecture   : Unknown\n");
-#endif
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-   printf("Endianness            : Little-endian\n");
-#elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-   printf("Endianness            : Big-endian\n");
-#else
-   printf("Endianness            : Unknown\n");
-#endif
-   printf("\n");
-}
-
-/* Shared by the hwloc-based and legacy system-information reports. */
-static void
-PrintCompilationInfo(void)
-{
-   printf("Compilation Information\n");
-   printf("------------------------\n");
-   printf("Date                  : %s at %s\n", __DATE__, __TIME__);
-
-   PrintCompilerOptimizationLevel();
-   PrintCompilerIdentity();
-   PrintMpiLibraryIdentity();
-   PrintTargetArchitecture();
-}
-
-#ifdef HAVE_HWLOC
-typedef struct
-{
-   char        name[64];
-   char        vendor[32];
-   char        model[128];
-   char        uuid[64];
-   char        pci_busid[20];
-   int         smi_id;
-   hwloc_obj_t obj;      // PCI device object
-   hwloc_obj_t ancestor; // Non-I/O ancestor (has nodeset)
-} GpuInfo;
-
-/* sscanf("%s") into vendor[] is unsafe; width must match sizeof(GpuInfo::vendor). */
-static int
-GpuInfoScanVendorFirstWord(const char *vendor_name, GpuInfo *gpu)
-{
-   char fmt[24];
-
-   (void)snprintf(fmt, sizeof(fmt), "%%%lus", (unsigned long)(sizeof(gpu->vendor) - 1u));
-   return sscanf(vendor_name, fmt, gpu->vendor);
-}
-
-static hwloc_topology_t topology = NULL;
-
-// Prototypes
-static int  InitHwlocTopology(void);
-static void CleanupHwlocTopology(void);
-static void PrintSystemInfoHwloc(MPI_Comm comm);
-#endif
-static void PrintSystemInfoLegacy(MPI_Comm comm);
-
-static int
-CopyExecutablePathIfSafe(const char *candidate, char *resolved, size_t len)
-{
-   char canon[PATH_MAX];
-
-   if (!candidate || !resolved || len == 0)
-   {
-      return 0;
-   }
-   if (realpath(candidate, canon) && canon[0] == '/')
-   {
-      if (!hypredrv_BinaryPathPrefixIsSafe(canon))
-      {
-         return 0;
-      }
-      return snprintf(resolved, len, "%s", canon) > 0;
-   }
-
-   return 0;
-}
-
-static int
-FindExecutableInPath(const char *name, char *resolved, size_t len)
-{
-   static const char *k_safe_exec_dirs[] = {
-      "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/rocm/bin",
-   };
-
-   if (!name || !name[0] || !resolved || len == 0)
-   {
-      return 0;
-   }
-
-   resolved[0] = '\0';
-   if (strchr(name, '/'))
-   {
-      if (access(name, X_OK) == 0)
-      {
-         return CopyExecutablePathIfSafe(name, resolved, len);
-      }
-      return 0;
-   }
-
-   {
-      size_t i;
-      for (i = 0; i < sizeof(k_safe_exec_dirs) / sizeof(k_safe_exec_dirs[0]); i++)
-      {
-         char candidate[PATH_MAX];
-         int  written = 0;
-
-         written =
-            snprintf(candidate, sizeof(candidate), "%s/%s", k_safe_exec_dirs[i], name);
-         if (written > 0 && (size_t)written < sizeof(candidate) &&
-             access(candidate, X_OK) == 0)
-         {
-            return CopyExecutablePathIfSafe(candidate, resolved, len);
-         }
-      }
-   }
-
-   return 0;
-}
-
-static void
-ResolveDriverName(const char *argv0, char *resolved, size_t resolved_len)
-{
-   if (!resolved || resolved_len == 0)
-   {
-      return;
-   }
-
-   if (!argv0 || !argv0[0])
-   {
-      (void)snprintf(resolved, resolved_len, "%s", "Driver");
-      return;
-   }
-
-   char candidate[PATH_MAX];
-   int  written = 0;
-
-   if (strchr(argv0, '/'))
-   {
-      written = snprintf(candidate, sizeof(candidate), "%s", argv0);
-      if (written < 0 || (size_t)written >= sizeof(candidate))
-      {
-         (void)snprintf(resolved, resolved_len, "%s", argv0);
-         return;
-      }
-   }
-   else if (!FindExecutableInPath(argv0, candidate, sizeof(candidate)))
-   {
-      (void)snprintf(resolved, resolved_len, "%s", argv0);
-      return;
-   }
-
-   char        expanded[PATH_MAX];
-   const char *expanded_path = realpath(candidate, expanded);
-   if (expanded_path && expanded_path[0] != '\0')
-   {
-      if (snprintf(resolved, resolved_len, "%s", expanded_path) > 0)
-      {
-         return;
-      }
-   }
-
-   if (snprintf(resolved, resolved_len, "%s", candidate) <= 0)
-   {
-      (void)snprintf(resolved, resolved_len, "%s", argv0);
-   }
-}
-
+#define INFO_STR1(x) #x
+#define INFO_STR(x) INFO_STR1(x)
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define INFO_MAX_HOSTNAME 256
+#define INFO_MAX_GPU_BINDING 512
+#define INFO_MAX_GPUS 32
+#define INFO_MAX_CAPS 16
 enum
 {
-   RUN_COMMAND_CAPTURE_ARGV_CAP = 32
+   PM_TOTAL,
+   PM_AVAIL,
+   PM_HP_TOT,
+   PM_HP_FREE,
+   PM_HP_SIZE
 };
 
-/* Validates the arguments and stages a private copy of the executable path that
- * the child can exec without depending on the caller's storage. */
-static int
-RunCommandPrepare(const char *exe_path, char *const argv[], char *buffer, size_t len,
-                  char *exe_storage, size_t exe_storage_len)
+typedef enum
 {
-   int w = 0;
+   GPU_VENDOR_NVIDIA = 0,
+   GPU_VENDOR_AMD    = 1,
+   GPU_VENDOR_INTEL  = 2
+} GpuVendor;
 
-   if (!exe_path || !argv || !buffer || len == 0)
-   {
-      return 0;
-   }
-   if (!hypredrv_BinaryPathPrefixIsSafe(exe_path))
-   {
-      return 0;
-   }
+static const char *const k_gpu_vendors[] HYPREDRV_MAYBE_UNUSED = {"NVIDIA", "AMD",
+                                                                  "Intel"};
 
-   w = snprintf(exe_storage, exe_storage_len, "%s", exe_path);
-   if (w < 0 || (size_t)w >= exe_storage_len)
-   {
-      return 0;
-   }
-   if (!hypredrv_BinaryPathPrefixIsSafe(exe_storage))
-   {
-      return 0;
-   }
+typedef struct
+{
+   uint64_t  mem_total, mem_used;
+   GpuVendor vendor;
+   int       index, card_number;
+   char      pci_busid[24], model[128];
+   bool      has_mem, has_used;
+} GpuDevice;
 
-   buffer[0] = '\0';
+typedef struct
+{
+   GpuDevice devices[INFO_MAX_GPUS];
+   char      nvidia_driver[64], amd_driver[64], cuda_caps[INFO_MAX_CAPS][32];
+   int       count, ncaps;
+} GpuInventory;
 
-   return 1;
+typedef struct
+{
+   long long v[5]; /* -1 when absent */
+} ProcMemInfo;
+
+static bool
+FindToolInSafeDirs(const char *name, char *out)
+{
+   static const char *const k_dirs[] = {"/usr/bin", "/bin",           "/usr/sbin",
+                                        "/sbin",    "/usr/local/bin", "/opt/rocm/bin"};
+   for (size_t i = 0; i < ARRAY_SIZE(k_dirs); i++)
+   {
+      char path[PATH_MAX];
+      snprintf(path, sizeof(path), "%s/%s", k_dirs[i], name);
+      if (access(path, X_OK) == 0 && realpath(path, out) &&
+          hypredrv_BinaryPathPrefixIsSafe(out))
+         return true;
+   }
+   return false;
 }
 
-/* Child half of the fork: rewires stdout (and optionally stderr) onto the pipe
- * and execs the staged path. Never returns. */
 static void
-RunCommandExecChild(int pipefd[2], int suppress_stderr, const char *exe_path,
-                    char *exe_storage, char *const argv[])
+PrintMemUsage(const char *label, double used, double total, const char *suffix)
 {
-   int devnull = -1;
-
-   close(pipefd[0]);
-   if (dup2(pipefd[1], STDOUT_FILENO) < 0)
-   {
-      _Exit(127);
-   }
-   if (suppress_stderr)
-   {
-      devnull = open("/dev/null", O_WRONLY);
-      if (devnull >= 0)
-      {
-         (void)dup2(devnull, STDERR_FILENO);
-         close(devnull);
-      }
-   }
-   close(pipefd[1]);
-   if (!hypredrv_BinaryPathPrefixIsSafe(exe_storage))
-   {
-      _Exit(127);
-   }
-
-   if (argv[0] == exe_path)
-   {
-      char *alt_argv[RUN_COMMAND_CAPTURE_ARGV_CAP];
-      int   i;
-
-      for (i = 0; i < RUN_COMMAND_CAPTURE_ARGV_CAP - 1 && argv[i] != NULL; i++)
-      {
-         alt_argv[i] = (i == 0) ? exe_storage : argv[i];
-      }
-      if (argv[i] != NULL)
-      {
-         _Exit(127);
-      }
-      alt_argv[i] = NULL;
-      execv(exe_storage, alt_argv);
-   }
-   else
-   {
-      execv(exe_storage, argv);
-   }
-   _Exit(127);
+   printf("%-21s : %6.2f / %6.2f  (%5.2f %%) GiB%s\n", label, used, total,
+          total > 0.0 ? 100.0 * used / total : 0.0, suffix);
 }
 
-/* Reads the child's stdout into `buffer`, discarding anything beyond its
- * capacity. Returns nonzero when the pipe could not be drained cleanly. */
-static int
-RunCommandDrainPipe(int fd, char *buffer, size_t len)
+#if defined(__OPTIMIZE__)
+#define INFO_OPT "Enabled"
+#elif defined(__OPTIMIZE_SIZE__)
+#define INFO_OPT "Enabled (size)"
+#else
+#define INFO_OPT "Disabled"
+#endif
+#if defined(HYPRE_DEBUG)
+#define INFO_DBG "Enabled (HYPRE)"
+#elif defined(_DEBUG) || defined(DEBUG)
+#define INFO_DBG "Enabled"
+#elif defined(NDEBUG)
+#define INFO_DBG "Disabled"
+#else
+#define INFO_DBG "Unknown"
+#endif
+#if defined(__x86_64__)
+#define INFO_ARCH "x86_64"
+#elif defined(__i386__)
+#define INFO_ARCH "x86 (32-bit)"
+#elif defined(__aarch64__)
+#define INFO_ARCH "ARM64"
+#elif defined(__arm__)
+#define INFO_ARCH "ARM"
+#else
+#define INFO_ARCH "Unknown"
+#endif
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define INFO_ENDIAN "Little-endian"
+#elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define INFO_ENDIAN "Big-endian"
+#else
+#define INFO_ENDIAN "Unknown"
+#endif
+
+static void
+PrintOsAndCwd(void)
 {
-   char   discard[1024];
-   size_t used        = 0;
-   int    read_failed = 0;
-
-   while (1)
-   {
-      int     store_output = (used + 1u < len);
-      char   *target       = store_output ? buffer + used : discard;
-      size_t  space        = store_output ? len - used - 1u : sizeof(discard);
-      ssize_t nread        = read(fd, target, space);
-
-      if (nread > 0)
-      {
-         if (store_output)
-         {
-            used += (size_t)nread;
-         }
-         continue;
-      }
-      if (nread == 0)
-      {
-         break;
-      }
-      if (errno == EINTR)
-      {
-         continue;
-      }
-      read_failed = 1;
-      break;
-   }
-
-   buffer[used] = '\0';
-
-   return read_failed;
+   printf("Operating System\n-----------------\n");
+   struct utsname u;
+   uname(&u);
+   printf("System Name           : %s\nNode Name             : %s\n"
+          "Release               : %s\nVersion               : %s\n"
+          "Machine Architecture  : %s\n\n",
+          u.sysname, u.nodename, u.release, u.version, u.machine);
+   char cc[128] = "Unknown", mpi[128] = "N/A", omp[64] = "Not used";
+#ifdef __clang_version__
+   snprintf(cc, sizeof(cc), "Clang %s", (const char *)__clang_version__);
+#elif defined(__clang__)
+   snprintf(cc, sizeof(cc), "Clang %d.%d.%d", __clang_major__, __clang_minor__,
+            __clang_patchlevel__);
+#elif defined(__INTEL_COMPILER)
+   snprintf(cc, sizeof(cc), "Intel %d.%d", __INTEL_COMPILER / 100,
+            (__INTEL_COMPILER % 100) / 10);
+#elif defined(__GNUC__)
+   snprintf(cc, sizeof(cc), "GCC %d.%d.%d", __GNUC__, __GNUC_MINOR__,
+            __GNUC_PATCHLEVEL__);
+#endif
+#if defined(HYPRE_USING_OPENMP) && defined(_OPENMP)
+   snprintf(omp, sizeof(omp), "Supported (Version: %d)", _OPENMP);
+#endif
+#ifdef CRAY_MPICH_VERSION
+   snprintf(mpi, sizeof(mpi), "Cray MPI (Version: %s)", INFO_STR(CRAY_MPICH_VERSION));
+#elif defined(INTEL_MPI_VERSION)
+   snprintf(mpi, sizeof(mpi), "Intel MPI (Version: %s)", (const char *)INTEL_MPI_VERSION);
+#elif defined(__IBM_MPI__)
+   snprintf(mpi, sizeof(mpi), "IBM Spectrum MPI (Version: %d.%d.%d)",
+            __IBM_MPI_MAJOR_VERSION, __IBM_MPI_MINOR_VERSION, __IBM_MPI_RELEASE_VERSION);
+#elif defined(MVAPICH2_VERSION)
+   snprintf(mpi, sizeof(mpi), "MVAPICH2 (Version: %s)", (const char *)MVAPICH2_VERSION);
+#elif defined(MPICH_NAME)
+   snprintf(mpi, sizeof(mpi), "MPICH (Version: %s)", MPICH_VERSION);
+#elif defined(OMPI_MAJOR_VERSION)
+   snprintf(mpi, sizeof(mpi), "OpenMPI (Version: %d.%d.%d)", OMPI_MAJOR_VERSION,
+            OMPI_MINOR_VERSION, OMPI_RELEASE_VERSION);
+#elif defined(SGI_MPI)
+   snprintf(mpi, sizeof(mpi), "SGI MPI");
+#endif
+   printf("Compilation Information\n------------------------\n"
+          "Date                  : %s at %s\nOptimization          : " INFO_OPT "\n"
+          "Debugging             : " INFO_DBG "\nCompiler              : %s\n"
+          "OpenMP                : %s\nMPI library           : %s\n"
+          "Target architecture   : " INFO_ARCH "\nEndianness            : " INFO_ENDIAN
+          "\n\nCurrent Working Directory\n--------------------------\n",
+          __DATE__, __TIME__, cc, omp, mpi);
+   char cwd[4096];
+   if (getcwd(cwd, sizeof(cwd))) printf("%s\n\n", cwd);
 }
-
-static int
-RunCommandCapture(const char *exe_path, char *const argv[], int suppress_stderr,
-                  char *buffer, size_t len)
-{
-   int   pipefd[2]   = {-1, -1};
-   pid_t child_pid   = -1;
-   int   status      = 0;
-   int   read_failed = 0;
-   char  exe_storage[PATH_MAX];
-
-   if (!RunCommandPrepare(exe_path, argv, buffer, len, exe_storage, sizeof(exe_storage)))
-   {
-      return 0;
-   }
-
-   if (pipe(pipefd) != 0)
-   {
-      return 0;
-   }
-
-   child_pid = fork();
-   if (child_pid < 0)
-   {
-      close(pipefd[0]);
-      close(pipefd[1]);
-      return 0;
-   }
-   if (child_pid == 0)
-   {
-      RunCommandExecChild(pipefd, suppress_stderr, exe_path, exe_storage, argv);
-      _Exit(127); /* unreachable: the child always execs or _Exits above */
-   }
-
-   close(pipefd[1]);
-   read_failed = RunCommandDrainPipe(pipefd[0], buffer, len);
-   close(pipefd[0]);
-
-   while (waitpid(child_pid, &status, 0) < 0)
-   {
-      if (errno == EINTR)
-      {
-         continue;
-      }
-      return 0;
-   }
-
-   return !read_failed && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
-
-static int GetIntelXeCardByOrdinal(int gpu_ordinal, char *drm_path, size_t len);
-static int QueryIntelClinfoMemoryByOrdinal(int gpu_ordinal, size_t *total);
-static int HYPREDRV_MAYBE_UNUSED QueryIntelXeMemoryByBusId(const char *pci_busid,
-                                                           int *gpu_index, size_t *total,
-                                                           size_t *used);
-static int QueryIntelXeMemoryByOrdinal(int gpu_ordinal, size_t *total, size_t *used);
 
 #ifndef __APPLE__
-
 static int
-ParseLscpuFallback(char *lscpu_path, int *num_sockets, char *model_name,
-                   size_t model_name_len)
-{
-   char  output[32768];
-   char *line    = NULL;
-   char *saveptr = NULL;
-   char *argv[]  = {lscpu_path, NULL};
-   int   found   = 0;
-
-   if (!lscpu_path || !num_sockets || !model_name || model_name_len == 0)
-   {
-      return 0;
-   }
-
-   if (!RunCommandCapture(lscpu_path, argv, 1, output, sizeof(output)))
-   {
-      return 0;
-   }
-
-   line = strtok_r(output, "\n", &saveptr);
-   while (line)
-   {
-      while (*line == ' ' || *line == '\t')
-      {
-         line++;
-      }
-      if (strncmp(line, "Socket(s):", strlen("Socket(s):")) == 0)
-      {
-         const char *value = strchr(line, ':');
-         if (value)
-         {
-            *num_sockets = atoi(value + 1);
-            if (*num_sockets > 0)
-            {
-               found = 1;
-            }
-         }
-      }
-      else if (strncmp(line, "Model name:", strlen("Model name:")) == 0)
-      {
-         const char *value = strchr(line, ':');
-         if (value)
-         {
-            while (*(value + 1) == ' ')
-            {
-               value++;
-            }
-            snprintf(model_name, model_name_len, "%s", value + 1);
-            hypredrv_TrimTrailingWhitespace(model_name);
-            if (model_name[0] != '\0')
-            {
-               found = 1;
-            }
-         }
-      }
-
-      line = strtok_r(NULL, "\n", &saveptr);
-   }
-
-   return found;
-}
-
-static int
-ParseGpuControllerLine(const char *line, char *gpu_info, size_t gpu_info_len)
-{
-   const char *start           = NULL;
-   const char *controller_type = NULL;
-
-   if (!line || !gpu_info || gpu_info_len == 0)
-   {
-      return 0;
-   }
-
-   if (strstr(line, "Matrox") || strstr(line, "ASPEED") || strstr(line, "Nuvoton"))
-   {
-      return 0;
-   }
-
-   start           = strstr(line, "VGA compatible controller");
-   controller_type = "VGA compatible controller: ";
-   if (!start)
-   {
-      start           = strstr(line, "3D controller");
-      controller_type = "3D controller: ";
-   }
-   if (!start)
-   {
-      start           = strstr(line, "2D controller");
-      controller_type = "2D controller: ";
-   }
-   if (!start)
-   {
-      start           = strstr(line, "Display controller");
-      controller_type = "Display controller: ";
-   }
-   if (!start)
-   {
-      start           = strstr(line, "Processing accelerators");
-      controller_type = "Processing accelerators: ";
-   }
-   if (!start)
-   {
-      return 0;
-   }
-
-   snprintf(gpu_info, gpu_info_len, "%s", start + strlen(controller_type));
-   hypredrv_TrimTrailingWhitespace(gpu_info);
-   return gpu_info[0] != '\0';
-}
-
-static int
-CompareFixedStrings(const void *a, const void *b)
-{
-   return strcmp((const char *)a, (const char *)b);
-}
-
-static int
-AppendUniqueString(char ***items, int *count, int *capacity, const char *value)
-{
-   if (!items || !count || !capacity || !value)
-   {
-      return 0;
-   }
-
-   for (int i = 0; i < *count; i++)
-   {
-      if (strcmp((*items)[i], value) == 0)
-      {
-         return 1;
-      }
-   }
-
-   if (*count == *capacity)
-   {
-      int    new_capacity = *capacity ? *capacity * 2 : 16;
-      char **new_items = (char **)realloc(*items, (size_t)new_capacity * sizeof(char *));
-      if (!new_items)
-      {
-         return 0;
-      }
-      *items    = new_items;
-      *capacity = new_capacity;
-   }
-
-   (*items)[*count] = strdup(value);
-   if (!(*items)[*count])
-   {
-      return 0;
-   }
-
-   (*count)++;
-   return 1;
-}
-
-/*--------------------------------------------------------------------------
- * hypredrv_dlpi_callback
- *
- * Linux: Use dl_iterate_phdr to list dynamic libraries
- *--------------------------------------------------------------------------*/
-
-static int
-hypredrv_dlpi_callback(struct dl_phdr_info *info, size_t size, void *data)
+DlpiCallback(struct dl_phdr_info *info, size_t size, void *data)
 {
    (void)size;
    (void)data;
    if (info->dlpi_name && info->dlpi_name[0])
    {
-      const char *filename = strrchr(info->dlpi_name, '/');
-      filename             = filename ? filename + 1 : info->dlpi_name;
-      printf("   %s => %s (0x%lx)\n", filename, info->dlpi_name, info->dlpi_addr);
-   }
-   return 0;
-}
-
-struct DynamicLibList
-{
-   char **paths;
-   int    count;
-   int    capacity;
-   int    failed;
-};
-
-struct DependencyNode
-{
-   char  *path;
-   char **needed;
-   int    needed_count;
-   int    parsed;
-   int    parse_ok;
-};
-
-struct DependencyGraph
-{
-   struct DependencyNode *nodes;
-   int                    count;
-   int                    capacity;
-   int                    failed;
-};
-
-struct PrintedNodeSet
-{
-   int *flags;
-   int  capacity;
-};
-
-static const char *
-PathBasename(const char *path)
-{
-   if (!path)
-   {
-      return "";
-   }
-
-   const char *base = strrchr(path, '/');
-   return base ? base + 1 : path;
-}
-
-static void
-FreeStringArray(char **items, int count)
-{
-   for (int i = 0; i < count; i++)
-   {
-      free(items[i]);
-   }
-   free(items);
-}
-
-static int
-CollectDynamicLibsCallback(struct dl_phdr_info *info, size_t size, void *data)
-{
-   (void)size;
-   if (!data)
-   {
-      return 0;
-   }
-
-   struct DynamicLibList *list = (struct DynamicLibList *)data;
-   if (list->failed || !info->dlpi_name || !info->dlpi_name[0])
-   {
-      return 0;
-   }
-
-   if (!AppendUniqueString(&list->paths, &list->count, &list->capacity, info->dlpi_name))
-   {
-      list->failed = 1;
-   }
-
-   return 0;
-}
-
-static void
-FreeDynamicLibList(struct DynamicLibList *list)
-{
-   if (!list)
-   {
-      return;
-   }
-
-   FreeStringArray(list->paths, list->count);
-   list->paths    = NULL;
-   list->count    = 0;
-   list->capacity = 0;
-   list->failed   = 0;
-}
-
-static const char *
-PciBusIdComparableSuffix(const char *pci_busid)
-{
-   if (!pci_busid)
-   {
-      return "";
-   }
-
-   const char *first_colon = strchr(pci_busid, ':');
-   if (!first_colon)
-   {
-      return pci_busid;
-   }
-
-   const char *second_colon = strchr(first_colon + 1, ':');
-   if (!second_colon)
-   {
-      return pci_busid;
-   }
-
-   return first_colon + 1;
-}
-
-static int
-PciBusIdMatches(const char *lhs, const char *rhs)
-{
-   if (!lhs || !rhs)
-   {
-      return 0;
-   }
-
-   return strcmp(PciBusIdComparableSuffix(lhs), PciBusIdComparableSuffix(rhs)) == 0;
-}
-
-static int HYPREDRV_MAYBE_UNUSED
-QueryNvidiaMemoryByBusId(const char *pci_busid, int *gpu_index, size_t *total,
-                         size_t *used)
-{
-   char nvidia_path[PATH_MAX];
-   char output[32768];
-
-   if (!pci_busid || !total || !used)
-   {
-      return 0;
-   }
-
-   if (!FindExecutableInPath("nvidia-smi", nvidia_path, sizeof(nvidia_path)))
-   {
-      return 0;
-   }
-
-   {
-      char *argv[] = {nvidia_path,
-                      "--query-gpu=index,pci.bus_id,memory.total,memory.used",
-                      "--format=csv,noheader,nounits", NULL};
-      if (!RunCommandCapture(nvidia_path, argv, 1, output, sizeof(output)))
-      {
-         return 0;
-      }
-   }
-
-   char *line    = NULL;
-   char *saveptr = NULL;
-   line          = strtok_r(output, "\n", &saveptr);
-   while (line)
-   {
-      int    idx       = -1;
-      char   busid[64] = {0};
-      size_t gpu_total = 0;
-      size_t gpu_used  = 0;
-
-      if (sscanf(line, "%d, %63[^,], %zu, %zu", &idx, busid, &gpu_total, &gpu_used) == 4)
-      {
-         char *trimmed_busid = busid;
-         while (*trimmed_busid == ' ')
-         {
-            trimmed_busid++;
-         }
-         hypredrv_TrimTrailingWhitespace(trimmed_busid);
-
-         if (PciBusIdMatches(pci_busid, trimmed_busid))
-         {
-            if (gpu_index)
-            {
-               *gpu_index = idx;
-            }
-            *total = gpu_total;
-            *used  = gpu_used;
-            return 1;
-         }
-      }
-
-      line = strtok_r(NULL, "\n", &saveptr);
-   }
-
-   return 0;
-}
-
-static int
-QueryAmdMetricMemoryByIndex(char *amd_path, int gpu_index, size_t *total, size_t *used)
-{
-   char output[32768];
-   char gpu_idx[32];
-
-   if (!amd_path || !total || !used || gpu_index < 0)
-   {
-      return 0;
-   }
-
-   snprintf(gpu_idx, sizeof(gpu_idx), "%d", gpu_index);
-   {
-      char *argv[] = {amd_path, "metric", "-g", gpu_idx, "-m", "--json", NULL};
-      if (!RunCommandCapture(amd_path, argv, 1, output, sizeof(output)))
-      {
-         return 0;
-      }
-   }
-
-   const char *total_vram_str = "\"total_vram\"";
-   const char *used_vram_str  = "\"used_vram\"";
-   const char *ptr            = output;
-
-   *total = 0;
-   *used  = 0;
-
-   ptr = strstr(ptr, total_vram_str);
-   if (ptr)
-   {
-      ptr = strstr(ptr, "\"value\"");
-      if (ptr)
-      {
-         ptr = strchr(ptr, ':');
-         if (ptr)
-         {
-            ptr++;
-            while (*ptr == ' ') ptr++;
-            *total = strtoull(ptr, NULL, 10) * 1024 * 1024;
-         }
-      }
-   }
-
-   ptr = output;
-   ptr = strstr(ptr, used_vram_str);
-   if (ptr)
-   {
-      ptr = strstr(ptr, "\"value\"");
-      if (ptr)
-      {
-         ptr = strchr(ptr, ':');
-         if (ptr)
-         {
-            ptr++;
-            while (*ptr == ' ') ptr++;
-            *used = strtoull(ptr, NULL, 10) * 1024 * 1024;
-         }
-      }
-   }
-
-   return *total > 0;
-}
-
-/* Walks the amd-smi JSON listing for the GPU object whose BDF matches
- * `pci_busid`, reporting its index and memory usage. Returns 1 on a match. */
-static int
-AmdSmiScanGpuObjects(const char *json, char *amd_path, const char *pci_busid,
-                     int *gpu_index, size_t *total, size_t *used)
-{
-   const char *ptr = json;
-
-   while ((ptr = strstr(ptr, "\"gpu\"")) != NULL)
-   {
-      const char *obj_end = strchr(ptr, '}');
-      if (!obj_end)
-      {
-         break;
-      }
-
-      int idx = -1;
-      {
-         const char *idx_ptr = strchr(ptr, ':');
-         if (idx_ptr && idx_ptr < obj_end)
-         {
-            char *endptr;
-            idx = (int)strtol(idx_ptr + 1, &endptr, 10);
-         }
-      }
-
-      const char *bdf_ptr = strstr(ptr, "\"bdf\"");
-      if (bdf_ptr && bdf_ptr < obj_end)
-      {
-         const char *value_start = strchr(bdf_ptr, ':');
-         if (value_start && value_start < obj_end)
-         {
-            value_start = strchr(value_start, '"');
-            if (value_start && value_start < obj_end)
-            {
-               char        bdf[64]   = {0};
-               const char *value_end = strchr(value_start + 1, '"');
-               if (value_end && value_end < obj_end)
-               {
-                  size_t len = (size_t)(value_end - (value_start + 1));
-                  if (len >= sizeof(bdf))
-                  {
-                     len = sizeof(bdf) - 1;
-                  }
-                  memcpy(bdf, value_start + 1, len);
-                  bdf[len] = '\0';
-
-                  if (idx >= 0 && PciBusIdMatches(pci_busid, bdf) &&
-                      QueryAmdMetricMemoryByIndex(amd_path, idx, total, used))
-                  {
-                     if (gpu_index)
-                     {
-                        *gpu_index = idx;
-                     }
-                     return 1;
-                  }
-               }
-            }
-         }
-      }
-
-      ptr = obj_end + 1;
-   }
-
-   return 0;
-}
-
-static int HYPREDRV_MAYBE_UNUSED
-QueryAmdMemoryByBusId(const char *pci_busid, int *gpu_index, size_t *total, size_t *used)
-{
-   char amd_path[PATH_MAX];
-   char output[32768];
-
-   if (!pci_busid || !total || !used)
-   {
-      return 0;
-   }
-
-   if (!FindExecutableInPath("amd-smi", amd_path, sizeof(amd_path)))
-   {
-      return 0;
-   }
-
-   {
-      char *argv[] = {amd_path, "list", "--json", NULL};
-      if (!RunCommandCapture(amd_path, argv, 1, output, sizeof(output)))
-      {
-         return 0;
-      }
-   }
-
-   const char *ptr = output;
-   if (AmdSmiScanGpuObjects(ptr, amd_path, pci_busid, gpu_index, total, used))
-   {
-      return 1;
-   }
-
-   return 0;
-}
-
-static int
-QueryIntelClinfoMemoryByOrdinal(int gpu_ordinal, size_t *total)
-{
-   char clinfo_path[PATH_MAX];
-   char output[65536];
-
-   if (gpu_ordinal < 0 || !total)
-   {
-      return 0;
-   }
-
-   if (!FindExecutableInPath("clinfo", clinfo_path, sizeof(clinfo_path)))
-   {
-      return 0;
-   }
-
-   {
-      char *argv[] = {clinfo_path, NULL};
-      if (!RunCommandCapture(clinfo_path, argv, 1, output, sizeof(output)))
-      {
-         return 0;
-      }
-   }
-
-   int   current_ordinal      = -1;
-   int   current_is_intel_gpu = 0;
-   char *line                 = NULL;
-   char *saveptr              = NULL;
-
-   line = strtok_r(output, "\n", &saveptr);
-   while (line)
-   {
-      while (*line == ' ' || *line == '\t')
-      {
-         line++;
-      }
-
-      if (strncmp(line, "Name:", 5) == 0)
-      {
-         current_is_intel_gpu =
-            strstr(line, "Intel(R) Graphics") != NULL ||
-            (strstr(line, "Intel") != NULL && strstr(line, "Graphics") != NULL);
-         if (current_is_intel_gpu)
-         {
-            current_ordinal++;
-         }
-      }
-      else if (current_is_intel_gpu && strncmp(line, "Global memory size:", 19) == 0)
-      {
-         const char *value = line + 19;
-         while (*value == ' ' || *value == '\t')
-         {
-            value++;
-         }
-
-         if (current_ordinal == gpu_ordinal)
-         {
-            *total = strtoull(value, NULL, 10);
-            return *total > 0;
-         }
-      }
-
-      line = strtok_r(NULL, "\n", &saveptr);
-   }
-
-   return 0;
-}
-
-#ifdef HYPREDRV_HAVE_INTEL_XE_QUERY
-typedef struct
-{
-   int  card_number;
-   char pci_busid[20];
-   char drm_path[PATH_MAX];
-} IntelXeCard;
-
-static int
-CompareIntelXeCards(const void *lhs, const void *rhs)
-{
-   const IntelXeCard *a = (const IntelXeCard *)lhs;
-   const IntelXeCard *b = (const IntelXeCard *)rhs;
-
-   if (a->card_number < b->card_number)
-   {
-      return -1;
-   }
-   if (a->card_number > b->card_number)
-   {
-      return 1;
-   }
-   return 0;
-}
-
-#endif
-
-static int
-ReadUeventValue(const char *uevent_path, const char *key, char *value, size_t len)
-{
-   FILE  *stream = NULL;
-   char   line[256];
-   int    found = 0;
-   size_t key_len;
-
-   if (!uevent_path || !key || !value || len == 0)
-   {
-      return 0;
-   }
-
-   stream = fopen(uevent_path, "r");
-   if (!stream)
-   {
-      return 0;
-   }
-
-   key_len = strlen(key);
-   while (fgets(line, sizeof(line), stream))
-   {
-      if (strncmp(line, key, key_len) == 0 && line[key_len] == '=')
-      {
-         char  *entry = line + key_len + 1;
-         size_t value_len;
-
-         hypredrv_TrimTrailingWhitespace(entry);
-         value_len = strlen(entry);
-         if (value_len >= len)
-         {
-            value_len = len - 1;
-         }
-         memcpy(value, entry, value_len);
-         value[value_len] = '\0';
-         found            = 1;
-         break;
-      }
-   }
-
-   fclose(stream);
-   return found;
-}
-
-#ifdef HYPREDRV_HAVE_INTEL_XE_QUERY
-static int
-CollectIntelXeCards(IntelXeCard *cards, int max_cards)
-{
-   DIR           *dir = NULL;
-   struct dirent *entry;
-   int            count = 0;
-
-   if (!cards || max_cards <= 0)
-   {
-      return 0;
-   }
-
-   dir = opendir("/sys/class/drm");
-   if (!dir)
-   {
-      return 0;
-   }
-
-   while ((entry = readdir(dir)) != NULL)
-   {
-      int  card_number = -1;
-      char trailing    = '\0';
-      char uevent_path[PATH_MAX];
-      char driver[32];
-      char pci_slot_name[20];
-
-      if (sscanf(entry->d_name, "card%d%c", &card_number, &trailing) != 1)
-      {
-         continue;
-      }
-      if (count >= max_cards)
-      {
-         break;
-      }
-
-      snprintf(uevent_path, sizeof(uevent_path), "/sys/class/drm/%s/device/uevent",
-               entry->d_name);
-      if (!ReadUeventValue(uevent_path, "DRIVER", driver, sizeof(driver)) ||
-          strcmp(driver, "xe") != 0)
-      {
-         continue;
-      }
-      if (!ReadUeventValue(uevent_path, "PCI_SLOT_NAME", pci_slot_name,
-                           sizeof(pci_slot_name)))
-      {
-         continue;
-      }
-
-      cards[count].card_number = card_number;
-      snprintf(cards[count].pci_busid, sizeof(cards[count].pci_busid), "%s",
-               pci_slot_name);
-      snprintf(cards[count].drm_path, sizeof(cards[count].drm_path), "/dev/dri/card%d",
-               card_number);
-      count++;
-   }
-
-   closedir(dir);
-
-   qsort(cards, (size_t)count, sizeof(cards[0]), CompareIntelXeCards);
-   return count;
-}
-
-static int
-QueryIntelXeMemoryFromDrmPath(const char *drm_path, size_t *total, size_t *used)
-{
-   struct drm_xe_device_query       query      = {0};
-   struct drm_xe_query_mem_regions *regions    = NULL;
-   size_t                           vram_total = 0, vram_used = 0;
-   size_t                           sys_total = 0, sys_used = 0;
-   int                              fd = -1;
-   int                              ok = 0;
-
-   if (!drm_path || !total || !used)
-   {
-      return 0;
-   }
-
-   fd = open(drm_path, O_RDONLY | O_CLOEXEC);
-   if (fd < 0)
-   {
-      return 0;
-   }
-
-   query.query = DRM_XE_DEVICE_QUERY_MEM_REGIONS;
-   if (ioctl(fd, DRM_IOCTL_XE_DEVICE_QUERY, &query) != 0 ||
-       query.size < sizeof(struct drm_xe_query_mem_regions))
-   {
-      close(fd);
-      return 0;
-   }
-
-   regions = (struct drm_xe_query_mem_regions *)calloc(1, query.size);
-   if (!regions)
-   {
-      close(fd);
-      return 0;
-   }
-
-   query.data = (uintptr_t)regions;
-   if (ioctl(fd, DRM_IOCTL_XE_DEVICE_QUERY, &query) != 0)
-   {
-      goto cleanup;
-   }
-
-   for (uint32_t i = 0; i < regions->num_mem_regions; i++)
-   {
-      const struct drm_xe_mem_region *region = &regions->mem_regions[i];
-
-      if (region->mem_class == DRM_XE_MEM_REGION_CLASS_VRAM)
-      {
-         vram_total += (size_t)region->total_size;
-         vram_used += (size_t)region->used;
-      }
-      else if (region->mem_class == DRM_XE_MEM_REGION_CLASS_SYSMEM)
-      {
-         sys_total += (size_t)region->total_size;
-         sys_used += (size_t)region->used;
-      }
-   }
-
-   if (vram_total > 0)
-   {
-      *total = vram_total;
-      *used  = vram_used;
-      ok     = 1;
-   }
-   else if (sys_total > 0)
-   {
-      *total = sys_total;
-      *used  = sys_used;
-      ok     = 1;
-   }
-
-cleanup:
-   free(regions);
-   close(fd);
-   return ok;
-}
-
-static int
-FindIntelXeCardByBusId(const char *pci_busid, int *gpu_index, char *drm_path, size_t len)
-{
-   IntelXeCard cards[16];
-   int         count;
-
-   if (!pci_busid)
-   {
-      return 0;
-   }
-
-   count = CollectIntelXeCards(cards, (int)(sizeof(cards) / sizeof(cards[0])));
-   for (int i = 0; i < count; i++)
-   {
-      if (PciBusIdMatches(pci_busid, cards[i].pci_busid))
-      {
-         if (gpu_index)
-         {
-            *gpu_index = i;
-         }
-         if (drm_path && len > 0)
-         {
-            snprintf(drm_path, len, "%s", cards[i].drm_path);
-         }
-         return 1;
-      }
-   }
-
-   return 0;
-}
-
-static int
-GetIntelXeCardByOrdinal(int gpu_ordinal, char *drm_path, size_t len)
-{
-   IntelXeCard cards[16];
-   int         count;
-
-   if (gpu_ordinal < 0)
-   {
-      return 0;
-   }
-
-   count = CollectIntelXeCards(cards, (int)(sizeof(cards) / sizeof(cards[0])));
-   if (gpu_ordinal >= count)
-   {
-      return 0;
-   }
-
-   if (drm_path && len > 0)
-   {
-      snprintf(drm_path, len, "%s", cards[gpu_ordinal].drm_path);
-   }
-   return 1;
-}
-
-static int
-QueryIntelXeMemoryByBusId(const char *pci_busid, int *gpu_index, size_t *total,
-                          size_t *used)
-{
-   char drm_path[PATH_MAX];
-
-   if (!FindIntelXeCardByBusId(pci_busid, gpu_index, drm_path, sizeof(drm_path)))
-   {
-      return 0;
-   }
-
-   return QueryIntelXeMemoryFromDrmPath(drm_path, total, used);
-}
-
-static int
-QueryIntelXeMemoryByOrdinal(int gpu_ordinal, size_t *total, size_t *used)
-{
-   char drm_path[PATH_MAX];
-
-   if (!GetIntelXeCardByOrdinal(gpu_ordinal, drm_path, sizeof(drm_path)))
-   {
-      return 0;
-   }
-
-   return QueryIntelXeMemoryFromDrmPath(drm_path, total, used);
-}
-#endif
-
-static int
-RangeInBuffer(size_t offset, size_t length, size_t total)
-{
-   return offset <= total && length <= total - offset;
-}
-
-static int
-ReadFileBytes(const char *path, unsigned char **data, size_t *size)
-{
-   if (!path || !data || !size)
-   {
-      return 0;
-   }
-
-   int fd = open(path, O_RDONLY);
-   if (fd < 0)
-   {
-      return 0;
-   }
-
-   struct stat st;
-   if (fstat(fd, &st) != 0 || st.st_size <= 0)
-   {
-      close(fd);
-      return 0;
-   }
-
-   size_t         fsize = (size_t)st.st_size;
-   unsigned char *buf   = (unsigned char *)malloc(fsize);
-   if (!buf)
-   {
-      close(fd);
-      return 0;
-   }
-
-   size_t total = 0;
-   while (total < fsize)
-   {
-      ssize_t nread = read(fd, buf + total, fsize - total);
-      if (nread <= 0)
-      {
-         free(buf);
-         close(fd);
-         return 0;
-      }
-      total += (size_t)nread;
-   }
-
-   close(fd);
-   *data = buf;
-   *size = fsize;
-   return 1;
-}
-
-/* The ELF32 and ELF64 dynamic-section walks are structurally identical and
- * differ only in the header, section and dynamic-entry types, so one generator
- * macro defines both readers. Each appends every DT_NEEDED name it finds to
- * `entries` and returns zero on a malformed image or an allocation failure. */
-#define HYPREDRV_DEFINE_ELF_NEEDED_READER(_bits)                                         \
-   static int ReadElfNeeded##_bits(const unsigned char *file, size_t size,               \
-                                   char ***entries, int *count, int *capacity)           \
-   {                                                                                     \
-      const Elf##_bits##_Ehdr *ehdr   = (const Elf##_bits##_Ehdr *)file;                 \
-      const unsigned char     *shbase = NULL;                                            \
-      size_t                   shoff = 0, shtlen = 0;                                    \
-                                                                                         \
-      if (size < sizeof(Elf##_bits##_Ehdr))                                              \
-      {                                                                                  \
-         return 0;                                                                       \
-      }                                                                                  \
-      if (ehdr->e_shoff == 0 || ehdr->e_shnum == 0 ||                                    \
-          ehdr->e_shentsize < sizeof(Elf##_bits##_Shdr))                                 \
-      {                                                                                  \
-         return 0;                                                                       \
-      }                                                                                  \
-                                                                                         \
-      shoff  = (size_t)ehdr->e_shoff;                                                    \
-      shtlen = (size_t)ehdr->e_shnum * (size_t)ehdr->e_shentsize;                        \
-      if (!RangeInBuffer(shoff, shtlen, size))                                           \
-      {                                                                                  \
-         return 0;                                                                       \
-      }                                                                                  \
-                                                                                         \
-      shbase = file + shoff;                                                             \
-      for (int i = 0; i < (int)ehdr->e_shnum; i++)                                       \
-      {                                                                                  \
-         const Elf##_bits##_Shdr *sh =                                                   \
-            (const Elf##_bits##_Shdr *)(shbase + (size_t)i * (size_t)ehdr->e_shentsize); \
-         const Elf##_bits##_Shdr *str_sh      = NULL;                                    \
-         const unsigned char     *dyn_base    = NULL;                                    \
-         const char              *dynstr      = NULL;                                    \
-         size_t                   dyn_entsize = 0, dyn_count = 0, dynstr_sz = 0;         \
-                                                                                         \
-         if (sh->sh_type != SHT_DYNAMIC ||                                               \
-             !RangeInBuffer((size_t)sh->sh_offset, (size_t)sh->sh_size, size) ||         \
-             sh->sh_link >= ehdr->e_shnum)                                               \
-         {                                                                               \
-            continue;                                                                    \
-         }                                                                               \
-                                                                                         \
-         str_sh = (const Elf##_bits##_Shdr *)(shbase + (size_t)sh->sh_link *             \
-                                                          (size_t)ehdr->e_shentsize);    \
-         if (!RangeInBuffer((size_t)str_sh->sh_offset, (size_t)str_sh->sh_size, size))   \
-         {                                                                               \
-            continue;                                                                    \
-         }                                                                               \
-                                                                                         \
-         dyn_entsize =                                                                   \
-            sh->sh_entsize ? (size_t)sh->sh_entsize : sizeof(Elf##_bits##_Dyn);          \
-         if (dyn_entsize < sizeof(Elf##_bits##_Dyn))                                     \
-         {                                                                               \
-            continue;                                                                    \
-         }                                                                               \
-                                                                                         \
-         dyn_base  = file + (size_t)sh->sh_offset;                                       \
-         dynstr    = (const char *)(file + (size_t)str_sh->sh_offset);                   \
-         dyn_count = (size_t)sh->sh_size / dyn_entsize;                                  \
-         dynstr_sz = (size_t)str_sh->sh_size;                                            \
-                                                                                         \
-         for (size_t j = 0; j < dyn_count; j++)                                          \
-         {                                                                               \
-            const Elf##_bits##_Dyn *dyn =                                                \
-               (const Elf##_bits##_Dyn *)(dyn_base + j * dyn_entsize);                   \
-            size_t off = 0;                                                              \
-                                                                                         \
-            if (dyn->d_tag != DT_NEEDED)                                                 \
-            {                                                                            \
-               continue;                                                                 \
-            }                                                                            \
-            off = (size_t)dyn->d_un.d_val;                                               \
-            if (off >= dynstr_sz)                                                        \
-            {                                                                            \
-               continue;                                                                 \
-            }                                                                            \
-            if (!AppendUniqueString(entries, count, capacity, dynstr + off))             \
-            {                                                                            \
-               return 0;                                                                 \
-            }                                                                            \
-         }                                                                               \
-      }                                                                                  \
-                                                                                         \
-      return 1;                                                                          \
-   }
-
-HYPREDRV_DEFINE_ELF_NEEDED_READER(32)
-HYPREDRV_DEFINE_ELF_NEEDED_READER(64)
-
-#undef HYPREDRV_DEFINE_ELF_NEEDED_READER
-
-static int
-ReadElfNeededEntries(const char *path, char ***needed, int *needed_count)
-{
-   unsigned char *file     = NULL;
-   size_t         size     = 0;
-   char         **entries  = NULL;
-   int            count    = 0;
-   int            capacity = 0;
-   int            ok       = 0;
-
-   if (!needed || !needed_count)
-   {
-      return 0;
-   }
-
-   *needed       = NULL;
-   *needed_count = 0;
-
-   if (!ReadFileBytes(path, &file, &size))
-   {
-      return 0;
-   }
-
-   if (size < EI_NIDENT || memcmp(file, ELFMAG, SELFMAG) != 0)
-   {
-      goto cleanup;
-   }
-
-   if (file[EI_CLASS] == ELFCLASS64)
-   {
-      ok = ReadElfNeeded64(file, size, &entries, &count, &capacity);
-   }
-   else if (file[EI_CLASS] == ELFCLASS32)
-   {
-      ok = ReadElfNeeded32(file, size, &entries, &count, &capacity);
-   }
-
-   if (ok)
-   {
-      *needed       = entries;
-      *needed_count = count;
-      entries       = NULL;
-      count         = 0;
-   }
-
-cleanup:
-   free(file);
-   FreeStringArray(entries, count);
-   return ok;
-}
-
-static const char *
-ResolveNeededPath(const struct DynamicLibList *loaded, const char *needed)
-{
-   if (!loaded || !needed || !needed[0])
-   {
-      return NULL;
-   }
-
-   if (strchr(needed, '/'))
-   {
-      return access(needed, R_OK) == 0 ? needed : NULL;
-   }
-
-   for (int i = 0; i < loaded->count; i++)
-   {
-      if (strcmp(PathBasename(loaded->paths[i]), needed) == 0)
-      {
-         return loaded->paths[i];
-      }
-   }
-
-   return NULL;
-}
-
-static int
-FindOrAddDependencyNode(struct DependencyGraph *graph, const char *path)
-{
-   if (!graph || !path || !path[0])
-   {
-      return -1;
-   }
-
-   for (int i = 0; i < graph->count; i++)
-   {
-      if (strcmp(graph->nodes[i].path, path) == 0)
-      {
-         return i;
-      }
-   }
-
-   if (graph->count == graph->capacity)
-   {
-      int                    new_capacity = graph->capacity ? graph->capacity * 2 : 16;
-      struct DependencyNode *new_nodes    = (struct DependencyNode *)realloc(
-         graph->nodes, (size_t)new_capacity * sizeof(struct DependencyNode));
-      if (!new_nodes)
-      {
-         graph->failed = 1;
-         return -1;
-      }
-      graph->nodes    = new_nodes;
-      graph->capacity = new_capacity;
-   }
-
-   struct DependencyNode *node = &graph->nodes[graph->count];
-   memset(node, 0, sizeof(*node));
-   node->path = strdup(path);
-   if (!node->path)
-   {
-      graph->failed = 1;
-      return -1;
-   }
-
-   graph->count++;
-   return graph->count - 1;
-}
-
-static int
-LoadDependencyNode(struct DependencyGraph *graph, int node_index)
-{
-   if (!graph || node_index < 0 || node_index >= graph->count)
-   {
-      return 0;
-   }
-
-   struct DependencyNode *node = &graph->nodes[node_index];
-   if (node->parsed)
-   {
-      return node->parse_ok;
-   }
-
-   node->parsed   = 1;
-   node->parse_ok = ReadElfNeededEntries(node->path, &node->needed, &node->needed_count);
-   return node->parse_ok;
-}
-
-static int
-NodeIsInStack(const int *stack, int depth, int node_index)
-{
-   for (int i = 0; i < depth; i++)
-   {
-      if (stack[i] == node_index)
-      {
-         return 1;
-      }
-   }
-   return 0;
-}
-
-static void
-FreePrintedNodeSet(struct PrintedNodeSet *set)
-{
-   if (!set)
-   {
-      return;
-   }
-   free(set->flags);
-   set->flags    = NULL;
-   set->capacity = 0;
-}
-
-static int
-EnsurePrintedNodeCapacity(struct PrintedNodeSet *set, int required)
-{
-   if (!set || required <= 0)
-   {
-      return 0;
-   }
-
-   if (set->capacity >= required)
-   {
-      return 1;
-   }
-
-   int new_capacity = set->capacity ? set->capacity : 32;
-   while (new_capacity < required)
-   {
-      if (new_capacity > INT_MAX / 2)
-      {
-         return 0;
-      }
-      new_capacity *= 2;
-   }
-
-   int *new_flags =
-      (int *)realloc(set->flags, (size_t)new_capacity * sizeof(*set->flags));
-   if (!new_flags)
-   {
-      return 0;
-   }
-
-   memset(new_flags + set->capacity, 0,
-          (size_t)(new_capacity - set->capacity) * sizeof(*new_flags));
-   set->flags    = new_flags;
-   set->capacity = new_capacity;
-   return 1;
-}
-
-/* Snapshots the printable children of one node: unresolved names keep a -1 id,
- * resolved ones carry their graph index. Returns the number of lines gathered. */
-static int
-CollectDependencyLines(struct DependencyGraph *graph, const struct DynamicLibList *loaded,
-                       char **needed_entries, int needed_count, const int *stack,
-                       int depth, struct PrintedNodeSet *printed, const char **line_names,
-                       int *child_ids)
-{
-   int line_count = 0;
-
-   for (int i = 0; i < needed_count; i++)
-   {
-      const char *needed      = needed_entries[i];
-      const char *resolved    = ResolveNeededPath(loaded, needed);
-      int         child_index = 0;
-
-      if (!resolved)
-      {
-         line_names[line_count] = needed;
-         child_ids[line_count]  = -1;
-         line_count++;
-         continue;
-      }
-
-      child_index = FindOrAddDependencyNode(graph, resolved);
-      if (child_index < 0 || NodeIsInStack(stack, depth, child_index) ||
-          !EnsurePrintedNodeCapacity(printed, child_index + 1) ||
-          printed->flags[child_index])
-      {
-         continue;
-      }
-
-      line_names[line_count] = resolved;
-      child_ids[line_count]  = child_index;
-      line_count++;
-   }
-
-   return line_count;
-}
-
-/* A line is the last visible sibling when every later one has already been
- * printed elsewhere in the tree. */
-static int
-DependencyLineIsLast(const int *child_ids, const struct PrintedNodeSet *printed,
-                     int index, int line_count)
-{
-   for (int j = index + 1; j < line_count; j++)
-   {
-      if (child_ids[j] < 0 || !printed->flags[child_ids[j]])
-      {
-         return 0;
-      }
-   }
-
-   return 1;
-}
-
-static void PrintDependencySubtree(struct DependencyGraph      *graph,
-                                   const struct DynamicLibList *loaded, int node_index,
-                                   const char *prefix, int *stack, int depth,
-                                   struct PrintedNodeSet *printed);
-
-/* Prints one collected dependency line and, when it resolves to a node not yet
- * printed, recurses into that subtree. */
-static void
-PrintDependencyLine(struct DependencyGraph *graph, const struct DynamicLibList *loaded,
-                    const char *prefix, int *stack, int depth,
-                    struct PrintedNodeSet *printed, const char **line_names,
-                    const int *child_ids, int i, int line_count)
-{
-   char next_prefix[4096];
-   int  is_last = 0;
-   int  written = 0;
-
-   if (child_ids[i] >= 0 && printed->flags[child_ids[i]])
-   {
-      return;
-   }
-
-   is_last = DependencyLineIsLast(child_ids, printed, i, line_count);
-   printf("%s%s %s%s\n", prefix, is_last ? "`--" : "|--", line_names[i],
-          child_ids[i] >= 0 ? "" : " [unresolved]");
-
-   if (child_ids[i] < 0)
-   {
-      return;
-   }
-
-   printed->flags[child_ids[i]] = 1;
-
-   written = snprintf(next_prefix, sizeof(next_prefix), "%s%s", prefix,
-                      is_last ? "    " : "|   ");
-   if (written < 0 || (size_t)written >= sizeof(next_prefix))
-   {
-      return;
-   }
-
-   stack[depth] = child_ids[i];
-   PrintDependencySubtree(graph, loaded, child_ids[i], next_prefix, stack, depth + 1,
-                          printed);
-}
-
-static void
-PrintDependencySubtree(struct DependencyGraph *graph, const struct DynamicLibList *loaded,
-                       int node_index, const char *prefix, int *stack, int depth,
-                       struct PrintedNodeSet *printed)
-{
-   struct DependencyNode *node           = NULL;
-   char                 **needed_entries = NULL;
-   const char           **line_names     = NULL;
-   int                   *child_ids      = NULL;
-   int                    needed_count   = 0;
-   int                    line_count     = 0;
-
-   if (!graph || !loaded || !prefix || !stack || !printed || depth <= 0 || depth >= 256)
-   {
-      return;
-   }
-
-   if (!LoadDependencyNode(graph, node_index))
-   {
-      return;
-   }
-
-   node = &graph->nodes[node_index];
-   if (node->needed_count <= 0)
-   {
-      return;
-   }
-
-   /* Snapshot the current node's dependency list before the graph grows.
-    * FindOrAddDependencyNode() may realloc graph->nodes, which would invalidate
-    * the cached node pointer while we are still iterating this node's DT_NEEDED
-    * entries. */
-   needed_entries = node->needed;
-   needed_count   = node->needed_count;
-
-   line_names = (const char **)malloc((size_t)needed_count * sizeof(char *));
-   child_ids  = (int *)malloc((size_t)needed_count * sizeof(int));
-   if (!line_names || !child_ids)
-   {
-      free(line_names);
-      free(child_ids);
-      return;
-   }
-
-   line_count = CollectDependencyLines(graph, loaded, needed_entries, needed_count, stack,
-                                       depth, printed, line_names, child_ids);
-
-   for (int i = 0; i < line_count; i++)
-   {
-      PrintDependencyLine(graph, loaded, prefix, stack, depth, printed, line_names,
-                          child_ids, i, line_count);
-   }
-
-   free(line_names);
-   free(child_ids);
-}
-
-static void
-FreeDependencyGraph(struct DependencyGraph *graph)
-{
-   if (!graph)
-   {
-      return;
-   }
-
-   for (int i = 0; i < graph->count; i++)
-   {
-      struct DependencyNode *node = &graph->nodes[i];
-      free(node->path);
-      FreeStringArray(node->needed, node->needed_count);
-   }
-   free(graph->nodes);
-   graph->nodes    = NULL;
-   graph->count    = 0;
-   graph->capacity = 0;
-   graph->failed   = 0;
-}
-
-static int
-PrintDynamicLibrariesTree(void)
-{
-#if defined(HYPRE_USING_SYCL)
-   /* The ELF dependency tree walker is brittle with the oneAPI/UR/OpenCL loader
-    * stack used by SYCL builds. Fall back to the flat dl_iterate_phdr() listing,
-    * which is what the callers already use as their non-tree path. */
-   return 0;
-#else
-   struct DynamicLibList loaded = {0};
-   dl_iterate_phdr(CollectDynamicLibsCallback, &loaded);
-   if (loaded.failed)
-   {
-      FreeDynamicLibList(&loaded);
-      return 0;
-   }
-
-   char    exe[PATH_MAX] = "<main executable>";
-   ssize_t nread         = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-   if (nread <= 0)
-   {
-      FreeDynamicLibList(&loaded);
-      return 0;
-   }
-   exe[nread] = '\0';
-
-   struct DependencyGraph graph = {0};
-   int                    root  = FindOrAddDependencyNode(&graph, exe);
-   if (root < 0 || !LoadDependencyNode(&graph, root))
-   {
-      FreeDependencyGraph(&graph);
-      FreeDynamicLibList(&loaded);
-      return 0;
-   }
-
-   struct PrintedNodeSet printed = {0};
-   if (!EnsurePrintedNodeCapacity(&printed, root + 1))
-   {
-      FreeDependencyGraph(&graph);
-      FreeDynamicLibList(&loaded);
-      return 0;
-   }
-
-   printf("%s\n", exe);
-   printed.flags[root] = 1;
-   int stack[256]      = {root};
-   PrintDependencySubtree(&graph, &loaded, root, "", stack, 1, &printed);
-
-   FreePrintedNodeSet(&printed);
-   FreeDependencyGraph(&graph);
-   FreeDynamicLibList(&loaded);
-   return 1;
-#endif
-}
-
-#endif
-
-#ifndef HYPREDRV_HAVE_INTEL_XE_QUERY
-static int
-GetIntelXeCardByOrdinal(int gpu_ordinal, char *drm_path, size_t len)
-{
-   (void)gpu_ordinal;
-   (void)drm_path;
-   (void)len;
-   return 0;
-}
-
-static int HYPREDRV_MAYBE_UNUSED
-QueryIntelXeMemoryByBusId(const char *pci_busid, int *gpu_index, size_t *total,
-                          size_t *used)
-{
-   (void)pci_busid;
-   if (gpu_index)
-   {
-      *gpu_index = -1;
-   }
-   if (total)
-   {
-      *total = 0;
-   }
-   if (used)
-   {
-      *used = 0;
-   }
-   return 0;
-}
-
-static int
-QueryIntelXeMemoryByOrdinal(int gpu_ordinal, size_t *total, size_t *used)
-{
-   (void)gpu_ordinal;
-   if (total)
-   {
-      *total = 0;
-   }
-   if (used)
-   {
-      *used = 0;
+      const char *base = strrchr(info->dlpi_name, '/');
+      printf("   %s => %s (0x%lx)\n", base ? base + 1 : info->dlpi_name, info->dlpi_name,
+             (unsigned long)info->dlpi_addr);
    }
    return 0;
 }
 #endif
 
+static void
+PrintDynamicLibraries(void)
+{
+   printf("Dynamic Libraries Loaded\n------------------------\n");
 #ifdef __APPLE__
-static int
-QueryIntelClinfoMemoryByOrdinal(int gpu_ordinal, size_t *total)
-{
-   (void)gpu_ordinal;
-   if (total)
+   for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++)
    {
-      *total = 0;
-   }
-   return 0;
-}
-#endif
-
-/*--------------------------------------------------------------------------
- * PrintSystemInfo
- *--------------------------------------------------------------------------*/
-
-void
-hypredrv_PrintSystemInfo(MPI_Comm comm)
-{
-   int use_hwloc = 0;
-
-#ifdef HAVE_HWLOC
-   if (InitHwlocTopology() == 0)
-   {
-      use_hwloc = 1;
-   }
-#endif
-
-   if (use_hwloc)
-   {
-#ifdef HAVE_HWLOC
-      PrintSystemInfoHwloc(comm);
-#endif
-   }
-   else
-   {
-      PrintSystemInfoLegacy(comm);
-   }
-
-#ifdef HAVE_HWLOC
-   if (use_hwloc)
-   {
-      CleanupHwlocTopology();
-   }
-#endif
-}
-
-/*--------------------------------------------------------------------------
- * PrintSystemInfoLegacy
- *--------------------------------------------------------------------------*/
-
-/* Distinct hostnames across the gathered rank list give the node count. */
-static int
-CountUniqueHostnames(int nprocs, const char *allHostnames)
-{
-   int numNodes = 0;
-
-   for (int i = 0; i < nprocs; i++)
-   {
-      int isUnique = 1;
-      for (int j = 0; j < i; j++)
-      {
-         if (strncmp(&allHostnames[i * HYPRE_MAX_HOSTNAME],
-                     &allHostnames[j * HYPRE_MAX_HOSTNAME], HYPRE_MAX_HOSTNAME) == 0)
-         {
-            isUnique = 0;
-            break;
-         }
-      }
-      if (isUnique)
-      {
-         numNodes++;
-      }
-   }
-
-   return numNodes;
-}
-
-/* Gathers every rank's hostname into a freshly allocated nprocs-sized table.
- * The allocation outcome is agreed collectively, so a single failing rank never
- * leaves its peers blocked in the Allgather. Returns zero when the gather was
- * abandoned, in which case *allHostnames_out is left untouched. */
-static int
-GatherAllHostnames(MPI_Comm comm, int nprocs, char **allHostnames_out)
-{
-   char  hostname[HYPRE_MAX_HOSTNAME];
-   char *allHostnames  = NULL;
-   int   host_alloc_ok = 0;
-
-   /* POSIX may leave the buffer unterminated if the hostname is too long, so
-    * zero-fill and force a terminator. */
-   memset(hostname, 0, sizeof(hostname));
-   if (gethostname(hostname, sizeof(hostname)) != 0)
-   {
-      hostname[0] = '\0';
-   }
-   hostname[sizeof(hostname) - 1] = '\0';
-
-   if (nprocs > 0)
-   {
-      allHostnames = (char *)malloc((size_t)nprocs * HYPRE_MAX_HOSTNAME);
-   }
-   host_alloc_ok = allHostnames ? 1 : 0;
-   MPI_Allreduce(MPI_IN_PLACE, &host_alloc_ok, 1, MPI_INT, MPI_MIN, comm);
-   if (!host_alloc_ok)
-   {
-      free(allHostnames);
-      return 0;
-   }
-
-   MPI_Allgather(hostname, HYPRE_MAX_HOSTNAME, MPI_CHAR, allHostnames, HYPRE_MAX_HOSTNAME,
-                 MPI_CHAR, comm);
-   *allHostnames_out = allHostnames;
-
-   return 1;
-}
-
-/* Fills the per-package CPU model strings and the package/thread counts. */
-#ifndef __APPLE__
-static void
-DetectCpuModelsFromLscpu(int *numPhysicalCPUs_out, char cpuModels[8][256])
-{
-   int  numPhysicalCPUs = 0;
-   char lscpu_path[PATH_MAX];
-   char lscpu_model[sizeof(cpuModels[0])] = {0};
-   if (FindExecutableInPath("lscpu", lscpu_path, sizeof(lscpu_path)) &&
-       ParseLscpuFallback(lscpu_path, &numPhysicalCPUs, lscpu_model,
-                          sizeof(lscpu_model)) &&
-       lscpu_model[0] != '\0')
-   {
-      int fill_count = (numPhysicalCPUs < 8) ? numPhysicalCPUs : 8;
-      for (int i = 0; i < fill_count; i++)
-      {
-         snprintf(cpuModels[i], sizeof(cpuModels[i]), "%s", lscpu_model);
-      }
-   }
-   *numPhysicalCPUs_out = numPhysicalCPUs;
-}
-
-/* Parses /proc/cpuinfo for the per-package model strings and physical socket count. */
-static void
-DetectCpuModelsFromProcInfo(FILE *fp, char *buffer, size_t buffer_size,
-                            int *numPhysicalCPUs_out, char cpuModels[8][256])
-{
-   int physicalCPUSeen = 0;
-   int numPhysicalCPUs = 0;
-
-   if (buffer_size == 0 || buffer_size > (size_t)INT_MAX)
-   {
-      fclose(fp);
-      return;
-   }
-
-   while (fgets(buffer, (int)buffer_size, fp))
-   {
-      if (strncmp(buffer, "physical id", 11) == 0)
-      {
-         const char *colon = strchr(buffer, ':');
-         if (!colon)
-         {
-            continue;
-         }
-         int physicalID = atoi(colon + 1);
-         if (physicalID >= 0 && physicalID < 8)
-         {
-            unsigned long long mask = 1ULL << (unsigned)physicalID;
-            if (!((unsigned long long)physicalCPUSeen & mask))
-            {
-               physicalCPUSeen = (int)((unsigned long long)physicalCPUSeen | mask);
-               numPhysicalCPUs++;
-            }
-         }
-      }
-
-      if (strncmp(buffer, "model name", 10) == 0)
-      {
-         int physicalID = numPhysicalCPUs - 1;
-         if (physicalID >= 0 && physicalID < 8)
-         {
-            const char *colon = strchr(buffer, ':');
-            if (!colon)
-            {
-               continue;
-            }
-            const char *model = colon + 1;
-            while (*model == ' ')
-            {
-               model++;
-            }
-            strncpy(cpuModels[physicalID], model, sizeof(cpuModels[physicalID]) - 1);
-            cpuModels[physicalID][sizeof(cpuModels[physicalID]) - 1] = '\0';
-         }
-      }
-   }
-   fclose(fp);
-
-   if (numPhysicalCPUs == 0)
-   {
-      DetectCpuModelsFromLscpu(&numPhysicalCPUs, cpuModels);
-   }
-
-   *numPhysicalCPUs_out = numPhysicalCPUs;
-}
-#endif
-
-static void
-DetectCpuModels(int *numPhysicalCPUs_out, int *numCPUs_out, char cpuModels[8][256])
-{
-   int numPhysicalCPUs = 0;
-   int numCPUs         = 0;
-
-#ifdef __APPLE__
-   size_t msize = sizeof(numCPUs);
-   sysctlbyname("hw.ncpu", &numCPUs, &msize, NULL, 0);
-
-   msize = sizeof(numPhysicalCPUs);
-   sysctlbyname("hw.packages", &numPhysicalCPUs, &msize, NULL, 0);
-
-   /* Clamp to the fixed cpuModels capacity to avoid a stack overflow when the
-    * system reports more than 8 packages. */
-   for (int i = 0; i < numPhysicalCPUs && i < 8; i++)
-   {
-      msize = sizeof(cpuModels[i]);
-      sysctlbyname("machdep.cpu.brand_string", &cpuModels[i], &msize, NULL, 0);
+      const char *name = _dyld_get_image_name(i), *base = strrchr(name, '/');
+      printf("   %s => %s (0x%lx)\n", base ? base + 1 : name, name,
+             (unsigned long)_dyld_get_image_header(i));
    }
 #else
-   char  buffer[32768];
-   FILE *fp = fopen("/proc/cpuinfo", "r");
-   if (fp != NULL)
-   {
-      DetectCpuModelsFromProcInfo(fp, buffer, sizeof(buffer), &numPhysicalCPUs,
-                                  cpuModels);
-   }
-
-   numCPUs = (int)sysconf(_SC_NPROCESSORS_ONLN);
-#endif
-
-   *numPhysicalCPUs_out = numPhysicalCPUs;
-   *numCPUs_out         = numCPUs;
-}
-
-/* Enumerates GPU models via lspci, falling back to nvidia-smi. */
-static void
-PrintDiscoveredGpuModels(void)
-{
-#ifndef __APPLE__
-   int  gcount = 0;
-   char gpuInfo[256];
-   char lspci_path[PATH_MAX];
-   if (FindExecutableInPath("lspci", lspci_path, sizeof(lspci_path)))
-   {
-      char  lspci_output[32768];
-      char *line    = NULL;
-      char *saveptr = NULL;
-      char *argv[]  = {lspci_path, NULL};
-      if (RunCommandCapture(lspci_path, argv, 1, lspci_output, sizeof(lspci_output)))
-      {
-         line = strtok_r(lspci_output, "\n", &saveptr);
-         while (line)
-         {
-            if ((strcasestr(line, "vga") || strcasestr(line, "3d") ||
-                 strcasestr(line, "2d") || strcasestr(line, "display") ||
-                 strcasestr(line, "accel")) &&
-                ParseGpuControllerLine(line, gpuInfo, sizeof(gpuInfo)))
-            {
-               printf("GPU Model #%d          : %s\n", gcount++, gpuInfo);
-            }
-            line = strtok_r(NULL, "\n", &saveptr);
-         }
-      }
-   }
-   else
-   {
-      char nvidia_path[PATH_MAX];
-      if (FindExecutableInPath("nvidia-smi", nvidia_path, sizeof(nvidia_path)))
-      {
-         char  nvidia_output[32768];
-         char *line    = NULL;
-         char *saveptr = NULL;
-         char *argv[]  = {nvidia_path, "--query-gpu=name", "--format=csv,noheader", NULL};
-         if (RunCommandCapture(nvidia_path, argv, 1, nvidia_output,
-                               sizeof(nvidia_output)))
-         {
-            line = strtok_r(nvidia_output, "\n", &saveptr);
-            while (line)
-            {
-               hypredrv_TrimTrailingWhitespace(line);
-               if (line[0] != '\0')
-               {
-                  printf("GPU Model #%d          : %s\n", gcount++, line);
-               }
-               line = strtok_r(NULL, "\n", &saveptr);
-            }
-         }
-      }
-   }
-#endif
-}
-
-/* Legacy system-information report, section 1: CPU packages, core counts and
- * discovered GPU models. */
-static void
-PrintLegacyCpuSection(int nprocs, const char *allHostnames)
-{
-   /* CPU packages, threads and per-package model strings. */
-   int  numPhysicalCPUs   = 0;
-   int  numCPUs           = 0;
-   char cpuModels[8][256] = {{0}};
-
-   /* Count unique hostnames */
-   int numNodes = CountUniqueHostnames(nprocs, allHostnames);
-
-   DetectCpuModels(&numPhysicalCPUs, &numCPUs, cpuModels);
-   printf("Processing Units\n");
-   printf("-----------------\n");
-   printf("Number of Nodes       : %d\n", numNodes);
-   printf("Number of Processors  : %d\n", numPhysicalCPUs);
-   printf("Number of CPU threads : %d\n", numCPUs);
-   printf("Tot. # of Processors  : %lld\n",
-          (long long)numNodes * (long long)numPhysicalCPUs);
-   printf("Tot. # of CPU threads : %lld\n", (long long)numNodes * (long long)numCPUs);
-   for (int i = 0; i < ((numPhysicalCPUs < 8) ? numPhysicalCPUs : 8); i++)
-   {
-      printf("CPU Model #%d          : %s\n", i, cpuModels[i]);
-   }
-
-   PrintDiscoveredGpuModels();
-   printf("\n");
-}
-
-/* Per-vendor GPU memory reporting for the legacy system-information report.
- * Each probe is best effort: a missing vendor tool simply prints nothing. */
-static void
-PrintNvidiaGpuMemory(double mib_to_gib)
-{
-   int    gcount = 0;
-   size_t total = 0, used = 0;
-   /* NVIDIA GPU Memory Information */
-   {
-      char nvidia_path[PATH_MAX];
-      if (FindExecutableInPath("nvidia-smi", nvidia_path, sizeof(nvidia_path)))
-      {
-         char  nvidia_output[32768];
-         char *line    = NULL;
-         char *saveptr = NULL;
-
-         {
-            char *argv[] = {nvidia_path, "--query-gpu=memory.total,memory.used",
-                            "--format=csv,noheader,nounits", NULL};
-            if (RunCommandCapture(nvidia_path, argv, 1, nvidia_output,
-                                  sizeof(nvidia_output)))
-            {
-               gcount = 0;
-               line   = strtok_r(nvidia_output, "\n", &saveptr);
-               while (line)
-               {
-                  int gpu_index = -1;
-                  if (sscanf(line, "%zu, %zu", &total, &used) == 2)
-                  {
-                     gpu_index = gcount++;
-                     printf("GPU RAM NVIDIA #%d     : %6.2f / %6.2f  (%5.2f %%) GiB\n",
-                            gpu_index, (double)used / mib_to_gib,
-                            (double)total / mib_to_gib,
-                            100.0 * (double)used / (double)total);
-                  }
-                  line = strtok_r(NULL, "\n", &saveptr);
-               }
-            }
-         }
-      }
-   }
-}
-
-#if defined(__linux__)
-typedef struct
-{
-   char               pci_busid[20];
-   unsigned long long total, used;
-} AmdVramInfo;
-
-static int
-CompareAmdVramByBusId(const void *a, const void *b)
-{
-   return strcmp(((const AmdVramInfo *)a)->pci_busid,
-                 ((const AmdVramInfo *)b)->pci_busid);
-}
-
-static int
-ReadSysfsUll(const char *path, unsigned long long *value)
-{
-   FILE *fp = fopen(path, "r");
-   int   ok = fp && fscanf(fp, "%llu", value) == 1;
-   if (fp)
-   {
-      fclose(fp);
-   }
-   return ok;
-}
-
-/* Prints AMD GPU memory from the amdgpu sysfs counters (what amd-smi reports),
- * numbering GPUs in PCI bus order like amd-smi. Returns the number printed. */
-static int
-PrintAmdGpuMemorySysfs(double bytes_to_gib)
-{
-   AmdVramInfo    gpus[16];
-   int            count = 0;
-   DIR           *dir   = opendir("/sys/class/drm");
-   struct dirent *entry = NULL;
-
-   if (!dir)
-   {
-      return 0;
-   }
-   while ((entry = readdir(dir)) != NULL && count < (int)(sizeof(gpus) / sizeof(gpus[0])))
-   {
-      int  card_number = -1;
-      char trailing    = '\0';
-      char path[PATH_MAX];
-      char driver[32];
-
-      if (sscanf(entry->d_name, "card%d%c", &card_number, &trailing) != 1)
-      {
-         continue;
-      }
-      snprintf(path, sizeof(path), "/sys/class/drm/%s/device/uevent", entry->d_name);
-      if (!ReadUeventValue(path, "DRIVER", driver, sizeof(driver)) ||
-          strcmp(driver, "amdgpu") != 0 ||
-          !ReadUeventValue(path, "PCI_SLOT_NAME", gpus[count].pci_busid,
-                           sizeof(gpus[count].pci_busid)))
-      {
-         continue;
-      }
-      snprintf(path, sizeof(path), "/sys/class/drm/%s/device/mem_info_vram_total",
-               entry->d_name);
-      if (!ReadSysfsUll(path, &gpus[count].total) || gpus[count].total == 0)
-      {
-         continue;
-      }
-      snprintf(path, sizeof(path), "/sys/class/drm/%s/device/mem_info_vram_used",
-               entry->d_name);
-      if (!ReadSysfsUll(path, &gpus[count].used))
-      {
-         continue;
-      }
-      count++;
-   }
-   closedir(dir);
-
-   qsort(gpus, (size_t)count, sizeof(gpus[0]), CompareAmdVramByBusId);
-   for (int i = 0; i < count; i++)
-   {
-      printf("GPU RAM AMD #%d        : %6.2f / %6.2f  (%5.2f %%) GiB\n", i,
-             (double)gpus[i].used / bytes_to_gib, (double)gpus[i].total / bytes_to_gib,
-             100.0 * (double)gpus[i].used / (double)gpus[i].total);
-   }
-   return count;
-}
-#endif
-
-static void
-ReadAmdVramBytes(const char *field, size_t *bytes)
-{
-   const char *value = strstr(field, "\"value\"");
-   if (!value)
-   {
-      return;
-   }
-   value = strchr(value, ':');
-   if (value)
-   {
-      *bytes = strtoull(value + 1, NULL, 10) * 1024 * 1024;
-   }
-}
-
-static void
-PrintAmdGpuMemory(double bytes_to_gib)
-{
-   int    gcount = 0;
-   size_t total = 0, used = 0;
-#if defined(__linux__)
-   /* The amdgpu sysfs counters avoid a slow amd-smi (Python) run. */
-   if (PrintAmdGpuMemorySysfs(bytes_to_gib) > 0)
-   {
-      return;
-   }
-#endif
-   /* AMD GPU Memory Information */
-   {
-      char amd_path[PATH_MAX];
-      if (FindExecutableInPath("amd-smi", amd_path, sizeof(amd_path)))
-      {
-         char  json_output[32768];
-         char *argv[] = {amd_path, "metric", "-m", "--json", NULL};
-         if (RunCommandCapture(amd_path, argv, 1, json_output, sizeof(json_output)))
-         {
-            // Parse amd-smi JSON format for all GPUs
-            const char *total_vram_str = "\"total_vram\"";
-            const char *used_vram_str  = "\"used_vram\"";
-            const char *ptr            = json_output;
-
-            while ((ptr = strstr(ptr, "\"gpu\"")) != NULL)
-            {
-               // Find GPU index
-               int gpu_index = -1;
-               ptr           = strchr(ptr, ':');
-               if (ptr)
-               {
-                  ptr++;
-                  while (*ptr == ' ') ptr++;
-                  {
-                     char *endptr;
-                     gpu_index = (int)strtol(ptr, &endptr, 10);
-                     ptr       = endptr;
-                  }
-
-                  // Find total_vram for this GPU
-                  const char *gpu_start = ptr;
-                  const char *total_ptr = strstr(gpu_start, total_vram_str);
-                  const char *used_ptr  = strstr(gpu_start, used_vram_str);
-
-                  if (total_ptr && used_ptr)
-                  {
-                     ReadAmdVramBytes(total_ptr, &total);
-                     ReadAmdVramBytes(used_ptr, &used);
-
-                     if (total > 0)
-                     {
-                        printf("GPU RAM AMD #%d        : %6.2f / %6.2f  (%5.2f %%) GiB\n",
-                               gpu_index >= 0 ? gpu_index : gcount,
-                               (double)used / bytes_to_gib, (double)total / bytes_to_gib,
-                               100.0 * (double)used / (double)total);
-                        gcount++;
-                     }
-                  }
-               }
-
-               // Move to next GPU entry (stop on a "gpu" key without a value)
-               if (!ptr) break;
-               ptr = strstr(ptr, "}");
-               if (ptr) ptr++;
-               else break;
-            }
-         }
-      }
-   }
-}
-
-static void
-PrintIntelGpuMemory(double bytes_to_gib)
-{
-   size_t total = 0, used = 0;
-   /* Intel GPU Memory Information */
-   {
-      int intel_index = 0;
-      while (GetIntelXeCardByOrdinal(intel_index, NULL, 0))
-      {
-         if (QueryIntelXeMemoryByOrdinal(intel_index, &total, &used))
-         {
-            printf("GPU RAM Intel #%d      : %6.2f / %6.2f  (%5.2f %%) GiB\n",
-                   intel_index, (double)used / bytes_to_gib, (double)total / bytes_to_gib,
-                   100.0 * (double)used / (double)total);
-         }
-         else if (QueryIntelClinfoMemoryByOrdinal(intel_index, &total))
-         {
-            printf("GPU RAM Intel #%d      :    n/a / %6.2f  (  n/a ) GiB\n", intel_index,
-                   (double)total / bytes_to_gib);
-         }
-         else
-         {
-            break;
-         }
-         intel_index++;
-      }
-
-      if (intel_index == 0)
-      {
-         while (QueryIntelClinfoMemoryByOrdinal(intel_index, &total))
-         {
-            printf("GPU RAM Intel #%d      :    n/a / %6.2f  (  n/a ) GiB\n", intel_index,
-                   (double)total / bytes_to_gib);
-            intel_index++;
-         }
-      }
-   }
-}
-
-/* Per-rank accelerator binding strings gathered on rank 0. */
-static void
-PrintAcceleratorBinding(const char *gpuBindingAll, int nprocs)
-{
-   printf("Accelerator Binding (per rank)\n");
-   printf("-------------------------------\n");
-   for (int r = 0; r < nprocs; r++)
-   {
-      printf("Rank %-3d              : %s\n", r,
-             gpuBindingAll + (size_t)r * HYPRE_MAX_GPU_BINDING);
-   }
-}
-
-/* Legacy system-information report, section 2: host and accelerator memory. */
-static void
-PrintLegacyMemorySection(int nprocs, double bytes_to_gib, double mib_to_gib,
-                         const char *gpuBindingAll)
-{
-   // 2. Memory available and used
-   printf("Memory Information\n");
-   printf("------------------\n");
-   PrintCpuMemoryInformation(bytes_to_gib);
-
-   PrintNvidiaGpuMemory(mib_to_gib);
-
-   PrintAmdGpuMemory(bytes_to_gib);
-
-   PrintIntelGpuMemory(bytes_to_gib);
-
-#ifndef __APPLE__
-   PrintLinuxNumaInformation(bytes_to_gib);
-   PrintNetworkInformation();
-   PrintAcceleratorRuntimeInformation();
-#endif
-
-   if (gpuBindingAll)
-   {
-      PrintAcceleratorBinding(gpuBindingAll, nprocs);
-   }
-}
-
-/* Operating system identity (shared by the legacy and hwloc reports). */
-static void
-PrintOsSection(void)
-{
-   printf("Operating System\n");
-   printf("-----------------\n");
-   struct utsname sysinfo;
-   if (uname(&sysinfo) == 0)
-   {
-      printf("System Name           : %s\n", sysinfo.sysname);
-      printf("Node Name             : %s\n", sysinfo.nodename);
-      printf("Release               : %s\n", sysinfo.release);
-      printf("Version               : %s\n", sysinfo.version);
-      printf("Machine Architecture  : %s\n\n", sysinfo.machine);
-   }
-}
-
-/* Current working directory (shared by the legacy and hwloc reports). */
-static void
-PrintCwdSection(void)
-{
-   printf("Current Working Directory\n");
-   printf("--------------------------\n");
-   char cwd[4096];
-   if (getcwd(cwd, sizeof(cwd)) != NULL)
-   {
-      printf("%s\n\n", cwd);
-   }
-}
-
-/* Loaded dynamic libraries (shared by the legacy and hwloc reports). */
-static void
-PrintDynamicLibrariesSection(void)
-{
-   printf("Dynamic Libraries Loaded\n");
-   printf("------------------------\n");
-#ifdef __APPLE__
-   uint32_t dcount = _dyld_image_count();
-   for (uint32_t i = 0; i < dcount; i++)
-   {
-      const char               *name     = _dyld_get_image_name(i);
-      const struct mach_header *header   = _dyld_get_image_header(i);
-      const char               *filename = strrchr(name, '/');
-
-      filename = filename ? filename + 1 : name;
-      printf("   %s => %s (0x%lx)\n", filename, name, (unsigned long)header);
-   }
-#else
-   if (!PrintDynamicLibrariesTree())
-   {
-      dl_iterate_phdr(hypredrv_dlpi_callback, NULL);
-   }
+   dl_iterate_phdr(DlpiCallback, NULL);
 #endif
    printf("\n");
 }
 
-/* Gather per-rank GPU binding strings onto rank 0; returns NULL on failure or non-root.
- */
-static char *
-GatherGpuBindings(MPI_Comm comm, int myid, int nprocs)
-{
-   char  gpuBindingLocal[HYPRE_MAX_GPU_BINDING];
-   char *gpuBindingAll = NULL;
-
-   BuildGpuBindingString(gpuBindingLocal, sizeof(gpuBindingLocal));
-   if (!myid && nprocs > 0)
-   {
-      gpuBindingAll = (char *)malloc((size_t)nprocs * HYPRE_MAX_GPU_BINDING);
-   }
-
-   /* Agree on root allocation success before MPI_Gather; a NULL recvbuf on the
-    * root is erroneous per the MPI standard. */
-   int gather_ok = (myid || gpuBindingAll) ? 1 : 0;
-   MPI_Allreduce(MPI_IN_PLACE, &gather_ok, 1, MPI_INT, MPI_MIN, comm);
-   if (!gather_ok)
-   {
-      free(gpuBindingAll);
-      return NULL;
-   }
-
-   MPI_Gather(gpuBindingLocal, HYPRE_MAX_GPU_BINDING, MPI_CHAR, gpuBindingAll,
-              HYPRE_MAX_GPU_BINDING, MPI_CHAR, 0, comm);
-   return gpuBindingAll;
-}
-
 static void
-PrintRunningInfo(int nprocs)
+PrintMpiAndThreading(void)
 {
-   printf("Running on %d MPI rank%s\n", nprocs, nprocs > 1 ? "s" : "");
-
-#if defined(HYPRE_USING_OPENMP) && defined(_OPENMP)
-   int num_threads = omp_get_max_threads();
-   printf("Running on %d OpenMP thread%s per MPI rank\n", num_threads,
-          num_threads > 1 ? "s" : "");
-#endif
-}
-
-static void
-PrintSystemInfoLegacy(MPI_Comm comm)
-{
-   int    myid = 0, nprocs = 0;
-   double bytes_to_gib = (double)(1 << 30);
-   double mib_to_gib   = (double)(1 << 10);
-
-   MPI_Comm_rank(comm, &myid);
-   MPI_Comm_size(comm, &nprocs);
-
-   /* Gather hostnames on all ranks (needed for unique counts, avoids huge stack VLAs) */
-   char *allHostnames = NULL;
-   if (!GatherAllHostnames(comm, nprocs, &allHostnames))
-   {
-      return;
-   }
-
-   char *gpuBindingAll = GatherGpuBindings(comm, myid, nprocs);
-
-   if (!myid)
-   {
-      printf("================================== System Information "
-             "=================================\n\n");
-
-      PrintLegacyCpuSection(nprocs, allHostnames);
-
-      PrintLegacyMemorySection(nprocs, bytes_to_gib, mib_to_gib, gpuBindingAll);
-
-      printf("\n");
-      PrintOsSection();
-
-      PrintCompilationInfo();
-
-      PrintCwdSection();
-
-      PrintDynamicLibrariesSection();
-
-      PrintMpiRuntimeInformation(comm);
-      PrintThreadingEnvironmentInformation();
-#ifndef __APPLE__
-      PrintLinuxKernelTuningInformation();
-#endif
-
-      printf("\n================================== System Information "
-             "=================================\n\n");
-      PrintRunningInfo(nprocs);
-   }
-
-   free(allHostnames);
-   free(gpuBindingAll);
-}
-
-static void
-BuildGpuBindingString(char *buffer, size_t len)
-{
-   struct BindingVar
-   {
-      const char *label;
-      const char *env;
-   };
-   static const struct BindingVar vars[] = {
-      {"CUDA", "CUDA_VISIBLE_DEVICES"}, {"HIP", "HIP_VISIBLE_DEVICES"},
-      {"ROCR", "ROCR_VISIBLE_DEVICES"}, {"ONEAPI", "ONEAPI_DEVICE_SELECTOR"},
-      {"ZE", "ZE_AFFINITY_MASK"},       {"SYCL", "SYCL_DEVICE_FILTER"}};
-
-   if (!buffer || len == 0)
-   {
-      return;
-   }
-
-   buffer[0] = '\0';
-   for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); i++)
-   {
-      const char *value = getenv(vars[i].env);
-      if (!value || !value[0])
-      {
-         continue;
-      }
-
-      size_t used = strlen(buffer);
-      if (used >= len - 1)
-      {
-         break;
-      }
-      int written = snprintf(buffer + used, len - used, "%s%s=%s", used ? ", " : "",
-                             vars[i].label, value);
-      if (written < 0)
-      {
-         break;
-      }
-   }
-
-   if (buffer[0] == '\0')
-   {
-      strncpy(buffer, "unset", len - 1);
-      buffer[len - 1] = '\0';
-   }
-}
-
-static void
-PrintMpiRuntimeInformation(MPI_Comm comm)
-{
-   int myid = 0;
-   MPI_Comm_rank(comm, &myid);
-   if (myid)
-   {
-      return;
-   }
-
-   printf("MPI Runtime Information\n");
-   printf("------------------------\n");
-
-   int mpi_major = 0;
-   int mpi_minor = 0;
-   if (MPI_Get_version(&mpi_major, &mpi_minor) == MPI_SUCCESS)
-   {
-      printf("MPI Standard          : %d.%d\n", mpi_major, mpi_minor);
-   }
-
-   char lib_version[MPI_MAX_LIBRARY_VERSION_STRING + 1];
-   int  lib_len = 0;
-   if (MPI_Get_library_version(lib_version, &lib_len) == MPI_SUCCESS)
-   {
-      if (lib_len < 0)
-      {
-         lib_len = 0;
-      }
-      if ((size_t)lib_len >= sizeof(lib_version))
-      {
-         lib_len = (int)(sizeof(lib_version) - 1);
-      }
-      lib_version[lib_len]                      = '\0';
-      lib_version[strcspn(lib_version, "\r\n")] = '\0';
-      hypredrv_NormalizeWhitespace(lib_version);
-      if (lib_version[0])
-      {
-         printf("MPI Implementation    : %s\n", lib_version);
-      }
-   }
-
-   char processor[MPI_MAX_PROCESSOR_NAME + 1];
-   int  processor_len = 0;
-   if (MPI_Get_processor_name(processor, &processor_len) == MPI_SUCCESS)
-   {
-      if (processor_len < 0)
-      {
-         processor_len = 0;
-      }
-      if ((size_t)processor_len >= sizeof(processor))
-      {
-         processor_len = (int)(sizeof(processor) - 1);
-      }
-      processor[processor_len] = '\0';
-      printf("Rank 0 Processor Name : %s\n", processor);
-   }
-   printf("\n");
-}
-
-static void
-PrintCpuMemoryInformation(double bytes_to_gib)
-{
-#ifdef __APPLE__
-   size_t mem_total = 0, mem_used = 0;
-   size_t memSizeLen = sizeof(mem_total);
-   sysctlbyname("hw.memsize", &mem_total, &memSizeLen, NULL, 0);
-
-   mach_msg_type_number_t count  = HOST_VM_INFO_COUNT;
-   vm_statistics_data_t   vmstat = {0};
-   if (host_statistics(mach_host_self(), HOST_VM_INFO, (host_info_t)&vmstat, &count) ==
-       KERN_SUCCESS)
-   {
-      long   page_size  = sysconf(_SC_PAGESIZE);
-      size_t free_bytes = 0;
-      if (page_size > 0)
-      {
-         free_bytes = (size_t)vmstat.free_count * (size_t)page_size;
-      }
-      mem_used = (free_bytes < mem_total) ? mem_total - free_bytes : 0;
-
-      printf("CPU RAM used          : %6.2f / %6.2f  (%5.2f %%) GiB\n",
-             (double)mem_used / bytes_to_gib, (double)mem_total / bytes_to_gib,
-             100.0 * (double)mem_used / (double)mem_total);
-   }
-#else
-   unsigned long long mem_total_kb     = 0;
-   unsigned long long mem_available_kb = 0;
-
-   if (ReadUllFromProcMeminfo("MemTotal", &mem_total_kb) &&
-       ReadUllFromProcMeminfo("MemAvailable", &mem_available_kb) &&
-       mem_total_kb >= mem_available_kb)
-   {
-      double mem_total_gib     = (double)mem_total_kb * 1024.0 / bytes_to_gib;
-      double mem_available_gib = (double)mem_available_kb * 1024.0 / bytes_to_gib;
-      double mem_used_gib      = mem_total_gib - mem_available_gib;
-
-      printf("CPU RAM used          : %6.2f / %6.2f  (%5.2f %%) GiB\n", mem_used_gib,
-             mem_total_gib, 100.0 * mem_used_gib / mem_total_gib);
-   }
-   else
-   {
-      struct sysinfo info;
-      if (sysinfo(&info) == 0)
-      {
-         double mem_total_gib     = (double)info.totalram * info.mem_unit / bytes_to_gib;
-         double mem_available_gib = (double)info.freeram * info.mem_unit / bytes_to_gib;
-         double mem_used_gib      = mem_total_gib - mem_available_gib;
-
-         printf("CPU RAM used          : %6.2f / %6.2f  (%5.2f %%) GiB\n", mem_used_gib,
-                mem_total_gib, 100.0 * mem_used_gib / mem_total_gib);
-      }
-   }
-#endif
-}
-
-static void
-PrintThreadingEnvironmentInformation(void)
-{
-   struct ThreadEnvVar
-   {
-      const char *label;
-      const char *name;
-   };
-
-   static const struct ThreadEnvVar vars[] = {
-      {"OMP_NUM_THREADS", "OMP_NUM_THREADS"}, {"OMP_PROC_BIND", "OMP_PROC_BIND"},
-      {"OMP_PLACES", "OMP_PLACES"},           {"OMP_SCHEDULE", "OMP_SCHEDULE"},
-      {"KMP_AFFINITY", "KMP_AFFINITY"},       {"GOMP_CPU_AFFINITY", "GOMP_CPU_AFFINITY"},
-   };
-
-   printf("Threading Environment\n");
-   printf("----------------------\n");
+   printf("MPI Runtime Information\n------------------------\n");
+   int  major = 0, minor = 0, len = 0;
+   char ver[MPI_MAX_LIBRARY_VERSION_STRING + 1], proc[MPI_MAX_PROCESSOR_NAME + 1];
+   MPI_Get_version(&major, &minor);
+   printf("MPI Standard          : %d.%d\n", major, minor);
+   MPI_Get_library_version(ver, &len);
+   ver[strcspn(ver, "\r\n")] = '\0';
+   hypredrv_NormalizeWhitespace(ver);
+   if (ver[0]) printf("MPI Implementation    : %s\n", ver);
+   MPI_Get_processor_name(proc, &len);
+   printf("Rank 0 Processor Name : %s\n", proc);
+   static const char *const k_vars[] = {"OMP_NUM_THREADS", "OMP_PROC_BIND",
+                                        "OMP_PLACES",      "OMP_SCHEDULE",
+                                        "KMP_AFFINITY",    "GOMP_CPU_AFFINITY"};
+   printf("\nThreading Environment\n----------------------\n");
 #if defined(HYPRE_USING_OPENMP) && defined(_OPENMP)
    printf("OpenMP max threads    : %d\n", omp_get_max_threads());
 #else
    printf("OpenMP max threads    : not available (OpenMP disabled)\n");
 #endif
-
-   int printed_env = 0;
-   for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); i++)
+   bool any = false;
+   for (size_t i = 0; i < ARRAY_SIZE(k_vars); i++)
    {
-      const char *value = getenv(vars[i].name);
-      if (value && value[0])
+      const char *val = getenv(k_vars[i]);
+      if (val && val[0])
       {
-         printf("%-22s : %s\n", vars[i].label, value);
-         printed_env = 1;
+         printf("%-22s : %s\n", k_vars[i], val);
+         any = true;
       }
    }
-
-   if (!printed_env)
-   {
-      printf("OpenMP environment    : unset\n");
-   }
+   if (!any) printf("OpenMP environment    : unset\n");
    printf("\n");
 }
 
-#ifdef HAVE_HWLOC
 static int
-InitHwlocTopology(void)
+GatherNodeCount(MPI_Comm comm, int nprocs)
 {
-   if (topology != NULL)
+   char host[INFO_MAX_HOSTNAME] = "";
+   (void)gethostname(host, sizeof(host) - 1);
+   char *all = (char *)malloc((size_t)nprocs * INFO_MAX_HOSTNAME);
+   if (!hypredrv_CommAllOk(comm, all != NULL))
    {
-      return 0; // Already initialized
-   }
-   if (hwloc_topology_init(&topology) < 0)
-   {
-      return -1;
-   }
-
-   // Set flags for accurate binding information
-   hwloc_topology_set_flags(topology, HWLOC_TOPOLOGY_FLAG_IS_THISSYSTEM);
-
-   // Include PCI and OS devices
-   hwloc_topology_set_type_filter(topology, HWLOC_OBJ_PCI_DEVICE,
-                                  HWLOC_TYPE_FILTER_KEEP_IMPORTANT);
-   hwloc_topology_set_type_filter(topology, HWLOC_OBJ_OS_DEVICE,
-                                  HWLOC_TYPE_FILTER_KEEP_IMPORTANT);
-
-   if (hwloc_topology_load(topology) < 0)
-   {
-      hwloc_topology_destroy(topology);
-      topology = NULL;
-      return -1;
-   }
-
-   return 0;
-}
-
-static void
-CleanupHwlocTopology(void)
-{
-   if (topology != NULL)
-   {
-      hwloc_topology_destroy(topology);
-      topology = NULL;
-   }
-}
-
-static void
-PrintCacheHierarchy(void)
-{
-   if (topology == NULL)
-   {
-      return;
-   }
-
-   printf("\nCache Hierarchy\n");
-   printf("-----------------\n");
-
-   static const hwloc_obj_type_t cache_types[] = {HWLOC_OBJ_L1CACHE, HWLOC_OBJ_L2CACHE,
-                                                  HWLOC_OBJ_L3CACHE, HWLOC_OBJ_L4CACHE,
-                                                  HWLOC_OBJ_L5CACHE};
-   for (size_t level = 0; level < sizeof(cache_types) / sizeof(cache_types[0]); level++)
-   {
-      hwloc_obj_type_t cache_type = cache_types[level];
-
-      int count = hwloc_get_nbobjs_by_type(topology, cache_type);
-      if (count == 0)
-      {
-         continue;
-      }
-
-      // Get first cache to get size info
-      hwloc_obj_t first_cache = hwloc_get_obj_by_type(topology, cache_type, 0);
-      if (!first_cache)
-      {
-         continue;
-      }
-
-      char type_name[32];
-      hwloc_obj_type_snprintf(type_name, sizeof(type_name), first_cache, 0);
-
-      unsigned long long size_kb     = first_cache->attr->cache.size / 1024;
-      int                sharing_pus = hwloc_bitmap_weight(first_cache->cpuset);
-
-      // Check if all caches have the same size
-      bool uniform_size = true;
-      for (int i = 1; i < count; i++)
-      {
-         hwloc_obj_t cache = hwloc_get_obj_by_type(topology, cache_type, i);
-         if (cache && cache->attr->cache.size != first_cache->attr->cache.size)
-         {
-            uniform_size = false;
-            break;
-         }
-      }
-
-      if (count == 1)
-      {
-         printf("  %s: %llu KB, shared by %d PU\n", type_name, size_kb, sharing_pus);
-      }
-      else if (uniform_size)
-      {
-         printf("  %s: %d x %llu KB, each shared by %d PU\n", type_name, count, size_kb,
-                sharing_pus);
-      }
-      else
-      {
-         // Show range of sizes
-         unsigned long long min_size = size_kb, max_size = size_kb;
-         for (int i = 1; i < count; i++)
-         {
-            hwloc_obj_t cache = hwloc_get_obj_by_type(topology, cache_type, i);
-            if (cache)
-            {
-               unsigned long long sz = cache->attr->cache.size / 1024;
-               if (sz < min_size) min_size = sz;
-               if (sz > max_size) max_size = sz;
-            }
-         }
-         if (min_size == max_size)
-         {
-            printf("  %s: %d x %llu KB, each shared by %d PU\n", type_name, count,
-                   min_size, sharing_pus);
-         }
-         else
-         {
-            printf("  %s: %d x %llu-%llu KB, each shared by %d PU\n", type_name, count,
-                   min_size, max_size, sharing_pus);
-         }
-      }
-   }
-}
-
-/* Prints the per-package CPU vendor/model strings hwloc discovered. */
-static void
-PrintPackageCpuModels(int packages)
-{
-   for (int i = 0; i < packages; i++)
-   {
-      hwloc_obj_t package       = hwloc_get_obj_by_type(topology, HWLOC_OBJ_PACKAGE, i);
-      const char *cpuvendor     = NULL;
-      const char *cpumodel      = NULL;
-      char        cpu_desc[256] = "";
-
-      if (!package)
-      {
-         continue;
-      }
-      cpuvendor = hwloc_obj_get_info_by_name(package, "CPUVendor");
-      cpumodel  = hwloc_obj_get_info_by_name(package, "CPUModel");
-      if (!cpuvendor && !cpumodel)
-      {
-         continue;
-      }
-
-      if (cpuvendor && cpumodel)
-      {
-         snprintf(cpu_desc, sizeof(cpu_desc), "%s %s", cpuvendor, cpumodel);
-      }
-      else
-      {
-         snprintf(cpu_desc, sizeof(cpu_desc), "%s", cpuvendor ? cpuvendor : cpumodel);
-      }
-      hypredrv_TrimTrailingWhitespace(cpu_desc);
-
-      if (packages > 1)
-      {
-         printf("CPU Model #%d         : %s\n", i, cpu_desc);
-      }
-      else
-      {
-         printf("CPU Model             : %s\n", cpu_desc);
-      }
-   }
-}
-
-/* CPU frequency is optional metadata; print it only when hwloc reports one. */
-static void
-PrintCpuFrequency(void)
-{
-   hwloc_obj_t pu       = hwloc_get_obj_by_type(topology, HWLOC_OBJ_PU, 0);
-   const char *freq_str = pu ? hwloc_obj_get_info_by_name(pu, "CPUFrequency") : NULL;
-   double      freq_mhz = freq_str ? atof(freq_str) : 0.0;
-
-   if (freq_mhz > 0)
-   {
-      printf("CPU Frequency         : %.2f GHz\n", freq_mhz / 1000.0);
-   }
-}
-
-/* Rank-0 half of the CPU topology report. */
-static void
-PrintCpuTopologySummary(int numNodes)
-{
-   int packages = hwloc_get_nbobjs_by_type(topology, HWLOC_OBJ_PACKAGE);
-   int cores    = hwloc_get_nbobjs_by_type(topology, HWLOC_OBJ_CORE);
-   int pus      = hwloc_get_nbobjs_by_type(topology, HWLOC_OBJ_PU);
-   int numas    = hwloc_get_nbobjs_by_type(topology, HWLOC_OBJ_NUMANODE);
-
-   printf("CPU Topology\n");
-   printf("------------\n");
-   printf("Number of Nodes       : %d\n", numNodes);
-   printf("Packages (sockets)    : %d\n", packages);
-   printf("Cores                : %d\n", cores);
-   printf("Processing Units     : %d\n", pus);
-   printf("NUMA domains         : %d\n", numas);
-   if (cores > 0 && packages > 0)
-   {
-      printf("Cores per package    : %d\n", cores / packages);
-   }
-   if (pus > 0 && cores > 0)
-   {
-      printf("PUs per core (SMT)   : %d-way\n", pus / cores);
-   }
-   if (numNodes > 1)
-   {
-      printf("Tot. # of Processors : %lld\n", (long long)numNodes * (long long)packages);
-      printf("Tot. # of CPU threads: %lld\n", (long long)numNodes * (long long)pus);
-   }
-
-   PrintPackageCpuModels(packages);
-   PrintCpuFrequency();
-   PrintCacheHierarchy();
-}
-
-static void
-PrintCpuTopologyInfo(MPI_Comm comm)
-{
-   int   myid = 0, nprocs = 0;
-   char *allHostnames = NULL;
-
-   if (topology == NULL)
-   {
-      return;
-   }
-
-   MPI_Comm_rank(comm, &myid);
-   MPI_Comm_size(comm, &nprocs);
-
-   /* Hostnames are needed for the multi-node totals below. */
-   if (!GatherAllHostnames(comm, nprocs, &allHostnames))
-   {
-      return;
-   }
-
-   if (!myid)
-   {
-      PrintCpuTopologySummary(CountUniqueHostnames(nprocs, allHostnames));
-   }
-
-   free(allHostnames);
-}
-
-static hwloc_obj_t
-GetPciAncestor(hwloc_obj_t obj)
-{
-   while (obj && obj->type != HWLOC_OBJ_PCI_DEVICE)
-   {
-      obj = obj->parent;
-   }
-   return obj;
-}
-
-/* Returns the first of the listed info keys that `obj` actually carries. */
-static const char *
-HwlocFirstInfoByName(hwloc_obj_t obj, const char *const *names, size_t count)
-{
-   for (size_t i = 0; i < count; i++)
-   {
-      const char *value = hwloc_obj_get_info_by_name(obj, names[i]);
-
-      if (value)
-      {
-         return value;
-      }
-   }
-
-   return NULL;
-}
-
-static const char *const kGpuUuidKeys[]   = {"NVIDIAUUID", "AMDUUID", "LevelZeroUUID"};
-static const char *const kGpuVendorKeys[] = {"GPUVendor", "LevelZeroVendor"};
-static const char *const kGpuModelKeys[]  = {"GPUModel", "LevelZeroModel"};
-
-/* Class 0x03xx is a display controller. */
-static int
-PciObjIsDisplayController(hwloc_obj_t pci_obj)
-{
-   return (pci_obj && pci_obj->attr->pcidev.class_id >> 8 == 0x03);
-}
-
-/* GPU and coprocessor OS devices qualify, except CUDA/OpenCL coprocessors,
- * which are better served by NVML/RSMI. */
-static int
-OsDeviceIsCandidateGpu(hwloc_obj_t os_dev)
-{
-   const char *subtype = NULL;
-
-   if (os_dev->attr->osdev.type != HWLOC_OBJ_OSDEV_GPU &&
-       os_dev->attr->osdev.type != HWLOC_OBJ_OSDEV_COPROC)
-   {
+      free(all);
       return 0;
    }
-   if (os_dev->attr->osdev.type != HWLOC_OBJ_OSDEV_COPROC)
+   MPI_Allgather(host, INFO_MAX_HOSTNAME, MPI_CHAR, all, INFO_MAX_HOSTNAME, MPI_CHAR,
+                 comm);
+   int nodes = 0;
+   for (int i = 0; i < nprocs; i++)
    {
-      return 1;
+      int j = 0;
+      while (j < i &&
+             strncmp(all + ((size_t)i * INFO_MAX_HOSTNAME),
+                     all + ((size_t)j * INFO_MAX_HOSTNAME), INFO_MAX_HOSTNAME) != 0)
+         j++;
+      nodes += (j == i);
    }
-
-   subtype = os_dev->subtype;
-
-   return !(subtype && (strcmp(subtype, "CUDA") == 0 || strcmp(subtype, "OpenCL") == 0));
+   free(all);
+   return nodes;
 }
 
-static void
-GpuInfoSetBusId(GpuInfo *gpu, hwloc_obj_t pci_obj)
+static char *
+GatherGpuBindings(MPI_Comm comm, int myid, int nprocs)
 {
-   snprintf(gpu->pci_busid, sizeof(gpu->pci_busid), "%04x:%02x:%02x.%d",
-            pci_obj->attr->pcidev.domain, pci_obj->attr->pcidev.bus,
-            pci_obj->attr->pcidev.dev, pci_obj->attr->pcidev.func);
+   static const char *const k_vars[][2] = {
+      {"CUDA", "CUDA_VISIBLE_DEVICES"}, {"HIP", "HIP_VISIBLE_DEVICES"},
+      {"ROCR", "ROCR_VISIBLE_DEVICES"}, {"ONEAPI", "ONEAPI_DEVICE_SELECTOR"},
+      {"ZE", "ZE_AFFINITY_MASK"},       {"SYCL", "SYCL_DEVICE_FILTER"}};
+   char   local[INFO_MAX_GPU_BINDING] = "";
+   size_t used                        = 0;
+   for (size_t i = 0; i < ARRAY_SIZE(k_vars); i++)
+   {
+      const char *val = getenv(k_vars[i][1]);
+      if (!val || !val[0]) continue;
+      size_t w = (size_t)snprintf(local + used, sizeof(local) - used, "%s%s=%s",
+                                  used ? ", " : "", k_vars[i][0], val);
+      used += w < sizeof(local) - used ? w : sizeof(local) - used - 1;
+   }
+   if (!local[0]) snprintf(local, sizeof(local), "unset");
+   char *all = !myid ? (char *)malloc((size_t)nprocs * INFO_MAX_GPU_BINDING) : NULL;
+   if (!hypredrv_CommAllOk(comm, myid || all))
+   {
+      free(all);
+      return NULL;
+   }
+   MPI_Gather(local, INFO_MAX_GPU_BINDING, MPI_CHAR, all, INFO_MAX_GPU_BINDING, MPI_CHAR,
+              0, comm);
+   return all;
 }
-
-/* Vendor and model come from the richest source available, falling back to the
- * raw PCI identifiers when neither the OS device nor PCI carries a name. */
-static void
-GpuInfoSetVendorAndModel(GpuInfo *gpu, hwloc_obj_t pci_obj, const char *vendor_name,
-                         const char *model_name)
-{
-   if (!vendor_name)
-   {
-      vendor_name = hwloc_obj_get_info_by_name(pci_obj, "PCIVendor");
-   }
-   if (vendor_name)
-   {
-      /* Get first word only */
-      (void)GpuInfoScanVendorFirstWord(vendor_name, gpu);
-   }
-   else
-   {
-      snprintf(gpu->vendor, sizeof(gpu->vendor), "0x%04x",
-               pci_obj->attr->pcidev.vendor_id);
-   }
-
-   if (!model_name)
-   {
-      model_name = hwloc_obj_get_info_by_name(pci_obj, "PCIDevice");
-   }
-   if (model_name)
-   {
-      strncpy(gpu->model, model_name, sizeof(gpu->model) - 1);
-      gpu->model[sizeof(gpu->model) - 1] = '\0';
-   }
-   else
-   {
-      snprintf(gpu->model, sizeof(gpu->model), "0x%04x", pci_obj->attr->pcidev.device_id);
-   }
-}
-
-/* Populates one entry from an hwloc OS device and its PCI ancestor. */
-static void
-GpuInfoFillFromOsDevice(hwloc_topology_t topology, hwloc_obj_t os_dev,
-                        hwloc_obj_t pci_obj, GpuInfo *gpu)
-{
-   const char *uuid = NULL;
-
-   gpu->obj      = pci_obj;
-   gpu->ancestor = hwloc_get_non_io_ancestor_obj(topology, os_dev);
-   gpu->smi_id   = -1; /* Not set (would need OS device name parsing) */
-   GpuInfoSetBusId(gpu, pci_obj);
-
-   /* The UUID has to come from the OS device; PCI does not carry one. */
-   uuid = HwlocFirstInfoByName(os_dev, kGpuUuidKeys,
-                               sizeof(kGpuUuidKeys) / sizeof(kGpuUuidKeys[0]));
-   if (uuid)
-   {
-      strncpy(gpu->uuid, uuid, sizeof(gpu->uuid) - 1);
-      gpu->uuid[sizeof(gpu->uuid) - 1] = '\0';
-   }
-   else
-   {
-      strncpy(gpu->uuid, "N/A", sizeof(gpu->uuid) - 1);
-   }
-
-   GpuInfoSetVendorAndModel(
-      gpu, pci_obj,
-      HwlocFirstInfoByName(os_dev, kGpuVendorKeys,
-                           sizeof(kGpuVendorKeys) / sizeof(kGpuVendorKeys[0])),
-      HwlocFirstInfoByName(os_dev, kGpuModelKeys,
-                           sizeof(kGpuModelKeys) / sizeof(kGpuModelKeys[0])));
-}
-
-/* Looks for an OS device hanging off `pci_obj` that exposes a GPU UUID. */
-static void
-GpuInfoSetUuidFromMatchingOsDevice(hwloc_topology_t topology, hwloc_obj_t pci_obj,
-                                   GpuInfo *gpu)
-{
-   hwloc_obj_t os_dev = NULL;
-
-   while ((os_dev = hwloc_get_next_osdev(topology, os_dev)) != NULL)
-   {
-      const char *uuid = NULL;
-
-      if (GetPciAncestor(os_dev) != pci_obj)
-      {
-         continue;
-      }
-      uuid = HwlocFirstInfoByName(os_dev, kGpuUuidKeys,
-                                  sizeof(kGpuUuidKeys) / sizeof(kGpuUuidKeys[0]));
-      if (uuid)
-      {
-         strncpy(gpu->uuid, uuid, sizeof(gpu->uuid) - 1);
-         gpu->uuid[sizeof(gpu->uuid) - 1] = '\0';
-         break;
-      }
-   }
-
-   if (gpu->uuid[0] == '\0')
-   {
-      strncpy(gpu->uuid, "N/A", sizeof(gpu->uuid) - 1);
-   }
-}
-
-/* First pass: walk OS devices, the way mpibind does. */
-static int
-DiscoverGpusFromOsDevices(hwloc_topology_t topology, GpuInfo *gpus, int max_gpus)
-{
-   hwloc_obj_t os_dev    = NULL;
-   int         gpu_count = 0;
-
-   while ((os_dev = hwloc_get_next_osdev(topology, os_dev)) != NULL)
-   {
-      hwloc_obj_t pci_obj = NULL;
-
-      if (!OsDeviceIsCandidateGpu(os_dev))
-      {
-         continue;
-      }
-      if (gpu_count >= max_gpus)
-      {
-         break;
-      }
-
-      pci_obj = GetPciAncestor(os_dev);
-      if (!PciObjIsDisplayController(pci_obj))
-      {
-         continue;
-      }
-
-      GpuInfoFillFromOsDevice(topology, os_dev, pci_obj, &gpus[gpu_count]);
-      gpu_count++;
-   }
-
-   return gpu_count;
-}
-
-/* Fallback pass: walk PCI display controllers directly. */
-static int
-DiscoverGpusFromPciDevices(hwloc_topology_t topology, GpuInfo *gpus, int max_gpus)
-{
-   hwloc_obj_t pci_obj   = NULL;
-   int         gpu_count = 0;
-
-   while ((pci_obj = hwloc_get_next_obj_by_type(topology, HWLOC_OBJ_PCI_DEVICE,
-                                                pci_obj)) != NULL)
-   {
-      GpuInfo *gpu = NULL;
-
-      if (!PciObjIsDisplayController(pci_obj))
-      {
-         continue;
-      }
-      if (gpu_count >= max_gpus)
-      {
-         break;
-      }
-
-      gpu           = &gpus[gpu_count];
-      gpu->obj      = pci_obj;
-      gpu->ancestor = hwloc_get_non_io_ancestor_obj(topology, pci_obj);
-      gpu->smi_id   = -1;
-      GpuInfoSetBusId(gpu, pci_obj);
-      GpuInfoSetUuidFromMatchingOsDevice(topology, pci_obj, gpu);
-      GpuInfoSetVendorAndModel(gpu, pci_obj, NULL, NULL);
-      gpu_count++;
-   }
-
-   return gpu_count;
-}
-
-static int
-DiscoverGpus(GpuInfo **gpus, int *count)
-{
-   const int max_gpus  = 16;
-   int       gpu_count = 0;
-
-   if (topology == NULL)
-   {
-      return -1;
-   }
-
-   *gpus = (GpuInfo *)calloc(max_gpus, sizeof(GpuInfo));
-   if (!*gpus)
-   {
-      *count = 0;
-      return -1;
-   }
-
-   gpu_count = DiscoverGpusFromOsDevices(topology, *gpus, max_gpus);
-   if (gpu_count == 0)
-   {
-      /* Nothing surfaced through OS devices; try PCI display controllers. */
-      gpu_count = DiscoverGpusFromPciDevices(topology, *gpus, max_gpus);
-   }
-
-   *count = gpu_count;
-   if (gpu_count == 0)
-   {
-      free(*gpus);
-      *gpus = NULL;
-   }
-
-   return 0;
-}
-
-static void
-PrintGpuInfo(GpuInfo *gpus, int gpu_count)
-{
-   if (gpu_count == 0)
-   {
-      printf("\nGPU Information       : Not detected\n");
-      return;
-   }
-
-   printf("\nGPU Information\n");
-   printf("----------------\n");
-
-   double mib_to_gib    = (double)(1 << 10);
-   double bytes_to_gib  = (double)(1 << 30);
-   int    intel_ordinal = 0;
-
-   for (int i = 0; i < gpu_count; i++)
-   {
-      printf("GPU #%d\n", i);
-      printf("  Model                : %s %s\n", gpus[i].vendor, gpus[i].model);
-      printf("  PCI Bus ID           : %s\n", gpus[i].pci_busid);
-
-      // Get PCIe link information
-      if (gpus[i].obj)
-      {
-         double linkspeed = gpus[i].obj->attr->pcidev.linkspeed;
-         if (linkspeed > 0)
-         {
-            printf("  PCIe Link Speed      : %.2f GT/s\n", linkspeed);
-         }
-      }
-
-      if (strcmp(gpus[i].uuid, "N/A") != 0)
-      {
-         printf("  UUID                 : %s\n", gpus[i].uuid);
-      }
-
-      if (gpus[i].smi_id >= 0)
-      {
-         printf("  SMI ID               : %d\n", gpus[i].smi_id);
-      }
-
-      size_t total = 0, used = 0;
-      bool   found_memory = false;
-
-      {
-         int gpu_index = -1;
-         if (QueryNvidiaMemoryByBusId(gpus[i].pci_busid, &gpu_index, &total, &used))
-         {
-            printf("  Memory               : %6.2f / %6.2f GiB (%5.2f %%) [NVIDIA #%d]\n",
-                   used / mib_to_gib, total / mib_to_gib, 100.0 * used / (double)total,
-                   gpu_index);
-            found_memory = true;
-         }
-      }
-
-      if (!found_memory)
-      {
-         int gpu_index = -1;
-         if (QueryAmdMemoryByBusId(gpus[i].pci_busid, &gpu_index, &total, &used))
-         {
-            printf("  Memory               : %6.2f / %6.2f GiB (%5.2f %%) [AMD #%d]\n",
-                   used / bytes_to_gib, total / bytes_to_gib,
-                   100.0 * used / (double)total, gpu_index);
-            found_memory = true;
-         }
-      }
-
-      if (!found_memory)
-      {
-         if (strcasestr(gpus[i].vendor, "intel") || strcasestr(gpus[i].model, "Intel"))
-         {
-            int gpu_index = -1;
-            if (QueryIntelXeMemoryByBusId(gpus[i].pci_busid, &gpu_index, &total, &used))
-            {
-               printf(
-                  "  Memory               : %6.2f / %6.2f GiB (%5.2f %%) [Intel #%d]\n",
-                  used / bytes_to_gib, total / bytes_to_gib, 100.0 * used / (double)total,
-                  gpu_index);
-               found_memory = true;
-            }
-            /* clinfo fallback: no PCI bus id is exposed, so we index Intel
-             * GPUs by the order they appear in clinfo. This matches the xe
-             * DRM enumeration order in practice but is not guaranteed — the
-             * reported total may belong to a sibling Intel GPU if the two
-             * orderings diverge. */
-            else if (QueryIntelClinfoMemoryByOrdinal(intel_ordinal, &total))
-            {
-               printf("  Memory               :    n/a / %6.2f GiB (usage unavailable) "
-                      "[Intel #%d]\n",
-                      total / bytes_to_gib, intel_ordinal);
-               found_memory = true;
-            }
-            intel_ordinal++;
-         }
-      }
-
-      if (!found_memory)
-      {
-         printf("  Memory               : unavailable\n");
-      }
-   }
-   printf("\n");
-}
-
-static void
-PrintNumaInfo(double bytes_to_gib, GpuInfo *gpus, int gpu_count)
-{
-   if (topology == NULL)
-   {
-      return;
-   }
-
-   int num_numas = hwloc_get_nbobjs_by_type(topology, HWLOC_OBJ_NUMANODE);
-   if (num_numas <= 0)
-   {
-      printf("NUMA Information       : Not available\n\n");
-      return;
-   }
-
-   printf("NUMA Information\n");
-   printf("-----------------\n");
-
-   hwloc_obj_t numa = NULL;
-   while ((numa = hwloc_get_next_obj_by_type(topology, HWLOC_OBJ_NUMANODE, numa)) != NULL)
-   {
-      char cpuset_str[256];
-      hwloc_bitmap_list_snprintf(cpuset_str, sizeof(cpuset_str), numa->cpuset);
-
-      unsigned long long total_mem = numa->attr->numanode.local_memory;
-      int                pu_count  = hwloc_bitmap_weight(numa->cpuset);
-
-      printf("NUMA node %u\n", numa->os_index);
-      printf("  CPUs                 : %s (%d PUs)\n", cpuset_str, pu_count);
-      printf("  Memory (GiB)         : %.2f\n", total_mem / bytes_to_gib);
-
-      // Count local GPUs
-      int local_gpu_count = 0;
-      if (gpus)
-      {
-         for (int i = 0; i < gpu_count; i++)
-         {
-            if (gpus[i].ancestor &&
-                hwloc_bitmap_isset(gpus[i].ancestor->nodeset, numa->os_index))
-            {
-               local_gpu_count++;
-            }
-         }
-      }
-      if (local_gpu_count > 0)
-      {
-         printf("  Local GPUs           : %d", local_gpu_count);
-         if (gpus)
-         {
-            bool first = true;
-            for (int i = 0; i < gpu_count; i++)
-            {
-               if (gpus[i].ancestor &&
-                   hwloc_bitmap_isset(gpus[i].ancestor->nodeset, numa->os_index))
-               {
-                  printf("%s%s", first ? " (" : ", ", gpus[i].pci_busid);
-                  first = false;
-               }
-            }
-            if (!first)
-            {
-               printf(")");
-            }
-         }
-         printf("\n");
-      }
-   }
-   printf("\n");
-}
-
-static void
-PrintNetworkInfoHwloc(void)
-{
-   if (topology == NULL)
-   {
-      return;
-   }
-
-   printf("Network / Interconnect\n");
-   printf("----------------------\n");
-
-   int         found_ib  = 0;
-   int         found_net = 0;
-   hwloc_obj_t obj       = NULL;
-
-   while ((obj = hwloc_get_next_osdev(topology, obj)) != NULL)
-   {
-      if (obj->attr->osdev.type == HWLOC_OBJ_OSDEV_OPENFABRICS)
-      {
-         found_ib            = 1;
-         hwloc_obj_t pci_dev = obj;
-         while (pci_dev && pci_dev->type != HWLOC_OBJ_PCI_DEVICE)
-         {
-            pci_dev = pci_dev->parent;
-         }
-         char pci_busid[20] = {0};
-         if (pci_dev)
-         {
-            snprintf(pci_busid, sizeof(pci_busid), "%04x:%02x:%02x.%d",
-                     pci_dev->attr->pcidev.domain, pci_dev->attr->pcidev.bus,
-                     pci_dev->attr->pcidev.dev, pci_dev->attr->pcidev.func);
-         }
-
-         const char *nodeguid = hwloc_obj_get_info_by_name(obj, "NodeGUID");
-         const char *address  = hwloc_obj_get_info_by_name(obj, "Address");
-
-         printf("InfiniBand %-9s : %s\n", obj->name, obj->name);
-         if (pci_busid[0])
-         {
-            printf("  PCI Bus ID           : %s\n", pci_busid);
-         }
-         if (nodeguid)
-         {
-            printf("  NodeGUID             : %s\n", nodeguid);
-         }
-         if (address)
-         {
-            printf("  Address              : %s\n", address);
-         }
-      }
-      else if (obj->attr->osdev.type == HWLOC_OBJ_OSDEV_NETWORK)
-      {
-         found_net = 1;
-         printf("Interface %-11s : detected\n", obj->name);
-      }
-   }
-
-   if (!found_ib)
-   {
-      printf("InfiniBand            : Not detected\n");
-   }
-
-   if (!found_net)
-   {
-      // Fallback to legacy method
-      PrintNetworkInformation();
-   }
-   printf("\n");
-}
-
-static void
-PrintProcessBinding(void)
-{
-   if (topology == NULL)
-   {
-      return;
-   }
-
-   printf("Process Binding\n");
-   printf("-----------------\n");
-
-   hwloc_bitmap_t cpuset = hwloc_bitmap_alloc();
-   hwloc_bitmap_t memset = hwloc_bitmap_alloc();
-
-   if (hwloc_get_cpubind(topology, cpuset, HWLOC_CPUBIND_PROCESS) == 0)
-   {
-      char str[256];
-      hwloc_bitmap_list_snprintf(str, sizeof(str), cpuset);
-      printf("Process CPU binding    : %s\n", str);
-   }
-
-   if (hwloc_get_membind(topology, memset, NULL, HWLOC_MEMBIND_PROCESS) == 0)
-   {
-      char str[256];
-      hwloc_bitmap_list_snprintf(str, sizeof(str), memset);
-      printf("Process memory binding : %s\n", str);
-   }
-
-   hwloc_bitmap_free(cpuset);
-   hwloc_bitmap_free(memset);
-   printf("\n");
-}
-
-static void
-PrintThreadAffinity(MPI_Comm comm, GpuInfo *gpus, int gpu_count)
-{
-#if defined(HYPRE_USING_OPENMP) && defined(_OPENMP)
-   int myid = 0, nprocs = 0;
-   MPI_Comm_rank(comm, &myid);
-   MPI_Comm_size(comm, &nprocs);
-
-   if (topology == NULL)
-   {
-      return;
-   }
-
-   int nthreads = omp_get_max_threads();
-   if (nthreads <= 1)
-   {
-      return; // No threads to report
-   }
-
-   // Synchronize all ranks before printing
-   MPI_Barrier(comm);
-
-   if (myid == 0)
-   {
-      printf("Thread Affinity\n");
-      printf("----------------\n");
-      printf("OpenMP threads per rank: %d\n", nthreads);
-      printf("\n");
-   }
-
-// Each thread reports its own affinity
-#pragma omp parallel
-   {
-      int tid            = omp_get_thread_num();
-      int nthreads_local = omp_get_num_threads();
-
-      hwloc_bitmap_t cpuset = hwloc_bitmap_alloc();
-      if (hwloc_get_cpubind(topology, cpuset, HWLOC_CPUBIND_THREAD) == 0)
-      {
-         char str[256];
-         hwloc_bitmap_list_snprintf(str, sizeof(str), cpuset);
-         printf("Rank %-3d Thread %-3d/%d: CPUs %s", myid, tid, nthreads_local, str);
-
-         // Try to get GPU assignment for this thread
-         if (gpus && gpu_count > 0)
-         {
-            // For now, just show which GPUs are visible to this process
-            // Actual GPU assignment would require CUDA/HIP runtime calls
-            printf(" (GPUs visible: %d)", gpu_count);
-         }
-         printf("\n");
-      }
-      hwloc_bitmap_free(cpuset);
-   }
-
-   // Synchronize all ranks after printing
-   MPI_Barrier(comm);
-
-   if (myid == 0)
-   {
-      printf("\n");
-   }
-#else
-   (void)comm;
-   (void)gpus;
-   (void)gpu_count;
-#endif
-}
-
-static void
-CountChildrenRecursive(hwloc_obj_t obj, hwloc_obj_type_t type, int *count, int *first_idx,
-                       int *last_idx)
-{
-   // Check this object
-   if (obj->type == type)
-   {
-      (*count)++;
-      int idx = obj->logical_index;
-      if (*first_idx < 0) *first_idx = idx;
-      if (idx > *last_idx) *last_idx = idx;
-   }
-
-   // Recurse into ALL children (including through cache objects to find cores/PUs)
-   for (unsigned i = 0; i < obj->arity; i++)
-   {
-      CountChildrenRecursive(obj->children[i], type, count, first_idx, last_idx);
-   }
-}
-
-static void PrintTopologyTreeCompact(hwloc_obj_t obj, int depth);
-
-/* Cache levels are transparent in the compact tree: they are skipped and their
- * children are printed at the parent's depth. */
-static int
-HwlocObjIsCache(hwloc_obj_t obj)
-{
-   return (obj->type == HWLOC_OBJ_L1CACHE || obj->type == HWLOC_OBJ_L2CACHE ||
-           obj->type == HWLOC_OBJ_L3CACHE || obj->type == HWLOC_OBJ_L4CACHE ||
-           obj->type == HWLOC_OBJ_L5CACHE);
-}
-
-/* Deep or synthetic hwloc topologies can exceed depth 15, so the indent width is
- * clamped to the caller's buffer rather than overflowing it. */
-static void
-BuildTopologyIndent(char *indent, size_t size, int depth)
-{
-   int indent_len = depth * 2;
-
-   if (indent_len < 0)
-   {
-      indent_len = 0;
-   }
-   if (indent_len > (int)size - 1)
-   {
-      indent_len = (int)size - 1;
-   }
-   memset(indent, ' ', (size_t)indent_len);
-   indent[indent_len] = '\0';
-}
-
-/* Prints the children the compact tree still descends into. PUs are folded into
- * the die summary, so packages skip them in addition to caches. */
-static void
-PrintTopologyChildren(hwloc_obj_t obj, int depth, int skip_pu)
-{
-   for (unsigned i = 0; i < obj->arity; i++)
-   {
-      hwloc_obj_t child = obj->children[i];
-
-      if (HwlocObjIsCache(child) || (skip_pu && child->type == HWLOC_OBJ_PU))
-      {
-         continue;
-      }
-      PrintTopologyTreeCompact(child, depth + 1);
-   }
-}
-
-/* A die is summarised on one line: core and PU counts with their index ranges. */
-static void
-PrintTopologyDieSummary(hwloc_obj_t obj, const char *indent, const char *type_str)
-{
-   int core_count = 0, core_first = -1, core_last = -1;
-   int pu_count = 0, pu_first = -1, pu_last = -1;
-
-   CountChildrenRecursive(obj, HWLOC_OBJ_CORE, &core_count, &core_first, &core_last);
-   CountChildrenRecursive(obj, HWLOC_OBJ_PU, &pu_count, &pu_first, &pu_last);
-
-   printf("%s%s[%d]:", indent, type_str, obj->logical_index);
-
-   if (core_count == 1)
-   {
-      printf(" %d Core (Core[%d])", core_count, core_first);
-   }
-   else if (core_count > 1)
-   {
-      printf(" %d Cores (Core[%d-%d])", core_count, core_first, core_last);
-   }
-
-   if (pu_count > 0 && core_count > 0)
-   {
-      printf(",");
-   }
-   if (pu_count == 1)
-   {
-      printf(" %d PU (PU[%d])", pu_count, pu_first);
-   }
-   else if (pu_count > 1)
-   {
-      printf(" %d PUs (PU[%d-%d])", pu_count, pu_first, pu_last);
-   }
-
-   printf("\n");
-}
-
-static void
-PrintTopologyTreeCompact(hwloc_obj_t obj, int depth)
-{
-   char indent[32];
-   char type_str[32];
-
-   BuildTopologyIndent(indent, sizeof(indent), depth);
-   hwloc_obj_type_snprintf(type_str, sizeof(type_str), obj, 1);
-
-   /* Skip cache objects, printing their children at this same depth. */
-   if (HwlocObjIsCache(obj))
-   {
-      for (unsigned i = 0; i < obj->arity; i++)
-      {
-         PrintTopologyTreeCompact(obj->children[i], depth);
-      }
-      return;
-   }
-
-   /* Cores and PUs are summarised at die level, never printed individually. */
-   if (obj->type == HWLOC_OBJ_CORE || obj->type == HWLOC_OBJ_PU)
-   {
-      return;
-   }
-
-   /* The die summary replaces its subtree, so this branch does not recurse. */
-   if (obj->type == HWLOC_OBJ_DIE)
-   {
-      PrintTopologyDieSummary(obj, indent, type_str);
-      return;
-   }
-
-   /* Package, Machine and everything else: show the object, then recurse. */
-   printf("%s%s[%d]\n", indent, type_str, obj->logical_index);
-   PrintTopologyChildren(obj, depth, obj->type == HWLOC_OBJ_PACKAGE);
-}
-
-static void
-PrintTopologyTree(void)
-{
-   if (topology == NULL)
-   {
-      return;
-   }
-
-   printf("\nTopology Tree\n");
-   printf("---------------\n");
-
-   hwloc_obj_t root = hwloc_get_root_obj(topology);
-   PrintTopologyTreeCompact(root, 0);
-   printf("\n");
-}
-
-static void
-PrintMemoryInformation(double bytes_to_gib)
-{
-   printf("Memory Information\n");
-   printf("------------------\n");
-   PrintCpuMemoryInformation(bytes_to_gib);
-   printf("\n");
-}
-
-static void
-PrintSystemInfoHwloc(MPI_Comm comm)
-{
-   int myid = 0, nprocs = 0;
-   MPI_Comm_rank(comm, &myid);
-   MPI_Comm_size(comm, &nprocs);
-
-   double bytes_to_gib = (double)(1 << 30);
-
-   /* Discover GPUs on all ranks (needed for thread affinity). */
-   GpuInfo *gpus      = NULL;
-   int      gpu_count = 0;
-   DiscoverGpus(&gpus, &gpu_count);
-
-   char *gpuBindingAll = GatherGpuBindings(comm, myid, nprocs);
-
-   if (!myid)
-   {
-      printf("================================ System Information (hwloc) "
-             "================================\n\n");
-   }
-
-   /* CPU Topology performs MPI collectives (Allreduce/Allgather) and must be
-    * entered by every rank; it prints on rank 0 internally. */
-   PrintCpuTopologyInfo(comm);
-
-   if (!myid)
-   {
-      PrintGpuInfo(gpus, gpu_count);
-      PrintMemoryInformation(bytes_to_gib);
-      PrintNumaInfo(bytes_to_gib, gpus, gpu_count);
-      PrintNetworkInfoHwloc();
-#ifndef __APPLE__
-      PrintAcceleratorRuntimeInformation();
-#endif
-      if (gpuBindingAll)
-      {
-         PrintAcceleratorBinding(gpuBindingAll, nprocs);
-         printf("\n");
-      }
-      PrintProcessBinding();
-   }
-
-   /* Thread Affinity uses MPI_Barrier and reports per-rank data, so every rank
-    * must enter it; it gates its banner on rank 0 internally. */
-   PrintThreadAffinity(comm, gpus, gpu_count);
-
-   if (!myid)
-   {
-      PrintTopologyTree();
-      PrintOsSection();
-      PrintCompilationInfo();
-      PrintMpiRuntimeInformation(comm);
-      PrintThreadingEnvironmentInformation();
-#ifndef __APPLE__
-      PrintLinuxKernelTuningInformation();
-#endif
-      PrintCwdSection();
-      PrintDynamicLibrariesSection();
-
-      printf("hwloc Information\n");
-      printf("-----------------\n");
-      unsigned version = hwloc_get_api_version();
-      printf("hwloc API version    : %u.%u.%u\n", (version >> 16) & 0xff,
-             (version >> 8) & 0xff, version & 0xff);
-      printf("\n");
-
-      PrintRunningInfo(nprocs);
-
-      printf("================================ System Information (hwloc) "
-             "================================\n\n");
-   }
-
-   free(gpuBindingAll);
-   free(gpus);
-}
-#endif
 
 #ifndef __APPLE__
 
-static int
-ReadLineFromFile(const char *path, char *out, size_t len)
+static bool
+ReadFileV(char *out, size_t len, const char *fmt, va_list ap)
 {
-   if (!path || !out || len == 0)
-   {
-      return 0;
-   }
-
-   FILE *fp = fopen(path, "r");
-   if (!fp)
-   {
-      return 0;
-   }
-
-   if (!fgets(out, (int)len, fp))
-   {
-      fclose(fp);
-      return 0;
-   }
-   fclose(fp);
-
-   out[strcspn(out, "\n")] = '\0';
-   return 1;
+   char path[PATH_MAX];
+   vsnprintf(path, sizeof(path), fmt, ap);
+   FILE  *fp   = fopen(path, "r");
+   size_t used = fp ? fread(out, 1, len - 1, fp) : 0;
+   out[used]   = '\0';
+   if (fp) fclose(fp);
+   return used > 0;
 }
 
-static int
-ReadIntFromFile(const char *path, int *value)
+static bool HYPREDRV_PRINTF_FORMAT(3, 4)
+   ReadFileF(char *out, size_t len, const char *fmt, ...)
 {
-   if (!value)
-   {
-      return 0;
-   }
-
-   char line[64];
-   if (!ReadLineFromFile(path, line, sizeof(line)))
-   {
-      return 0;
-   }
-
-   *value = atoi(line);
-   return 1;
+   va_list ap;
+   va_start(ap, fmt);
+   bool ok = ReadFileV(out, len, fmt, ap);
+   va_end(ap);
+   return ok;
 }
 
-static int
-ReadUllFromProcMeminfo(const char *field, unsigned long long *value)
+static long long HYPREDRV_PRINTF_FORMAT(1, 2) ReadNumF(const char *fmt, ...)
 {
-   if (!field || !value)
-   {
-      return 0;
-   }
+   char    buf[64], *end;
+   va_list ap;
+   va_start(ap, fmt);
+   ReadFileV(buf, sizeof(buf), fmt, ap);
+   va_end(ap);
+   long long v = strtoll(buf, &end, 10);
+   return end != buf ? v : -1;
+}
 
-   FILE *fp = fopen("/proc/meminfo", "r");
-   if (!fp)
-   {
-      return 0;
-   }
+static void
+CopyLine(const char *src, char *dst, size_t len)
+{
+   src += strspn(src, " \t");
+   snprintf(dst, len, "%.*s", (int)strcspn(src, "\r\n"), src);
+   hypredrv_TrimTrailingWhitespace(dst);
+}
 
-   int  found = 0;
-   char line[256];
-   while (fgets(line, sizeof(line), fp))
+static bool
+GetField(const char *text, const char *key, char *out, size_t len)
+{
+   size_t      n    = strlen(key);
+   const char *last = NULL, *l = text;
+   while (l)
    {
-      char               key[128];
-      unsigned long long parsed = 0;
-      if (sscanf(line, "%127[^:]: %llu", key, &parsed) == 2 && strcmp(key, field) == 0)
+      l += strspn(l, " \t");
+      if (!strncmp(l, key, n)) last = l + n;
+      l = strchr(l, '\n');
+      if (l) l++;
+   }
+   out[0] = '\0';
+   if (last) CopyLine(last, out, len);
+   return out[0] != '\0';
+}
+
+static long long
+FieldNum(const char *text, const char *key, long long absent)
+{
+   char val[32];
+   return GetField(text, key, val, sizeof(val)) ? strtoll(val, NULL, 10) : absent;
+}
+
+static bool
+RunToolCapture(const char *tool, char *arg1, char *arg2, char *out, size_t len)
+{
+   char exe[PATH_MAX];
+   if (!FindToolInSafeDirs(tool, exe)) return false;
+   char *argv[] = {exe, arg1, arg2, NULL};
+   long  pid    = 0;
+   int   fd     = hypredrv_SubprocessOpen(exe, argv, false, &pid);
+   if (fd < 0) return false;
+   size_t used         = 0;
+   bool   ok           = true;
+   char   discard[512] = {0};
+   for (;;)
+   {
+      bool    room = (bool)(used + 1 < len);
+      ssize_t n =
+         read(fd, room ? out + used : discard, room ? len - used - 1 : sizeof(discard));
+      if (n <= 0)
       {
-         *value = parsed;
-         found  = 1;
+         if (n < 0 && errno == EINTR) continue;
+         ok = (bool)(n == 0);
          break;
       }
+      used += room ? (size_t)n : 0u;
    }
+   out[used] = '\0';
+   close(fd);
+   return (bool)(hypredrv_SubprocessWait(pid) && ok);
+}
 
-   fclose(fp);
-   return found;
+static void
+ReadProcMemInfo(ProcMemInfo *m)
+{
+   static const char *const k_keys[5] = {"MemTotal:", "MemAvailable:", "HugePages_Total:",
+                                         "HugePages_Free:", "Hugepagesize:"};
+   char                     text[8192];
+   ReadFileF(text, sizeof(text), "/proc/meminfo");
+   for (int i = 0; i < 5; i++) m->v[i] = FieldNum(text, k_keys[i], -1);
+}
+
+static GpuDevice *
+AddGpu(GpuInventory *inv, GpuVendor vendor, const char *bus, const char *model)
+{
+   GpuDevice *g = &inv->devices[inv->count++];
+   *g           = (GpuDevice){.vendor = vendor};
+   snprintf(g->pci_busid, sizeof(g->pci_busid), "%s", bus);
+   snprintf(g->model, sizeof(g->model), "%s", model);
+   return g;
+}
+
+static void
+AddCudaCap(GpuInventory *inv, const char *cap)
+{
+   int k = 0;
+   while (k < inv->ncaps && strcmp(inv->cuda_caps[k], cap) < 0) k++;
+   if ((k < inv->ncaps && !strcmp(inv->cuda_caps[k], cap)) || inv->ncaps == INFO_MAX_CAPS)
+      return;
+   memmove(inv->cuda_caps[k + 1], inv->cuda_caps[k],
+           (size_t)(inv->ncaps - k) * sizeof(inv->cuda_caps[0]));
+   snprintf(inv->cuda_caps[k], sizeof(inv->cuda_caps[0]), "%s", cap);
+   inv->ncaps++;
 }
 
 static int
-ExtractBracketedToken(const char *line, char *token, size_t len)
+CmpGpuDeviceOrder(const void *lhs, const void *rhs)
 {
-   if (!line || !token || len == 0)
-   {
-      return 0;
-   }
+   const GpuDevice *a = (const GpuDevice *)lhs, *b = (const GpuDevice *)rhs;
+   if (a->vendor != b->vendor) return (int)a->vendor - (int)b->vendor;
+   return a->vendor == GPU_VENDOR_AMD ? strcmp(a->pci_busid, b->pci_busid)
+                                      : (a->card_number - b->card_number);
+}
 
-   const char *start = strchr(line, '[');
-   if (!start)
+#ifdef HYPREDRV_HAVE_INTEL_XE_QUERY
+static bool
+QueryIntelXeMem(int card_num, uint64_t *total, uint64_t *used)
+{
+   char path[64];
+   snprintf(path, sizeof(path), "/dev/dri/card%d", card_num);
+   int fd = open(path, O_RDONLY | O_CLOEXEC);
+   if (fd < 0) return false;
+   struct drm_xe_device_query       q  = {.query = DRM_XE_DEVICE_QUERY_MEM_REGIONS};
+   struct drm_xe_query_mem_regions *r  = NULL;
+   bool                             ok = false;
+   if (ioctl(fd, DRM_IOCTL_XE_DEVICE_QUERY, &q) != 0 ||
+       q.size < sizeof(struct drm_xe_query_mem_regions))
+      goto done;
+   r      = (struct drm_xe_query_mem_regions *)calloc(1, q.size);
+   q.data = (uintptr_t)r;
+   if (!r || ioctl(fd, DRM_IOCTL_XE_DEVICE_QUERY, &q) != 0) goto done;
+   uint64_t vt = 0, vu = 0, st = 0, su = 0;
+   for (uint32_t i = 0; i < r->num_mem_regions; i++)
    {
-      return 0;
+      uint16_t cls     = r->mem_regions[i].mem_class;
+      bool     is_vram = (bool)(cls == DRM_XE_MEM_REGION_CLASS_VRAM);
+      if (!is_vram && cls != DRM_XE_MEM_REGION_CLASS_SYSMEM) continue;
+      *(is_vram ? &vt : &st) += r->mem_regions[i].total_size;
+      *(is_vram ? &vu : &su) += r->mem_regions[i].used;
    }
-   start++;
+   ok = (bool)(vt > 0 || st > 0);
+   if (ok)
+   {
+      *total = vt ? vt : st;
+      *used  = vt ? vu : su;
+   }
+done:
+   free(r);
+   close(fd);
+   return ok;
+}
+#endif
 
-   const char *end = strchr(start, ']');
-   if (!end || end <= start)
+static void
+ProbeNvidiaGpus(GpuInventory *inv)
+{
+   static char *const k_query[] = {
+      "--query-gpu=index,pci.bus_id,name,memory.total,memory.used,driver_version,"
+      "compute_cap",
+      "--query-gpu=index,pci.bus_id,name,memory.total,memory.used,driver_version"};
+   char   out[32768];
+   size_t q = 0;
+   while (q < ARRAY_SIZE(k_query) &&
+          !RunToolCapture("nvidia-smi", k_query[q], "--format=csv,noheader,nounits", out,
+                          sizeof(out)))
+      q++;
+   if (q == ARRAY_SIZE(k_query)) return;
+   char *save = NULL;
+   for (char *l = strtok_r(out, "\n", &save); l && inv->count < INFO_MAX_GPUS;
+        l       = strtok_r(NULL, "\n", &save))
    {
-      return 0;
+      int                idx     = -1;
+      char               bus[24] = "", model[128] = "", drv[64] = "", cap[32] = "";
+      unsigned long long tm = 0, um = 0;
+      if (sscanf(l, "%d, %23[^,], %127[^,], %llu, %llu, %63[^,], %31[^\r\n]", &idx, bus,
+                 model, &tm, &um, drv, cap) < 5)
+         continue;
+      hypredrv_TrimTrailingWhitespace(bus);
+      hypredrv_TrimTrailingWhitespace(model);
+      hypredrv_TrimTrailingWhitespace(drv);
+      hypredrv_TrimTrailingWhitespace(cap);
+      GpuDevice *g = AddGpu(inv, GPU_VENDOR_NVIDIA, bus, model);
+      g->index     = idx;
+      g->mem_total = (uint64_t)tm << 20;
+      g->mem_used  = (uint64_t)um << 20;
+      g->has_mem = g->has_used = (bool)(tm > 0);
+      if (!inv->nvidia_driver[0] && drv[0])
+         snprintf(inv->nvidia_driver, sizeof(inv->nvidia_driver), "%s", drv);
+      if (cap[0]) AddCudaCap(inv, cap);
    }
-
-   size_t n = (size_t)(end - start);
-   if (n >= len)
-   {
-      n = len - 1;
-   }
-   memcpy(token, start, n);
-   token[n] = '\0';
-   return 1;
 }
 
 static void
-PrintLinuxKernelTuningInformation(void)
+ProbeDrmCards(GpuInventory *inv)
 {
-   printf("Linux Kernel Tuning\n");
-   printf("--------------------\n");
-
-   struct sysinfo info;
-   if (sysinfo(&info) == 0)
+   DIR *dir = opendir("/sys/class/drm");
+   if (!dir) return;
+   int            start = inv->count;
+   struct dirent *ent   = NULL;
+   while ((ent = readdir(dir)) != NULL && inv->count < INFO_MAX_GPUS)
    {
-      long uptime = info.uptime;
-      long days   = uptime / 86400;
-      uptime      = uptime % 86400;
-      long hours  = uptime / 3600;
-      uptime      = uptime % 3600;
-      long mins   = uptime / 60;
-
-      printf("System uptime         : %ldd %02ldh %02ldm\n", days, hours, mins);
-      printf("Load average (1/5/15) : %.2f / %.2f / %.2f\n",
-             (double)info.loads[0] / 65536.0, (double)info.loads[1] / 65536.0,
-             (double)info.loads[2] / 65536.0);
-   }
-
-   char line[256];
-   char token[64];
-
-   if (ReadLineFromFile("/sys/kernel/mm/transparent_hugepage/enabled", line,
-                        sizeof(line)))
-   {
-      if (ExtractBracketedToken(line, token, sizeof(token)))
+      int  card  = -1;
+      char extra = '\0', drv[32], bus[24], text[2048];
+      if (sscanf(ent->d_name, "card%d%c", &card, &extra) != 1 ||
+          !ReadFileF(text, sizeof(text), "/sys/class/drm/%s/device/uevent",
+                     ent->d_name) ||
+          !GetField(text, "DRIVER=", drv, sizeof(drv)) ||
+          !GetField(text, "PCI_SLOT_NAME=", bus, sizeof(bus)))
+         continue;
+      if (!strcmp(drv, "amdgpu"))
       {
-         printf("THP policy            : %s\n", token);
+         long long tot =
+            ReadNumF("/sys/class/drm/%s/device/mem_info_vram_total", ent->d_name);
+         long long used =
+            ReadNumF("/sys/class/drm/%s/device/mem_info_vram_used", ent->d_name);
+         if (tot <= 0) continue;
+         GpuDevice *g   = AddGpu(inv, GPU_VENDOR_AMD, bus, "");
+         g->card_number = card;
+         g->mem_total   = (uint64_t)tot;
+         g->has_mem     = true;
+         g->has_used    = (bool)(used >= 0);
+         g->mem_used    = g->has_used ? (uint64_t)used : 0u;
       }
-      else
+      else if (!strcmp(drv, "xe"))
       {
-         printf("THP policy            : %s\n", line);
-      }
-   }
-
-   if (ReadLineFromFile("/sys/kernel/mm/transparent_hugepage/defrag", line, sizeof(line)))
-   {
-      if (ExtractBracketedToken(line, token, sizeof(token)))
-      {
-         printf("THP defrag policy     : %s\n", token);
-      }
-      else
-      {
-         printf("THP defrag policy     : %s\n", line);
+         GpuDevice *g   = AddGpu(inv, GPU_VENDOR_INTEL, bus, "");
+         g->card_number = card;
+#ifdef HYPREDRV_HAVE_INTEL_XE_QUERY
+         g->has_mem = g->has_used = QueryIntelXeMem(card, &g->mem_total, &g->mem_used);
+#endif
       }
    }
-
-   int numa_balancing = -1;
-   if (ReadIntFromFile("/proc/sys/kernel/numa_balancing", &numa_balancing))
-   {
-      printf("NUMA balancing        : %s\n", numa_balancing ? "enabled" : "disabled");
-   }
-
-   int overcommit = -1;
-   if (ReadIntFromFile("/proc/sys/vm/overcommit_memory", &overcommit))
-   {
-      const char *mode = "unknown";
-      if (overcommit == 0)
-      {
-         mode = "heuristic";
-      }
-      else if (overcommit == 1)
-      {
-         mode = "always";
-      }
-      else if (overcommit == 2)
-      {
-         mode = "never";
-      }
-      printf("Overcommit policy     : %d (%s)\n", overcommit, mode);
-   }
-
-   int zone_reclaim = -1;
-   if (ReadIntFromFile("/proc/sys/vm/zone_reclaim_mode", &zone_reclaim))
-   {
-      printf("Zone reclaim mode     : %d\n", zone_reclaim);
-   }
-
-   unsigned long long hugepages_total = 0;
-   unsigned long long hugepages_free  = 0;
-   unsigned long long hugepage_size   = 0;
-   if (ReadUllFromProcMeminfo("HugePages_Total", &hugepages_total))
-   {
-      printf("HugePages total/free  : %llu / ", hugepages_total);
-      if (ReadUllFromProcMeminfo("HugePages_Free", &hugepages_free))
-      {
-         printf("%llu\n", hugepages_free);
-      }
-      else
-      {
-         printf("unknown\n");
-      }
-   }
-   if (ReadUllFromProcMeminfo("Hugepagesize", &hugepage_size))
-   {
-      printf("HugePage size         : %llu kB\n", hugepage_size);
-   }
-
-   printf("\n");
+   closedir(dir);
+   qsort(&inv->devices[start], (size_t)(inv->count - start), sizeof(inv->devices[0]),
+         CmpGpuDeviceOrder);
+   for (int i = start, ai = 0, ii = 0; i < inv->count; i++)
+      inv->devices[i].index = inv->devices[i].vendor == GPU_VENDOR_AMD ? ai++ : ii++;
 }
 
 static void
-PrintLinuxNumaInformation(double bytes_to_gib)
+ProbeAmdDriver(GpuInventory *inv)
 {
-   printf("\nNUMA Information\n");
-   printf("-----------------\n");
+   char path[PATH_MAX], out[32768];
+   if (!FindToolInSafeDirs("amd-smi", path)) return;
+   for (int d = 0; d < 4 && !inv->amd_driver[0]; d++)
+   {
+      char *sl = strrchr(path, '/');
+      if (!sl || sl == path) break;
+      *sl = '\0';
+      char ver[48];
+      if (ReadFileF(ver, sizeof(ver), "%s/.info/version", path))
+      {
+         ver[strcspn(ver, "\r\n")] = '\0';
+         if (ver[0]) snprintf(inv->amd_driver, sizeof(inv->amd_driver), "ROCm %s", ver);
+      }
+   }
+   if (inv->amd_driver[0] ||
+       !RunToolCapture("amd-smi", "version", NULL, out, sizeof(out)))
+      return;
+   out[strcspn(out, "\r\n")] = '\0';
+   const char *p             = strstr(out, "ROCm version:");
+   if (!p)
+   {
+      CopyLine(out, inv->amd_driver, sizeof(inv->amd_driver));
+      return;
+   }
+   p += 13 + strspn(p + 13, " ");
+   size_t n = strcspn(p, "|");
+   while (n > 0 && p[n - 1] == ' ') n--;
+   snprintf(inv->amd_driver, sizeof(inv->amd_driver), "ROCm %.*s", (int)n, p);
+}
 
-   DIR *node_dir = opendir("/sys/devices/system/node");
-   if (!node_dir)
+static void
+ProbeIntelClinfo(GpuInventory *inv)
+{
+   for (int i = 0; i < inv->count; i++)
+      if (inv->devices[i].vendor == GPU_VENDOR_INTEL && inv->devices[i].has_mem) return;
+   char out[32768];
+   if (!RunToolCapture("clinfo", NULL, NULL, out, sizeof(out))) return;
+   int   ii       = 0;
+   bool  is_intel = false;
+   char *save     = NULL;
+   for (char *l = strtok_r(out, "\n", &save); l; l = strtok_r(NULL, "\n", &save))
+   {
+      l += strspn(l, " \t");
+      if (!strncmp(l, "Name:", 5))
+      {
+         is_intel = (bool)(strstr(l, "Intel") && strstr(l, "Graphics"));
+         continue;
+      }
+      if (!is_intel || strncmp(l, "Global memory size:", 19) != 0) continue;
+      is_intel       = false;
+      uint64_t bytes = (uint64_t)strtoull(l + 19, NULL, 10);
+      if (!bytes) continue;
+      GpuDevice *g = NULL;
+      for (int i = 0; i < inv->count && !g; i++)
+         if (inv->devices[i].vendor == GPU_VENDOR_INTEL && inv->devices[i].index == ii)
+            g = &inv->devices[i];
+      if (!g && inv->count < INFO_MAX_GPUS)
+      {
+         g        = AddGpu(inv, GPU_VENDOR_INTEL, "", "");
+         g->index = ii;
+      }
+      if (g && !g->has_mem)
+      {
+         g->mem_total = bytes;
+         g->has_mem   = true;
+      }
+      ii++;
+   }
+}
+
+static void
+PrintLinuxNuma(double gib)
+{
+   printf("\nNUMA Information\n-----------------\n");
+   DIR *dir = opendir("/sys/devices/system/node");
+   if (!dir)
    {
       printf("NUMA details unavailable (missing /sys/devices/system/node)\n\n");
       return;
    }
-
-   struct dirent *entry = NULL;
    int            nodes = 0;
-   while ((entry = readdir(node_dir)) != NULL)
+   struct dirent *ent   = NULL;
+   while ((ent = readdir(dir)) != NULL)
    {
-      if (strncmp(entry->d_name, "node", 4) != 0)
-      {
+      char text[4096], lbl[32];
+      if (strncmp(ent->d_name, "node", 4) != 0 ||
+          !isdigit((unsigned char)ent->d_name[4]) ||
+          !ReadFileF(text, sizeof(text), "/sys/devices/system/node/%s/meminfo",
+                     ent->d_name))
          continue;
-      }
-      if (!isdigit((unsigned char)entry->d_name[4]))
-      {
-         continue;
-      }
-
-      char meminfo_path[PATH_MAX];
-      snprintf(meminfo_path, sizeof(meminfo_path), "/sys/devices/system/node/%s/meminfo",
-               entry->d_name);
-
-      FILE *memfp = fopen(meminfo_path, "r");
-      if (!memfp)
-      {
-         continue;
-      }
-
-      unsigned long long mem_total_kb = 0;
-      unsigned long long mem_free_kb  = 0;
-      char               line[256];
-      while (fgets(line, sizeof(line), memfp))
-      {
-         if (strncmp(line, "MemTotal:", 9) == 0)
-         {
-            sscanf(line, "MemTotal: %llu kB", &mem_total_kb);
-         }
-         else if (strncmp(line, "MemFree:", 8) == 0)
-         {
-            sscanf(line, "MemFree: %llu kB", &mem_free_kb);
-         }
-      }
-      fclose(memfp);
-
-      double total_gib = (double)mem_total_kb * 1024.0 / bytes_to_gib;
-      double free_gib  = (double)mem_free_kb * 1024.0 / bytes_to_gib;
-      double used_gib  = total_gib - free_gib;
-      double used_pct  = total_gib > 0.0 ? (used_gib / total_gib) * 100.0 : 0.0;
-
-      int node_index = atoi(entry->d_name + 4);
-      if (mem_total_kb > 0)
-      {
-         printf("NUMA node %-3d         : %6.2f / %6.2f  (%5.2f %%) GiB used\n",
-                node_index, used_gib, total_gib, used_pct);
-      }
-      else
-      {
-         printf("NUMA node %-3d         : memory data unavailable\n", node_index);
-      }
+      long long tkb = FieldNum(text, "MemTotal:", 0), fkb = FieldNum(text, "MemFree:", 0);
+      double    tg = (double)tkb * 1024.0 / gib;
+      snprintf(lbl, sizeof(lbl), "NUMA node %-3d", atoi(ent->d_name + 4));
+      if (tkb > 0) PrintMemUsage(lbl, tg - ((double)fkb * 1024.0 / gib), tg, " used");
+      else printf("%-21s : memory data unavailable\n", lbl);
       nodes++;
    }
-   closedir(node_dir);
-
-   if (nodes == 0)
-   {
-      printf("No NUMA nodes detected.\n");
-   }
+   closedir(dir);
+   if (!nodes) printf("No NUMA nodes detected.\n");
    printf("\n");
 }
 
 static void
-PrintNetworkInformation(void)
+PrintLinuxNetwork(void)
 {
-   printf("Network / Interconnect\n");
-   printf("----------------------\n");
-
-   DIR *ib_dir = opendir("/sys/class/infiniband");
-   if (ib_dir)
+   printf("Network / Interconnect\n----------------------\n");
+   bool           found_ib = false;
+   DIR           *dir      = opendir("/sys/class/infiniband");
+   struct dirent *ent      = NULL;
+   while (dir && (ent = readdir(dir)) != NULL)
    {
-      struct dirent *entry = NULL;
-      int            found = 0;
-      char           line[256];
-      while ((entry = readdir(ib_dir)) != NULL)
-      {
-         if (entry->d_name[0] == '.')
-         {
-            continue;
-         }
-         found = 1;
-         char desc_path[PATH_MAX];
-         snprintf(desc_path, sizeof(desc_path), "/sys/class/infiniband/%s/node_desc",
-                  entry->d_name);
-         if (ReadLineFromFile(desc_path, line, sizeof(line)))
-         {
-            printf("InfiniBand %-9s : %s\n", entry->d_name, line);
-         }
-         else
-         {
-            printf("InfiniBand %-9s : (description unavailable)\n", entry->d_name);
-         }
-      }
-      closedir(ib_dir);
-      if (!found)
-      {
-         printf("InfiniBand            : Not detected\n");
-      }
+      char line[256];
+      if (ent->d_name[0] == '.') continue;
+      found_ib = true;
+      bool ok =
+         ReadFileF(line, sizeof(line), "/sys/class/infiniband/%s/node_desc", ent->d_name);
+      line[strcspn(line, "\r\n")] = '\0';
+      printf("InfiniBand %-9s : %s\n", ent->d_name,
+             ok ? line : "(description unavailable)");
    }
-   else
+   if (dir) closedir(dir);
+   if (!found_ib) printf("InfiniBand            : Not detected\n");
+   dir = opendir("/sys/class/net");
+   if (!dir)
    {
-      printf("InfiniBand            : Not detected\n");
-   }
-
-   DIR *net_dir = opendir("/sys/class/net");
-   if (net_dir)
-   {
-      struct dirent *entry = NULL;
-      while ((entry = readdir(net_dir)) != NULL)
-      {
-         if (entry->d_name[0] == '.')
-         {
-            continue;
-         }
-         if (strcmp(entry->d_name, "lo") == 0)
-         {
-            continue;
-         }
-
-         char speed_path[PATH_MAX];
-         snprintf(speed_path, sizeof(speed_path), "/sys/class/net/%s/speed",
-                  entry->d_name);
-         int speed_mbps = -1;
-         ReadIntFromFile(speed_path, &speed_mbps);
-
-         char state_path[PATH_MAX];
-         snprintf(state_path, sizeof(state_path), "/sys/class/net/%s/operstate",
-                  entry->d_name);
-         char state[64];
-         state[0] = '\0';
-         ReadLineFromFile(state_path, state, sizeof(state));
-
-         if (speed_mbps > 0)
-         {
-            printf("Interface %-11s : %4d Mbps (%s)\n", entry->d_name, speed_mbps,
-                   state[0] ? state : "unknown");
-         }
-         else
-         {
-            printf("Interface %-11s : unknown speed (%s)\n", entry->d_name,
-                   state[0] ? state : "unknown");
-         }
-      }
-      closedir(net_dir);
-   }
-   else
-   {
-      printf("Network interfaces    : Unavailable\n");
-   }
-   printf("\n");
-}
-
-static void
-NvidiaCapabilityAdd(char caps[64][32], int *cap_count, const char *cap)
-{
-   if (!cap || cap[0] == '\0' || *cap_count >= 64)
-   {
+      printf("Network interfaces    : Unavailable\n\n");
       return;
    }
-   for (int i = 0; i < *cap_count; i++)
+   while ((ent = readdir(dir)) != NULL)
    {
-      if (!strcmp(caps[i], cap))
-      {
-         return;
-      }
+      char state[64];
+      if (ent->d_name[0] == '.' || !strcmp(ent->d_name, "lo")) continue;
+      long long speed = ReadNumF("/sys/class/net/%s/speed", ent->d_name);
+      ReadFileF(state, sizeof(state), "/sys/class/net/%s/operstate", ent->d_name);
+      state[strcspn(state, "\r\n")] = '\0';
+      const char *st                = state[0] ? state : "unknown";
+      if (speed > 0) /* sysfs reports -1 for a down link */
+         printf("Interface %-11s : %4lld Mbps (%s)\n", ent->d_name, speed, st);
+      else printf("Interface %-11s : unknown speed (%s)\n", ent->d_name, st);
    }
-   snprintf(caps[*cap_count], sizeof(caps[0]), "%s", cap);
-   (*cap_count)++;
-}
-
-/* Vendor driver/runtime probes for the accelerator report. Each returns
- * nonzero when it managed to print something. */
-static int
-PrintNvidiaRuntimeInfo(void)
-{
-   char  nvidia_path[PATH_MAX];
-   char  output[32768];
-   char  caps[64][32];
-   int   cap_count    = 0;
-   int   printed      = 0;
-   int   have_caps    = 1;
-   char *saveptr      = NULL;
-   char *line         = NULL;
-   char *query_both[] = {nvidia_path, "--query-gpu=driver_version,compute_cap",
-                         "--format=csv,noheader", NULL};
-   char *query_drv[]  = {nvidia_path, "--query-gpu=driver_version",
-                         "--format=csv,noheader", NULL};
-
-   if (!FindExecutableInPath("nvidia-smi", nvidia_path, sizeof(nvidia_path)))
-   {
-      return 0;
-   }
-
-   /* One nvidia-smi run for both fields ("<driver>, <cap>" per GPU); drivers
-    * that predate the compute_cap field only report the driver version. */
-   if (!RunCommandCapture(nvidia_path, query_both, 1, output, sizeof(output)))
-   {
-      have_caps = 0;
-      if (!RunCommandCapture(nvidia_path, query_drv, 1, output, sizeof(output)))
-      {
-         return 0;
-      }
-   }
-
-   for (line = strtok_r(output, "\n", &saveptr); line;
-        line = strtok_r(NULL, "\n", &saveptr))
-   {
-      char *cap = have_caps ? strchr(line, ',') : NULL;
-      if (cap)
-      {
-         *cap++ = '\0';
-         while (*cap == ' ')
-         {
-            cap++;
-         }
-         hypredrv_TrimTrailingWhitespace(cap);
-      }
-      hypredrv_TrimTrailingWhitespace(line);
-
-      if (!printed && line[0] != '\0')
-      {
-         printf("NVIDIA driver         : %s\n", line);
-         printed = 1;
-      }
-
-      NvidiaCapabilityAdd(caps, &cap_count, cap);
-   }
-
-   if (cap_count > 0)
-   {
-      qsort(caps, (size_t)cap_count, sizeof(caps[0]), CompareFixedStrings);
-      for (int i = 0; i < cap_count; i++)
-      {
-         printf("%s%s\n",
-                (i == 0) ? "CUDA comp. capability : " : "                        ",
-                caps[i]);
-      }
-      printed = 1;
-   }
-
-   return printed;
-}
-
-/* Reads the first line of `<root>/.info/version` from the ROCm installation that
- * contains `path` (searching a few parent directories). Returns 1 on success. */
-static int
-ReadRocmInstallVersion(const char *path, char *version, size_t len)
-{
-   char dir[PATH_MAX];
-
-   snprintf(dir, sizeof(dir), "%s", path);
-   for (int depth = 0; depth < 4; depth++)
-   {
-      char *slash = strrchr(dir, '/');
-      char  file[PATH_MAX + 16];
-      FILE *fp = NULL;
-
-      if (!slash || slash == dir)
-      {
-         return 0;
-      }
-      *slash = '\0';
-      snprintf(file, sizeof(file), "%s/.info/version", dir);
-      fp = fopen(file, "r");
-      if (fp)
-      {
-         int ok = fgets(version, (int)len, fp) != NULL;
-         fclose(fp);
-         if (ok)
-         {
-            hypredrv_TrimTrailingWhitespace(version);
-            return version[0] != '\0';
-         }
-         return 0;
-      }
-   }
-   return 0;
-}
-
-static int
-PrintAmdRuntimeInfo(void)
-{
-   int printed = 0;
-
-   {
-      char amd_path[PATH_MAX];
-      char rocm_version[64];
-      if (FindExecutableInPath("amd-smi", amd_path, sizeof(amd_path)) &&
-          ReadRocmInstallVersion(amd_path, rocm_version, sizeof(rocm_version)))
-      {
-         /* The installation records its ROCm version: skip a slow amd-smi run. */
-         printf("AMD driver            : ROCm %s\n", rocm_version);
-         printed = 1;
-      }
-      else if (amd_path[0] != '\0')
-      {
-         {
-            char  output[32768];
-            char *argv[] = {amd_path, "version", NULL};
-            if (RunCommandCapture(amd_path, argv, 1, output, sizeof(output)))
-            {
-               char *saveptr    = NULL;
-               char *first_line = strtok_r(output, "\n", &saveptr);
-               if (first_line)
-               {
-                  const char *rocm_ver = strstr(first_line, "ROCm version:");
-                  if (rocm_ver)
-                  {
-                     rocm_ver += strlen("ROCm version:");
-                     while (*rocm_ver == ' ') rocm_ver++;
-                     // Extract version number (until next | or end of line)
-                     char version[64] = {0};
-                     int  i           = 0;
-                     while (*rocm_ver && *rocm_ver != '|' &&
-                            i < (int)(sizeof(version) - 1))
-                     {
-                        version[i++] = *rocm_ver++;
-                     }
-                     version[i] = '\0';
-                     // Trim trailing spaces
-                     while (i > 0 && version[i - 1] == ' ') version[--i] = '\0';
-                     printf("AMD driver            : ROCm %s\n", version);
-                  }
-                  else
-                  {
-                     hypredrv_TrimTrailingWhitespace(first_line);
-                     printf("AMD driver            : %s\n", first_line);
-                  }
-                  printed = 1;
-               }
-            }
-         }
-      }
-   }
-
-   return printed;
-}
-
-static void
-PrintAcceleratorRuntimeInformation(void)
-{
-   printf("Accelerator Runtime Information\n");
-   printf("--------------------------------\n");
-
-   int printed = 0;
-
-   printed |= PrintNvidiaRuntimeInfo();
-
-   printed |= PrintAmdRuntimeInfo();
-
-   const char *level_zero = getenv("ONEAPI_DEVICE_SELECTOR");
-   if (level_zero && level_zero[0])
-   {
-      printf("oneAPI selector       : %s\n", level_zero);
-      printed = 1;
-   }
-
-   if (!printed)
-   {
-      printf("No accelerator tooling detected.\n");
-   }
+   closedir(dir);
    printf("\n");
 }
 
-#endif /* __APPLE__ */
+static void
+PrintLinuxKernelTuning(const ProcMemInfo *mem)
+{
+   printf("Linux Kernel Tuning\n--------------------\n");
+   struct sysinfo si;
+   if (sysinfo(&si) == 0)
+      printf("System uptime         : %ldd %02ldh %02ldm\n"
+             "Load average (1/5/15) : %.2f / %.2f / %.2f\n",
+             si.uptime / 86400, (si.uptime % 86400) / 3600, (si.uptime % 3600) / 60,
+             (double)si.loads[0] / 65536.0, (double)si.loads[1] / 65536.0,
+             (double)si.loads[2] / 65536.0);
 
-/*--------------------------------------------------------------------------
- * PrintExitInfo
- *--------------------------------------------------------------------------*/
+   static const char *const k_thp[][2] = {
+      {"THP policy", "/sys/kernel/mm/transparent_hugepage/enabled"},
+      {"THP defrag policy", "/sys/kernel/mm/transparent_hugepage/defrag"}};
+   for (size_t i = 0; i < ARRAY_SIZE(k_thp); i++)
+   {
+      char line[256], mode[64];
+      if (!ReadFileF(line, sizeof(line), "%s", k_thp[i][1])) continue;
+      line[strcspn(line, "\r\n")] = '\0';
+      const char *lb              = strchr(line, '[');
+      printf("%-21s : %s\n", k_thp[i][0],
+             (lb && sscanf(lb, "[%63[^]]", mode) == 1) ? mode : line);
+   }
+   long long val = ReadNumF("/proc/sys/kernel/numa_balancing");
+   if (val >= 0) printf("NUMA balancing        : %s\n", val ? "enabled" : "disabled");
+   val = ReadNumF("/proc/sys/vm/overcommit_memory");
+   if (val >= 0)
+   {
+      static const char *const k_modes[] = {"heuristic", "always", "never"};
+      printf("Overcommit policy     : %lld (%s)\n", val,
+             val < 3 ? k_modes[val] : "unknown");
+   }
+   val = ReadNumF("/proc/sys/vm/zone_reclaim_mode");
+   if (val >= 0) printf("Zone reclaim mode     : %lld\n", val);
+   if (mem->v[PM_HP_TOT] >= 0 && mem->v[PM_HP_FREE] >= 0)
+      printf("HugePages total/free  : %lld / %lld\n", mem->v[PM_HP_TOT],
+             mem->v[PM_HP_FREE]);
+   else if (mem->v[PM_HP_TOT] >= 0)
+      printf("HugePages total/free  : %lld / unknown\n", mem->v[PM_HP_TOT]);
+   if (mem->v[PM_HP_SIZE] >= 0)
+      printf("HugePage size         : %lld kB\n", mem->v[PM_HP_SIZE]);
+   printf("\n");
+}
+#endif /* !__APPLE__ */
+
+static void
+PrintCpuMemory(double gib, const ProcMemInfo *m)
+{
+#ifdef __APPLE__
+   (void)m;
+   size_t total = 0, len = sizeof(total);
+   sysctlbyname("hw.memsize", &total, &len, NULL, 0);
+   mach_msg_type_number_t count  = HOST_VM_INFO_COUNT;
+   vm_statistics_data_t   vmstat = {0};
+   if (host_statistics(mach_host_self(), HOST_VM_INFO, (host_info_t)&vmstat, &count) ==
+       KERN_SUCCESS)
+   {
+      long   pg   = sysconf(_SC_PAGESIZE);
+      size_t free = pg > 0 ? (size_t)vmstat.free_count * (size_t)pg : 0u;
+      PrintMemUsage("CPU RAM used", (double)(free < total ? total - free : 0u) / gib,
+                    (double)total / gib, "");
+   }
+#else
+   double tg = 0.0, ug = 0.0;
+   if (m->v[PM_TOTAL] >= 0 && m->v[PM_AVAIL] >= 0 && m->v[PM_TOTAL] >= m->v[PM_AVAIL])
+   {
+      tg = (double)m->v[PM_TOTAL] * 1024.0 / gib;
+      ug = tg - ((double)m->v[PM_AVAIL] * 1024.0 / gib);
+   }
+   else
+   {
+      struct sysinfo si;
+      if (sysinfo(&si) != 0 || !si.totalram) return;
+      tg = (double)si.totalram * (double)si.mem_unit / gib;
+      ug = tg - ((double)si.freeram * (double)si.mem_unit / gib);
+   }
+   PrintMemUsage("CPU RAM used", ug, tg, "");
+#endif
+}
+
+#ifndef __APPLE__
+static int
+ProbeLinuxCpuModels(char models[8][256])
+{
+   int   sockets = 0;
+   FILE *fp      = fopen("/proc/cpuinfo", "r");
+   if (fp)
+   {
+      unsigned seen = 0;
+      char     line[512];
+      while (fgets(line, sizeof(line), fp))
+      {
+         const char *colon = strchr(line, ':');
+         if (!colon) continue;
+         if (!strncmp(line, "physical id", 11))
+         {
+            int id = atoi(colon + 1);
+            if (id >= 0 && id < 8 && !(seen & (1u << (unsigned)id)))
+            {
+               seen |= 1u << (unsigned)id;
+               sockets++;
+            }
+         }
+         else if (!strncmp(line, "model name", 10) && sockets > 0)
+         {
+            CopyLine(colon + 1, models[sockets - 1], 256);
+         }
+      }
+      fclose(fp);
+   }
+   if (sockets) return sockets;
+   char lscpu_text[32768], model[256];
+   if (!RunToolCapture("lscpu", NULL, NULL, lscpu_text, sizeof(lscpu_text))) return 0;
+   sockets = (int)FieldNum(lscpu_text, "Socket(s):", 0);
+   if (GetField(lscpu_text, "Model name:", model, sizeof(model)))
+      for (int i = 0; i < sockets && i < 8; i++) snprintf(models[i], 256, "%s", model);
+   return sockets;
+}
+
+static void
+PrintLegacyLinuxGpuModels(const GpuInventory *inv)
+{
+   static const char *const k_ctrl[] = {
+      "VGA compatible controller: ", "3D controller: ", "2D controller: ",
+      "Display controller: ", "Processing accelerators: "};
+   char out[32768];
+   int  gcount = 0;
+   if (!RunToolCapture("lspci", NULL, NULL, out, sizeof(out)))
+   {
+      for (int i = 0; i < inv->count; i++)
+         if (inv->devices[i].model[0])
+            printf("GPU Model #%d          : %s\n", gcount++, inv->devices[i].model);
+      return;
+   }
+   char *save = NULL;
+   for (char *l = strtok_r(out, "\n", &save); l; l = strtok_r(NULL, "\n", &save))
+   {
+      if (strstr(l, "Matrox") || strstr(l, "ASPEED") || strstr(l, "Nuvoton")) continue;
+      for (size_t i = 0; i < ARRAY_SIZE(k_ctrl); i++)
+      {
+         const char *pos = strstr(l, k_ctrl[i]);
+         if (!pos) continue;
+         char model[256];
+         CopyLine(pos + strlen(k_ctrl[i]), model, sizeof(model));
+         if (model[0]) printf("GPU Model #%d          : %s\n", gcount++, model);
+         break;
+      }
+   }
+}
+#endif
+
+static void
+PrintLegacyHardware(int num_nodes, double gib, const ProcMemInfo *mem,
+                    const GpuInventory *inv)
+{
+   int  sockets = 0, threads = 0;
+   char models[8][256] = {{0}};
+#ifdef __APPLE__
+   size_t len = sizeof(threads);
+   sysctlbyname("hw.ncpu", &threads, &len, NULL, 0);
+   len = sizeof(sockets);
+   sysctlbyname("hw.packages", &sockets, &len, NULL, 0);
+   for (int i = 0; i < sockets && i < 8; i++)
+   {
+      len = sizeof(models[i]);
+      sysctlbyname("machdep.cpu.brand_string", models[i], &len, NULL, 0);
+   }
+#else
+   sockets = ProbeLinuxCpuModels(models);
+   threads = (int)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+   printf("Processing Units\n-----------------\n"
+          "Number of Nodes       : %d\nNumber of Processors  : %d\n"
+          "Number of CPU threads : %d\nTot. # of Processors  : %lld\n"
+          "Tot. # of CPU threads : %lld\n",
+          num_nodes, sockets, threads, (long long)num_nodes * sockets,
+          (long long)num_nodes * threads);
+   for (int i = 0; i < sockets && i < 8; i++)
+      printf("CPU Model #%d          : %s\n", i, models[i]);
+#ifndef __APPLE__
+   PrintLegacyLinuxGpuModels(inv);
+#endif
+   printf("\nMemory Information\n------------------\n");
+   PrintCpuMemory(gib, mem);
+#ifndef __APPLE__
+   for (int i = 0; i < inv->count; i++)
+   {
+      const GpuDevice *g = &inv->devices[i];
+      if (!g->has_mem) continue;
+      char label[32];
+      snprintf(label, sizeof(label), "GPU RAM %s #%d", k_gpu_vendors[g->vendor],
+               g->index);
+      if (g->has_used)
+         PrintMemUsage(label, (double)g->mem_used / gib, (double)g->mem_total / gib, "");
+      else
+         printf("%-21s :    n/a / %6.2f  (  n/a ) GiB\n", label,
+                (double)g->mem_total / gib);
+   }
+   PrintLinuxNuma(gib);
+   PrintLinuxNetwork();
+#endif
+}
+
+#ifdef HAVE_HWLOC
+#define HWLOC_IS_CACHE(t) ((t) >= HWLOC_OBJ_L1CACHE && (t) <= HWLOC_OBJ_L5CACHE)
+
+static const char *
+HwlocFirstInfo(hwloc_obj_t a, hwloc_obj_t b, const char *k1, const char *k2,
+               const char *k3)
+{
+   const char *v = hwloc_obj_get_info_by_name(a, k1);
+   if (!v) v = hwloc_obj_get_info_by_name(a, k2);
+   return v ? v : hwloc_obj_get_info_by_name(b, k3);
+}
+
+static void
+HwlocPrintTree(hwloc_obj_t obj, int depth)
+{
+   if (HWLOC_IS_CACHE(obj->type))
+   {
+      for (unsigned i = 0; i < obj->arity; i++) HwlocPrintTree(obj->children[i], depth);
+      return;
+   }
+   if (obj->type == HWLOC_OBJ_CORE || obj->type == HWLOC_OBJ_PU) return;
+   char ts[32];
+   hwloc_obj_type_snprintf(ts, sizeof(ts), obj, 1);
+   printf("%*s%s[%u]\n", (depth > 0 && depth < 16) ? depth * 2 : 0, "", ts,
+          obj->logical_index);
+   for (unsigned i = 0; i < obj->arity; i++)
+   {
+      hwloc_obj_t c = obj->children[i];
+      if (!HWLOC_IS_CACHE(c->type) &&
+          !(obj->type == HWLOC_OBJ_PACKAGE && c->type == HWLOC_OBJ_PU))
+         HwlocPrintTree(c, depth + 1);
+   }
+}
+
+static const GpuDevice *
+HwlocGpuWithMemory(const GpuInventory *inv, const char *bus)
+{
+   const GpuDevice *d = NULL;
+#ifndef __APPLE__
+   const char *bs = (strchr(bus, ':')) ? strchr(bus, ':') + 1 : bus;
+   for (int j = 0; j < inv->count && !d; j++)
+   {
+      const char *ds = strchr(inv->devices[j].pci_busid, ':');
+      ds             = (ds && strchr(ds + 1, ':')) ? ds + 1 : inv->devices[j].pci_busid;
+      if (inv->devices[j].has_mem && !strcmp(bs, ds)) d = &inv->devices[j];
+   }
+#else
+   (void)inv;
+   (void)bus;
+#endif
+   return d;
+}
+
+static void
+PrintHwlocGpus(hwloc_topology_t topo, double gib, const GpuInventory *inv)
+{
+   (void)inv;
+   int ngpus = 0;
+   for (hwloc_obj_t os = NULL;
+        (os = hwloc_get_next_osdev(topo, os)) != NULL && ngpus < INFO_MAX_GPUS;)
+   {
+      bool        ok  = (bool)(os->attr->osdev.type == HWLOC_OBJ_OSDEV_GPU ||
+                       (os->attr->osdev.type == HWLOC_OBJ_OSDEV_COPROC &&
+                        (!os->subtype || (strcmp(os->subtype, "CUDA") != 0 &&
+                                          strcmp(os->subtype, "OpenCL") != 0))));
+      hwloc_obj_t pci = os;
+      while (ok && pci && pci->type != HWLOC_OBJ_PCI_DEVICE) pci = pci->parent;
+      if (!ok || !pci || (pci->attr->pcidev.class_id >> 8) != 0x03) continue;
+      if (!ngpus) printf("\nGPU Information\n----------------\n");
+      char bus[24];
+      snprintf(bus, sizeof(bus), "%04x:%02x:%02x.%d", pci->attr->pcidev.domain,
+               pci->attr->pcidev.bus, pci->attr->pcidev.dev, pci->attr->pcidev.func);
+      const char *v =
+         HwlocFirstInfo(os, pci, "GPUVendor", "LevelZeroVendor", "PCIVendor");
+      const char *m = HwlocFirstInfo(os, pci, "GPUModel", "LevelZeroModel", "PCIDevice");
+      const char *u = HwlocFirstInfo(os, os, "NVIDIAUUID", "AMDUUID", "LevelZeroUUID");
+      printf("GPU #%d\n  Model                : %.*s %s\n  PCI Bus ID           : %s\n",
+             ngpus++, v ? (int)strcspn(v, " \t") : 0, v ? v : "", m ? m : "unknown", bus);
+      if (u) printf("  UUID                 : %s\n", u);
+      const GpuDevice *d = HwlocGpuWithMemory(inv, bus);
+      if (d)
+         printf("  Memory               : %6.2f / %6.2f GiB (%5.2f %%) [%s #%d]\n",
+                (double)d->mem_used / gib, (double)d->mem_total / gib,
+                100.0 * (double)d->mem_used / (double)d->mem_total,
+                k_gpu_vendors[d->vendor], d->index);
+      else printf("  Memory               : unavailable\n");
+   }
+   printf(ngpus ? "\n" : "\nGPU Information       : Not detected\n");
+}
+
+static void
+PrintHwlocHardware(hwloc_topology_t topo, int num_nodes, double gib,
+                   const ProcMemInfo *mem, const GpuInventory *inv)
+{
+   int pkg  = hwloc_get_nbobjs_by_type(topo, HWLOC_OBJ_PACKAGE);
+   int core = hwloc_get_nbobjs_by_type(topo, HWLOC_OBJ_CORE);
+   int pu   = hwloc_get_nbobjs_by_type(topo, HWLOC_OBJ_PU);
+   printf("CPU Topology\n------------\n"
+          "Number of Nodes       : %d\nPackages (sockets)    : %d\n"
+          "Cores                : %d\nProcessing Units     : %d\n"
+          "NUMA domains         : %d\n",
+          num_nodes, pkg, core, pu, hwloc_get_nbobjs_by_type(topo, HWLOC_OBJ_NUMANODE));
+   if (core > 0 && pkg > 0) printf("Cores per package    : %d\n", core / pkg);
+   if (pu > 0 && core > 0) printf("PUs per core (SMT)   : %d-way\n", pu / core);
+
+   printf("\nCache Hierarchy\n-----------------\n");
+   for (hwloc_obj_type_t ct = HWLOC_OBJ_L1CACHE; ct <= HWLOC_OBJ_L5CACHE; ct++)
+   {
+      int cnt = hwloc_get_nbobjs_by_type(topo, ct);
+      if (cnt <= 0) continue;
+      hwloc_obj_t        first = hwloc_get_obj_by_type(topo, ct, 0);
+      unsigned long long lo = first->attr->cache.size / 1024, hi = lo;
+      for (int i = 1; i < cnt; i++)
+      {
+         hwloc_obj_t        c  = hwloc_get_obj_by_type(topo, ct, (unsigned)i);
+         unsigned long long sz = c ? c->attr->cache.size / 1024 : lo;
+         if (sz < lo) lo = sz;
+         if (sz > hi) hi = sz;
+      }
+      char cname[32];
+      hwloc_obj_type_snprintf(cname, sizeof(cname), first, 0);
+      int pus = hwloc_bitmap_weight(first->cpuset);
+      if (cnt == 1) printf("  %s: %llu KB, shared by %d PU\n", cname, lo, pus);
+      else if (lo == hi)
+         printf("  %s: %d x %llu KB, each shared by %d PU\n", cname, cnt, lo, pus);
+      else
+         printf("  %s: %d x %llu-%llu KB, each shared by %d PU\n", cname, cnt, lo, hi,
+                pus);
+   }
+   PrintHwlocGpus(topo, gib, inv);
+   printf("Memory Information\n------------------\n");
+   PrintCpuMemory(gib, mem);
+   printf("\nTopology Tree\n---------------\n");
+   HwlocPrintTree(hwloc_get_root_obj(topo), 0);
+   unsigned ver = hwloc_get_api_version();
+   printf("\nhwloc API version    : %u.%u.%u\n\n", (ver >> 16) & 0xffu,
+          (ver >> 8) & 0xffu, ver & 0xffu);
+}
+#endif
+
+#ifndef __APPLE__
+static void
+PrintAcceleratorRuntime(const GpuInventory *inv)
+{
+   printf("Accelerator Runtime Information\n--------------------------------\n");
+   const char *l0 = getenv("ONEAPI_DEVICE_SELECTOR");
+   bool        printed =
+      (bool)(inv->nvidia_driver[0] || inv->ncaps || inv->amd_driver[0] || (l0 && l0[0]));
+   if (inv->nvidia_driver[0]) printf("NVIDIA driver         : %s\n", inv->nvidia_driver);
+   for (int i = 0; i < inv->ncaps; i++)
+      printf("%s%s\n", (!i) ? "CUDA comp. capability : " : "                        ",
+             inv->cuda_caps[i]);
+   if (inv->amd_driver[0]) printf("AMD driver            : %s\n", inv->amd_driver);
+   if (l0 && l0[0]) printf("oneAPI selector       : %s\n", l0);
+   if (!printed) printf("No accelerator tooling detected.\n");
+   printf("\n");
+}
+#endif
+
+void
+hypredrv_PrintSystemInfo(MPI_Comm comm)
+{
+   int myid = 0, nprocs = 1;
+   MPI_Comm_rank(comm, &myid);
+   MPI_Comm_size(comm, &nprocs);
+   int num_nodes = GatherNodeCount(comm, nprocs);
+   if (!num_nodes) return;
+   char *gpu_bindings = GatherGpuBindings(comm, myid, nprocs);
+   if (myid)
+   {
+      free(gpu_bindings);
+      return;
+   }
+
+   const double gib = (double)(1 << 30);
+   ProcMemInfo  mem = {{-1, -1, -1, -1, -1}};
+   GpuInventory inv = {0};
+#ifndef __APPLE__
+   ReadProcMemInfo(&mem);
+   ProbeNvidiaGpus(&inv);
+   ProbeDrmCards(&inv);
+   ProbeAmdDriver(&inv);
+   ProbeIntelClinfo(&inv);
+#endif
+   bool used_hwloc = false;
+#ifdef HAVE_HWLOC
+   hwloc_topology_t topo = NULL;
+   if (hwloc_topology_init(&topo) == 0)
+   {
+      hwloc_topology_set_flags(topo, HWLOC_TOPOLOGY_FLAG_IS_THISSYSTEM);
+      hwloc_topology_set_type_filter(topo, HWLOC_OBJ_PCI_DEVICE,
+                                     HWLOC_TYPE_FILTER_KEEP_IMPORTANT);
+      hwloc_topology_set_type_filter(topo, HWLOC_OBJ_OS_DEVICE,
+                                     HWLOC_TYPE_FILTER_KEEP_IMPORTANT);
+      used_hwloc = (bool)(hwloc_topology_load(topo) == 0);
+   }
+#endif
+   const char *banner =
+      used_hwloc ? "================================ System Information (hwloc) "
+                   "================================\n\n"
+                 : "================================== System Information "
+                   "=================================\n\n";
+   printf("%s", banner);
+#ifdef HAVE_HWLOC
+   if (used_hwloc) PrintHwlocHardware(topo, num_nodes, gib, &mem, &inv);
+   else PrintLegacyHardware(num_nodes, gib, &mem, &inv);
+   if (topo) hwloc_topology_destroy(topo);
+#else
+   PrintLegacyHardware(num_nodes, gib, &mem, &inv);
+#endif
+#ifndef __APPLE__
+   PrintAcceleratorRuntime(&inv);
+#endif
+   if (gpu_bindings)
+   {
+      printf("Accelerator Binding (per rank)\n-------------------------------\n");
+      for (int r = 0; r < nprocs; r++)
+         printf("Rank %-3d              : %s\n", r,
+                gpu_bindings + ((size_t)r * INFO_MAX_GPU_BINDING));
+      printf("\n");
+   }
+   PrintOsAndCwd();
+   PrintDynamicLibraries();
+   PrintMpiAndThreading();
+#ifndef __APPLE__
+   PrintLinuxKernelTuning(&mem);
+#endif
+   printf("\n%sRunning on %d MPI rank%s\n", banner, nprocs, nprocs > 1 ? "s" : "");
+#if defined(HYPRE_USING_OPENMP) && defined(_OPENMP)
+   int nt = omp_get_max_threads();
+   printf("Running on %d OpenMP thread%s per MPI rank\n", nt, nt > 1 ? "s" : "");
+#endif
+   free(gpu_bindings);
+}
+
+#endif /* !_WIN32 */
 
 void
 hypredrv_PrintExitInfo(MPI_Comm comm, const char *argv0)
 {
    int myid = 0;
-
    MPI_Comm_rank(comm, &myid);
-
-   if (!myid)
+   if (myid) return;
+   char buf[100];
+   if (!FormatLocalTime(buf, sizeof(buf)))
+      snprintf(buf, sizeof(buf), "(time unavailable)");
+   const char *name = (argv0 && argv0[0]) ? argv0 : "Driver";
+#ifndef _WIN32
+   char driver[PATH_MAX], cand[PATH_MAX];
+   if (argv0 && argv0[0])
    {
-      char buffer[100];
-      char driver_name[PATH_MAX];
-
-      if (!FormatLocalTime(buffer, sizeof(buffer)))
-      {
-         (void)snprintf(buffer, sizeof(buffer), "(time unavailable)");
-      }
-
-      ResolveDriverName(argv0, driver_name, sizeof(driver_name));
-      printf("Date and time: %s\n%s done!\n", buffer, driver_name);
+      if (strchr(argv0, '/') || !FindToolInSafeDirs(argv0, cand))
+         snprintf(cand, sizeof(cand), "%s", argv0);
+      name = realpath(cand, driver) ? driver : cand;
    }
+#endif
+   printf("Date and time: %s\n%s done!\n", buf, name);
 }
-
-#endif /* _WIN32 */
-
-/*--------------------------------------------------------------------------
- * PrintLibInfo
- *--------------------------------------------------------------------------*/
 
 void
 hypredrv_PrintLibInfo(MPI_Comm comm, int print_datetime)
 {
    int myid = 0;
-
    MPI_Comm_rank(comm, &myid);
-
-   if (!myid)
-   {
-      char buffer[100];
-
-      if (print_datetime && FormatLocalTime(buffer, sizeof(buffer)))
-      {
-         printf("Date and time: %s\n", buffer);
-      }
-
+   if (myid) return;
+   char buf[100];
+   if (print_datetime && FormatLocalTime(buf, sizeof(buf)))
+      printf("Date and time: %s\n", buf);
 #if defined(HYPREDRV_DEVELOP_STRING) && defined(HYPREDRV_BRANCH_NAME)
-      printf("\nUsing HYPREDRV_DEVELOP_STRING: %s (%s)\n", HYPREDRV_DEVELOP_STRING,
-             HYPREDRV_BRANCH_NAME);
+   fputs("\nUsing HYPREDRV_DEVELOP_STRING: " HYPREDRV_DEVELOP_STRING
+         " (" HYPREDRV_BRANCH_NAME ")\n",
+         stdout);
 #elif defined(HYPREDRV_DEVELOP_STRING)
-      printf("\nUsing HYPREDRV_DEVELOP_STRING: %s\n", HYPREDRV_DEVELOP_STRING);
+   fputs("\nUsing HYPREDRV_DEVELOP_STRING: " HYPREDRV_DEVELOP_STRING "\n", stdout);
 #elif defined(HYPREDRV_GIT_SHA)
-      printf("\nUsing HYPREDRV_GIT_SHA: %s\n", HYPREDRV_GIT_SHA);
+   fputs("\nUsing HYPREDRV_GIT_SHA: " HYPREDRV_GIT_SHA "\n", stdout);
 #elif defined(HYPREDRV_RELEASE_VERSION)
-      printf("\nUsing HYPREDRV_RELEASE_VERSION: %s\n", HYPREDRV_RELEASE_VERSION);
+   fputs("\nUsing HYPREDRV_RELEASE_VERSION: " HYPREDRV_RELEASE_VERSION "\n", stdout);
 #endif
-
 #if defined(HYPRE_DEVELOP_STRING) && defined(HYPRE_BRANCH_NAME)
-      printf("Using HYPRE_DEVELOP_STRING: %s (%s)\n", HYPRE_DEVELOP_STRING,
-             HYPRE_BRANCH_NAME);
+   fputs("Using HYPRE_DEVELOP_STRING: " HYPRE_DEVELOP_STRING " (" HYPRE_BRANCH_NAME ")\n",
+         stdout);
 #elif defined(HYPRE_DEVELOP_STRING)
-      printf("Using HYPRE_DEVELOP_STRING: %s\n", HYPRE_DEVELOP_STRING);
+   fputs("Using HYPRE_DEVELOP_STRING: " HYPRE_DEVELOP_STRING "\n", stdout);
 #elif defined(HYPRE_RELEASE_VERSION)
-      printf("Using HYPRE_RELEASE_VERSION: %s\n", HYPRE_RELEASE_VERSION);
+   fputs("Using HYPRE_RELEASE_VERSION: " HYPRE_RELEASE_VERSION "\n", stdout);
 #endif
-   }
 }
-
-/*--------------------------------------------------------------------------
- * ExecutionPolicyName
- *--------------------------------------------------------------------------*/
 
 const char *
 hypredrv_ExecutionPolicyName(int exec_policy)
 {
-   HYPRE_ExecutionPolicy hypre_exec_policy =
-      exec_policy ? HYPRE_EXEC_DEVICE : HYPRE_EXEC_HOST;
-
+   HYPRE_ExecutionPolicy p = exec_policy ? HYPRE_EXEC_DEVICE : HYPRE_EXEC_HOST;
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)
-   return HYPRE_GetExecutionPolicyName(hypre_exec_policy);
+   return HYPRE_GetExecutionPolicyName(p);
 #else
-   return hypre_exec_policy == HYPRE_EXEC_DEVICE ? "Device" : "Host";
+   return p == HYPRE_EXEC_DEVICE ? "Device" : "Host";
 #endif
-}
-
-/*--------------------------------------------------------------------------
- * PrintExecutionPolicy
- *--------------------------------------------------------------------------*/
-
-void
-hypredrv_PrintExecutionPolicy(MPI_Comm comm, int exec_policy, FILE *stream)
-{
-   int myid = 0;
-
-   if (!stream)
-   {
-      return;
-   }
-
-   MPI_Comm_rank(comm, &myid);
-
-   if (!myid)
-   {
-      fprintf(stream, "HYPRE execution policy: %s\n\n",
-              hypredrv_ExecutionPolicyName(exec_policy));
-   }
 }

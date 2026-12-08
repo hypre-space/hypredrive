@@ -12,6 +12,7 @@
 
 #include "HYPREDRV.h"
 #include "HYPRE_utilities.h"
+#include "internal/gen_macros.h"
 #include "internal/args.h"
 #include "internal/containers.h"
 #include "internal/error.h"
@@ -985,9 +986,9 @@ test_hypredrv_presets_variants_and_getters(void)
                                               "test solver preset"),
                 ERROR_NONE);
       ASSERT_EQ(HYPREDRV_InputArgsSetSolverPreset(obj, "test_solver_preset"), ERROR_NONE);
-      ASSERT_EQ(obj->iargs->solver_method, SOLVER_FGMRES);
-      ASSERT_EQ(obj->iargs->solver.fgmres.max_iter, 17);
-      ASSERT_EQ(obj->iargs->solver.fgmres.krylov_dim, 23);
+      ASSERT_EQ(obj->iargs->solver.method, SOLVER_FGMRES);
+      ASSERT_EQ(obj->iargs->solver.max_iter, 17);
+      ASSERT_EQ(obj->iargs->solver.krylov_dim, 23);
 
       char matrix_path[PATH_MAX], rhs_path[PATH_MAX];
       if (!setup_ps3d10pt7_paths(matrix_path, rhs_path))
@@ -1118,11 +1119,11 @@ test_hypredrv_solver_lifecycle_and_precons(void)
       attach_library_scalar_system(obj, A, b);
 
       ASSERT_EQ(HYPREDRV_LinearSolverSetRelativeTol(obj, 1e-3), ERROR_NONE);
-      ASSERT_EQ_DOUBLE(obj->iargs->solver.pcg.relative_tol, (HYPRE_Real)1e-3, 0.0);
+      ASSERT_EQ_DOUBLE(obj->iargs->solver.relative_tol, (HYPRE_Real)1e-3, 0.0);
       run_library_linear_solve(obj, NULL);
 
       ASSERT_EQ(HYPREDRV_LinearSolverSetRelativeTol(obj, 1e-9), ERROR_NONE);
-      ASSERT_EQ_DOUBLE(obj->iargs->solver.pcg.relative_tol, (HYPRE_Real)1e-9, 0.0);
+      ASSERT_EQ_DOUBLE(obj->iargs->solver.relative_tol, (HYPRE_Real)1e-9, 0.0);
       ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
       ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 0.5, 1e-12);
@@ -1133,7 +1134,7 @@ test_hypredrv_solver_lifecycle_and_precons(void)
          ASSERT_NE(HYPREDRV_LinearSolverSetRelativeTol(obj, bad_tols[i]), ERROR_NONE);
          clear_errors();
       }
-      ASSERT_EQ_DOUBLE(obj->iargs->solver.pcg.relative_tol, (HYPRE_Real)1e-9, 0.0);
+      ASSERT_EQ_DOUBLE(obj->iargs->solver.relative_tol, (HYPRE_Real)1e-9, 0.0);
 
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
       ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
@@ -1188,7 +1189,7 @@ test_hypredrv_solver_lifecycle_and_precons(void)
       ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 0.5, 1e-12);
 
       /* Solver queries use bound runtime even when iargs is mutated or NULL */
-      obj->iargs->solver_method = (solver_t)999;
+      obj->iargs->solver.method = (solver_t)999;
       int    converged          = 0;
       double norm               = -1.0;
       ASSERT_EQ(HYPREDRV_LinearSolverGetConverged(obj, &converged), ERROR_NONE);
@@ -1203,7 +1204,7 @@ test_hypredrv_solver_lifecycle_and_precons(void)
       /* Teardown follows bound creation configuration even when iargs == NULL */
       hypredrv_ObjectDestroySolvers(obj);
       obj->iargs                = saved_args;
-      obj->iargs->solver_method = SOLVER_GMRES;
+      obj->iargs->solver.method = SOLVER_GMRES;
       ASSERT_NULL(obj->solver);
       ASSERT_NULL(obj->precon);
       ASSERT_FALSE(obj->precon_is_setup);
@@ -1220,9 +1221,10 @@ test_hypredrv_solver_lifecycle_and_precons(void)
       HYPREDRV_t obj = NULL;
       ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
       parse_minimal_library_yaml(obj);
-      obj->iargs->precon_method = PRECON_MGR;
-      hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &obj->iargs->precon);
-      MGR_args *mgr                             = &obj->iargs->precon.mgr;
+      hypredrv_InputArgsActivePrecon(obj->iargs)->method = PRECON_MGR;
+      hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR,
+                                              hypredrv_InputArgsActivePrecon(obj->iargs));
+      MGR_args *mgr = &hypredrv_InputArgsActivePrecon(obj->iargs)->mgr;
       mgr->num_levels                           = 2;
       mgr->level[0].f_dofs.size                 = 1;
       mgr->level[0].f_dofs.data[0]              = 0;
@@ -1241,11 +1243,11 @@ test_hypredrv_solver_lifecycle_and_precons(void)
       mgr->coarsest_level.amg.tolerance         = 0.0;
       ASSERT_EQ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 1, 2), ERROR_NONE);
 
-      obj->iargs->solver_method = SOLVER_GMRES;
+      obj->iargs->solver.method = SOLVER_GMRES;
       ASSERT_HAS_FLAG(HYPREDRV_PreconCreate(obj), ERROR_INVALID_SOLVER);
       ASSERT_NULL(obj->precon);
       clear_errors();
-      obj->iargs->solver_method = SOLVER_FGMRES;
+      obj->iargs->solver.method = SOLVER_FGMRES;
       ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
       ASSERT_NOT_NULL(obj->precon);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
@@ -2002,15 +2004,15 @@ test_hypredrv_mgr_reuse_and_component_refresh(void)
       ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
 
       HYPRE_Solver outer0 = obj->precon->main;
-      HYPRE_Solver f0     = obj->iargs->precon.mgr.frelax[0];
-      HYPRE_Solver g0     = obj->iargs->precon.mgr.grelax[0];
-      HYPRE_Solver c0     = obj->iargs->precon.mgr.csolver;
+      HYPRE_Solver f0     = hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.frelax[0];
+      HYPRE_Solver g0     = hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.grelax[0];
+      HYPRE_Solver c0     = hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.csolver;
       char         out[65536];
       capture_stream_output(stderr, cb_linear_setup, obj, out, sizeof(out));
       ASSERT_PTR_EQ(obj->precon->main, outer0);
-      ASSERT_PTR_EQ(obj->iargs->precon.mgr.frelax[0], f0);
-      ASSERT_PTR_EQ(obj->iargs->precon.mgr.grelax[0], g0);
-      ASSERT_PTR_EQ(obj->iargs->precon.mgr.csolver, c0);
+      ASSERT_PTR_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.frelax[0], f0);
+      ASSERT_PTR_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.grelax[0], g0);
+      ASSERT_PTR_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.csolver, c0);
       ASSERT_NOT_NULL(strstr(out, "rerun_mgr_setup=1"));
       ASSERT_NOT_NULL(strstr(out, "MGR F-relax setup reuse at level 0: reuse=1"));
       ASSERT_NOT_NULL(strstr(out, "MGR G-relax setup reuse at level 0: reuse=1"));
@@ -2063,13 +2065,13 @@ test_hypredrv_mgr_reuse_and_component_refresh(void)
          ASSERT_EQ(HYPREDRV_AnnotateEnd(obj, "system", -1), ERROR_NONE);
          ASSERT_EQ(HYPREDRV_PreconDestroy(obj), ERROR_NONE);
          ASSERT_NULL(obj->precon);
-         ASSERT_NOT_NULL(obj->iargs->precon.mgr.frelax[0]);
-         ASSERT_NOT_NULL(obj->iargs->precon.mgr.csolver);
+         ASSERT_NOT_NULL(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.frelax[0]);
+         ASSERT_NOT_NULL(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.csolver);
 
          char msg[4096];
          capture_stream_output(stderr, mode == 0 ? cb_set_variant_1 : cb_set_preset_elast, obj,
                                msg, sizeof(msg));
-         ASSERT_EQ(obj->iargs->precon_method, PRECON_BOOMERAMG);
+         ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->method, PRECON_BOOMERAMG);
          ASSERT_NOT_NULL(strstr(
             msg, mode == 0 ? "discarding cached MGR handles before switching preconditioner variant"
                            : "discarding cached MGR handles before applying preconditioner preset"));
@@ -2738,8 +2740,8 @@ test_hypredrv_nullspace_and_near_nullspace(void)
    ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
    parse_minimal_library_yaml(obj);
    ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
-   obj->iargs->precon_method = PRECON_MGR;
-   hypredrv_MGRSetDefaultArgs(&obj->iargs->precon.mgr);
+   hypredrv_InputArgsActivePrecon(obj->iargs)->method = PRECON_MGR;
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &hypredrv_InputArgsActivePrecon(obj->iargs)->mgr);
 
    HYPRE_IJMatrix A = create_test_ijmatrix_1x1(4.0);
    HYPRE_IJVector b = create_test_ijvector_1x1(2.0);
@@ -2748,11 +2750,11 @@ test_hypredrv_nullspace_and_near_nullspace(void)
    ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 1, dofmap), ERROR_NONE);
    HYPRE_Complex nn_val = 1.0;
    ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, &nn_val), ERROR_NONE);
-   ASSERT_PTR_EQ(obj->iargs->precon.mgr.dofmap, obj->dofmap);
-   ASSERT_PTR_EQ(obj->iargs->precon.mgr.vec_nn, obj->vec_nn);
-   ASSERT_EQ(obj->iargs->precon.mgr.rbm_input_generation, 2);
+   ASSERT_PTR_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.dofmap, obj->dofmap);
+   ASSERT_PTR_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.vec_nn, obj->vec_nn);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.rbm_input_generation, 2);
    ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, &nn_val), ERROR_NONE);
-   ASSERT_EQ(obj->iargs->precon.mgr.rbm_input_generation, 3);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.rbm_input_generation, 3);
 
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);

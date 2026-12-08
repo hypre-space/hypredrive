@@ -19,8 +19,6 @@
 #include "internal/yaml.h"
 #include "test_helpers.h"
 
-void hypredrv_MGRfrlxSetDefaultArgs(MGRfrlx_args *);
-
 static void
 capture_error_output(void (*print_fn)(void), char *buffer, size_t buf_len)
 {
@@ -230,6 +228,13 @@ test_ErrorCodeDescribe_and_available_values(void)
    capture_error_output(hypredrv_ErrorMsgPrint, buffer, sizeof(buffer));
    ASSERT_NOT_NULL(strstr(buffer, "Found 1 invalid key"));
 
+   /* A combined mask counts every code it carries */
+   hypredrv_ErrorStateReset();
+   hypredrv_ErrorCodeSet(ERROR_INVALID_KEY | ERROR_MAYBE_INVALID_VAL);
+   hypredrv_ErrorMsgAddCodeWithCount(ERROR_INVALID_KEY, "invalid key");
+   capture_error_output(hypredrv_ErrorMsgPrint, buffer, sizeof(buffer));
+   ASSERT_NOT_NULL(strstr(buffer, "Found 1 invalid key"));
+
    hypredrv_ErrorStateReset();
    hypredrv_ErrorCodeSet(ERROR_YAML_INVALID_INDENT);
    hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
@@ -242,10 +247,10 @@ test_ErrorCodeDescribe_and_available_values(void)
 
    /* Flat MGR schema validation emits deduplicated available values in LIFO order */
    MGRfrlx_args frlx;
-   hypredrv_MGRfrlxSetDefaultArgs(&frlx);
+   hypredrv_FieldDefaults(&hypredrv_MGRfrlxSchema, &frlx);
    hypredrv_ErrorStateReset();
    YAMLnode *node = hypredrv_YAMLnodeCreate("f_relaxation", "not_a_relax_type", 0);
-   hypredrv_MGRfrlxSetArgsFromYAML(&frlx, node);
+   hypredrv_FieldParse(&hypredrv_MGRfrlxSchema, &frlx, node, NULL);
    ASSERT_EQ(node->valid, YAML_NODE_INVALID_VAL);
    ASSERT_STREQ(node->key, "f_relaxation");
    ASSERT_TRUE(node->avail_vals.size > 0);

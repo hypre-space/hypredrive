@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "_hypre_parcsr_mv.h"
+#include "internal/gen_macros.h"
 #include "internal/eigspec.h"
 #include "internal/error.h"
 #include "internal/yaml.h"
@@ -22,7 +23,7 @@ test_EigSpecSetDefaultArgs(void)
 {
    EigSpec_args args;
    memset(&args, 0, sizeof(args));
-   hypredrv_EigSpecSetDefaultArgs(&args);
+   hypredrv_FieldDefaults(&hypredrv_EigSpecSchema, &args);
    ASSERT_EQ(args.enable, 0);
    ASSERT_EQ(args.vectors, 0);
    ASSERT_EQ(args.hermitian, 0);
@@ -34,7 +35,7 @@ static void
 test_EigSpecSetArgsFromYAML_sets_fields(void)
 {
    EigSpec_args args;
-   hypredrv_EigSpecSetDefaultArgs(&args);
+   hypredrv_FieldDefaults(&hypredrv_EigSpecSchema, &args);
 
    YAMLnode *parent       = hypredrv_YAMLnodeCreate("eigspectrum", "", 0);
    YAMLnode *enable_node  = add_child(parent, "enable", "on", 1);
@@ -44,7 +45,7 @@ test_EigSpecSetArgsFromYAML_sets_fields(void)
    YAMLnode *prefix_node  = add_child(parent, "output_prefix", "diag", 1);
 
    hypredrv_ErrorStateReset();
-   hypredrv_EigSpecSetArgs(&args, parent);
+   hypredrv_FieldSetNested(&hypredrv_EigSpecSchema, &args, parent);
 
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_EQ(enable_node->valid, YAML_NODE_VALID);
@@ -65,13 +66,13 @@ static void
 test_EigSpecSetArgsFromYAML_invalid_toggle_sets_error(void)
 {
    EigSpec_args args;
-   hypredrv_EigSpecSetDefaultArgs(&args);
+   hypredrv_FieldDefaults(&hypredrv_EigSpecSchema, &args);
 
    YAMLnode *parent      = hypredrv_YAMLnodeCreate("eigspectrum", "", 0);
    YAMLnode *enable_node = add_child(parent, "enable", "maybe", 1);
 
    hypredrv_ErrorStateReset();
-   hypredrv_EigSpecSetArgs(&args, parent);
+   hypredrv_FieldSetNested(&hypredrv_EigSpecSchema, &args, parent);
 
    ASSERT_EQ(enable_node->valid, YAML_NODE_INVALID_VAL);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());

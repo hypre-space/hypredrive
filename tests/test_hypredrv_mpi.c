@@ -10,6 +10,7 @@
 #include "HYPREDRV.h"
 #include "_hypre_parcsr_mv.h"
 #include "_hypre_utilities.h"
+#include "internal/gen_macros.h"
 #include "internal/error.h"
 #include "internal/linsys.h"
 #include "internal/mgr_internal.h"
@@ -691,9 +692,10 @@ test_rank_local_mgr_outer_solver_rejection_is_collective(void)
    for (int outer = 0; outer < 2; outer++)
    {
       HYPREDRV_t obj            = create_distributed_test_object(NULL);
-      obj->iargs->precon_method = PRECON_MGR;
-      hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &obj->iargs->precon);
-      MGR_args *mgr                                         = &obj->iargs->precon.mgr;
+      hypredrv_InputArgsActivePrecon(obj->iargs)->method = PRECON_MGR;
+      hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR,
+                                              hypredrv_InputArgsActivePrecon(obj->iargs));
+      MGR_args *mgr = &hypredrv_InputArgsActivePrecon(obj->iargs)->mgr;
       mgr->num_levels                                       = 2;
       mgr->level[0].f_dofs.size                             = 1;
       mgr->level[0].f_dofs.data[0]                          = 0;
@@ -706,9 +708,8 @@ test_rank_local_mgr_outer_solver_rejection_is_collective(void)
       mgr->level[0].g_relaxation.type                       = -1;
       int label                                             = 0;
       ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 1, &label), ERROR_NONE);
-      obj->iargs->solver_method = rank == 1 ? SOLVER_GMRES : SOLVER_FGMRES;
-      hypredrv_SolverArgsSetDefaultsForMethod(obj->iargs->solver_method,
-                                              &obj->iargs->solver);
+      hypredrv_SolverArgsSetDefaultsForMethod(
+         (rank == 1) ? SOLVER_GMRES : SOLVER_FGMRES, &obj->iargs->solver);
       uint32_t code =
          outer ? HYPREDRV_LinearSolverCreate(obj) : HYPREDRV_PreconCreate(obj);
       ASSERT_TRUE(code & ERROR_INVALID_SOLVER);
@@ -1237,7 +1238,7 @@ test_scaled_setup_preserves_local_handle_registration(void)
    {
       HYPREDRV_t   pobj = create_distributed_test_object(NULL);
       Scaling_args sargs;
-      hypredrv_ScalingSetDefaultArgs(&sargs);
+      hypredrv_FieldDefaults(&hypredrv_ScalingSchema, &sargs);
       sargs.enabled        = 1;
       Scaling_context *ctx = NULL;
       ASSERT_TRUE(hypredrv_ScalingPrepare(pobj->comm, &sargs, &ctx, pobj->mat_A.handle,
@@ -1301,7 +1302,7 @@ test_frelax_admission_preserves_the_live_hierarchy(void)
    ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, first, last, rhs), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
    MGR_args args;
-   hypredrv_MGRSetDefaultArgs(&args);
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args);
    args.num_levels                 = 3;
    args.relax_type                 = 0;
    args.level[0].f_dofs            = (StackIntArray){.data = {0}, .size = 1};
@@ -1441,13 +1442,13 @@ test_grelax_replacement_preserves_the_live_hierarchy(void)
    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
    HYPREDRV_t obj = create_distributed_test_object(NULL);
    MGR_args   args;
-   hypredrv_MGRSetDefaultArgs(&args);
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args);
    args.num_levels                 = 2;
    args.level[0].f_dofs            = (StackIntArray){.data = {0}, .size = 1};
    args.level[0].f_relaxation.type = 2;
    MGRgrlx_args *config            = &args.level[0].g_relaxation;
    config->type                    = 20;
-   hypredrv_AMGSetDefaultArgs(&config->amg);
+   hypredrv_FieldDefaults(&hypredrv_AMGSchema, &config->amg);
    config->amg.max_iter = 1;
    IntArray *dofmap     = NULL;
    const int label      = rank % 2;
@@ -1511,7 +1512,7 @@ test_grelax_replacement_preserves_the_live_hierarchy(void)
       ASSERT_EQ_DOUBLE(value, 0.5, 1e-12);
    }
    config->type = 16;
-   hypredrv_ILUSetDefaultArgs(&config->ilu);
+   hypredrv_FieldDefaults(&hypredrv_ILUSchema, &config->ilu);
    ASSERT_TRUE(hypredrv_MGRGRelaxAttach(&args, parent, 0, 0, NULL, 0));
    ASSERT_TRUE(args.grelax[0] != original);
    HYPRE_Solver         replacement = args.grelax[0];
@@ -1543,7 +1544,7 @@ test_coarse_replacement_preserves_all_ranks_on_rejection(void)
    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
    HYPREDRV_t obj = create_distributed_test_object(NULL);
    MGR_args   args;
-   hypredrv_MGRSetDefaultArgs(&args);
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args);
    args.num_levels  = 1;
    IntArray *dofmap = NULL;
    const int label  = 0;
@@ -1647,8 +1648,8 @@ test_nested_frelax_creation_is_collective(void)
    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
    HYPREDRV_t obj = create_distributed_test_object(NULL);
    MGR_args   parent, child;
-   hypredrv_MGRSetDefaultArgs(&parent);
-   hypredrv_MGRSetDefaultArgs(&child);
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &parent);
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &child);
    IntArray *dofmap = NULL;
    const int label  = rank ? 7 : 2;
    hypredrv_IntArrayBuild(MPI_COMM_WORLD, 1, &label, &dofmap);
@@ -1815,8 +1816,8 @@ test_precon_operator_preflight_is_collective(void)
             precon_args args;
             hypredrv_PreconArgsSetDefaultsForMethod(methods[m], &args);
             HYPRE_Precon precon = NULL;
-            hypredrv_PreconCreate(MPI_COMM_WORLD, methods[m], &args, NULL, NULL, &precon,
-                                  NULL, 0, rank ? &supplied : (kind ? &missing : NULL));
+            hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0,
+                                  (rank) ? &supplied : ((kind) ? &missing : NULL));
             ASSERT_FALSE(hypredrv_ErrorCodeActive());
             ASSERT_NOT_NULL(precon);
             ASSERT_EQ(precon->operators_ok, rank ? 1 : 0);
@@ -1829,8 +1830,7 @@ test_precon_operator_preflight_is_collective(void)
             {
                solver_args solver_args;
                hypredrv_SolverArgsSetDefaultsForMethod(solvers[path - 1], &solver_args);
-               hypredrv_SolverCreate(MPI_COMM_WORLD, solvers[path - 1], &solver_args,
-                                     &solver);
+               hypredrv_SolverCreate(MPI_COMM_WORLD, &solver_args, &solver);
                hypredrv_SolverSetupWithReuse(solver, precon, obj->mat_A.handle,
                                              obj->vec_b.handle, obj->vec_x.handle, NULL,
                                              NULL, 0);
@@ -1870,13 +1870,13 @@ test_precon_operator_preflight_is_collective(void)
             NestedKrylov_args args;
             hypredrv_NestedKrylovSetDefaultArgs(&args);
             args.is_set        = 1;
-            args.solver_method = method;
+            args.solver.method = method;
             hypredrv_SolverArgsSetDefaultsForMethod(method, &args.solver);
             args.has_precon = use_precon;
             if (use_precon)
             {
-               args.precon_method = PRECON_BOOMERAMG;
-               hypredrv_PreconArgsSetDefaultsForMethod(args.precon_method, &args.precon);
+               args.precon.method = PRECON_BOOMERAMG;
+               hypredrv_PreconArgsSetDefaultsForMethod(args.precon.method, &args.precon);
             }
             ASSERT_TRUE(hypredrv_NestedKrylovCreate(MPI_COMM_WORLD, &args, NULL, NULL));
             ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -1954,7 +1954,7 @@ test_independent_self_solve_and_recycled_log_comm(void)
       ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
 #if HYPRE_CHECK_MIN_VERSION(23100, 9)
-      ASSERT_TRUE(obj->iargs->precon.mgr.comm == MPI_COMM_SELF);
+      ASSERT_TRUE(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.comm == MPI_COMM_SELF);
 #endif
       ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
@@ -2075,7 +2075,7 @@ test_dump_dir_is_shared_across_ranks(void)
    }
    MPI_Bcast(outdir, (int)sizeof(outdir), MPI_CHAR, 0, MPI_COMM_WORLD);
 
-   hypredrv_LinearSystemSetDefaultArgs(&args);
+   hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
    args.print_system.enabled    = 1;
    args.print_system.type       = PRINT_SYSTEM_TYPE_ALL;
    args.print_system.stage_mask = PRINT_SYSTEM_STAGE_BUILD_BIT;

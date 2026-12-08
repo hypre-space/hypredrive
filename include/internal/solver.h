@@ -18,10 +18,6 @@
 #include "_hypre_parcsr_ls.h"
 #endif
 
-/*--------------------------------------------------------------------------
- * Solver types enum
- *--------------------------------------------------------------------------*/
-
 typedef enum solver_type_enum
 {
    SOLVER_PCG,
@@ -29,81 +25,44 @@ typedef enum solver_type_enum
    SOLVER_FGMRES,
    SOLVER_BICGSTAB,
    SOLVER_DSUPERLU,
-   SOLVER_MUMPS,
+   SOLVER_MUMPS
 } solver_t;
 
-typedef struct PCG_args_struct
+/* Tagged by method: Krylov methods use the anonymous fields, direct methods their own. */
+typedef struct
 {
-   HYPRE_Int  max_iter;
-   HYPRE_Int  two_norm;
-   HYPRE_Int  stop_crit;
-   HYPRE_Int  rel_change;
-   HYPRE_Int  print_level;
-   HYPRE_Int  recompute_res;
-   HYPRE_Real relative_tol;
-   HYPRE_Real absolute_tol;
-   HYPRE_Real residual_tol;
-   HYPRE_Real conv_fac_tol;
-} PCG_args;
-
-typedef struct GMRES_args_struct
-{
-   HYPRE_Int  min_iter;
-   HYPRE_Int  max_iter;
-   HYPRE_Int  stop_crit;
-   HYPRE_Int  skip_real_res_check;
-   HYPRE_Int  krylov_dim;
-   HYPRE_Int  rel_change;
-   HYPRE_Int  logging;
-   HYPRE_Int  print_level;
-   HYPRE_Real relative_tol;
-   HYPRE_Real absolute_tol;
-   HYPRE_Real conv_fac_tol;
-} GMRES_args;
-
-typedef struct FGMRES_args_struct
-{
-   HYPRE_Int  min_iter;
-   HYPRE_Int  max_iter;
-   HYPRE_Int  krylov_dim;
-   HYPRE_Int  logging;
-   HYPRE_Int  print_level;
-   HYPRE_Real relative_tol;
-   HYPRE_Real absolute_tol;
-} FGMRES_args;
-
-typedef struct BiCGSTAB_args_struct
-{
-   HYPRE_Int  min_iter;
-   HYPRE_Int  max_iter;
-   HYPRE_Int  stop_crit;
-   HYPRE_Int  logging;
-   HYPRE_Int  print_level;
-   HYPRE_Real relative_tol;
-   HYPRE_Real absolute_tol;
-   HYPRE_Real conv_fac_tol;
-} BiCGSTAB_args;
-
-/*--------------------------------------------------------------------------
- * Generic solver arguments struct
- *--------------------------------------------------------------------------*/
-
-typedef union solver_args_union
-{
-   PCG_args      pcg;
-   GMRES_args    gmres;
-   FGMRES_args   fgmres;
-   BiCGSTAB_args bicgstab;
-   DSuperLU_args dsuperlu;
-   MUMPS_args    mumps;
+   solver_t method;
+   union
+   {
+      struct
+      {
+         HYPRE_Int  min_iter, max_iter, two_norm, stop_crit, rel_change;
+         HYPRE_Int  recompute_res, skip_real_res_check, krylov_dim, logging, print_level;
+         HYPRE_Real relative_tol, absolute_tol, residual_tol, conv_fac_tol;
+      };
+      DSuperLU_args dsuperlu;
+      MUMPS_args    mumps;
+   };
 } solver_args;
 
-/*--------------------------------------------------------------------------
- * Public prototypes
- *--------------------------------------------------------------------------*/
+static inline HYPRE_Real *
+hypredrv_SolverArgsRelativeTol(solver_args *args)
+{
+   switch (args->method)
+   {
+      case SOLVER_DSUPERLU:
+         return &args->dsuperlu.common.relative_tol;
+      case SOLVER_MUMPS:
+         return &args->mumps.common.relative_tol;
+      case SOLVER_PCG:
+      case SOLVER_GMRES:
+      case SOLVER_FGMRES:
+      case SOLVER_BICGSTAB:
+         break;
+   }
+   return &args->relative_tol;
+}
 
-/* Method schemas are shared with the help printer. Parsing and creation stay
- * behind the generic solver interface below. */
 StrArray       hypredrv_PCGGetValidKeys(void);
 StrIntMapArray hypredrv_PCGGetValidValues(const char *);
 StrArray       hypredrv_GMRESGetValidKeys(void);
@@ -112,27 +71,25 @@ StrArray       hypredrv_FGMRESGetValidKeys(void);
 StrIntMapArray hypredrv_FGMRESGetValidValues(const char *);
 StrArray       hypredrv_BiCGSTABGetValidKeys(void);
 StrIntMapArray hypredrv_BiCGSTABGetValidValues(const char *);
-
 StrArray       hypredrv_SolverGetValidKeys(void);
 StrIntMapArray hypredrv_SolverGetValidTypeIntMap(void);
 
-/* Parse a solver section or a typed method body. The optional child belongs to
- * another schema. A scalar section selects quiet defaults; typed bodies retain
- * method defaults. Both operations publish the method and arguments together
- * on success and preserve the caller's configuration on rejection. */
-bool hypredrv_SolverSetArgsFromYAML(solver_t *, solver_args *, YAMLnode *,
-                                    const YAMLnode *);
-bool hypredrv_SolverArgsFromPreset(const char *, solver_t *, solver_args *);
+bool hypredrv_SolverSetArgsFromYAML(solver_args *, YAMLnode *, const YAMLnode *);
+bool hypredrv_SolverArgsFromPreset(const char *, solver_args *);
 void hypredrv_SolverArgsSetDefaultsForMethod(solver_t, solver_args *);
-/* A live runtime binds its native operations at creation. Configuration tags
- * are not needed by setup, execution, queries or destruction. */
+
 typedef struct hypredrv_Solver_struct hypredrv_Solver;
-void hypredrv_SolverCreate(MPI_Comm, solver_t, const solver_args *, hypredrv_Solver **);
+
+void hypredrv_SolverCreate(MPI_Comm, const solver_args *, hypredrv_Solver **);
 void hypredrv_SolverSetupWithReuse(hypredrv_Solver *, HYPRE_Precon, HYPRE_IJMatrix,
                                    HYPRE_IJVector, HYPRE_IJVector, HYPRE_IJVector,
                                    Stats *, int);
 void hypredrv_SolverGetConverged(hypredrv_Solver *, HYPRE_Int *);
 void hypredrv_SolverGetFinalRelativeResidualNorm(hypredrv_Solver *, HYPRE_Real *);
+struct Scaling_context_struct;
+int  hypredrv_SolverApplyWithScaling(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
+                                     HYPRE_IJVector, HYPRE_IJVector, Stats *,
+                                     struct Scaling_context_struct *);
 void hypredrv_SolverApply(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
                           HYPRE_IJVector, HYPRE_IJVector, Stats *);
 HYPRE_Int hypredrv_SolverSolveOnly(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJVector,
@@ -142,18 +99,13 @@ HYPRE_Int hypredrv_SolverSolveTimed(hypredrv_Solver *, HYPRE_IJMatrix, HYPRE_IJV
 void      hypredrv_SolverDestroy(hypredrv_Solver **);
 bool      hypredrv_SolverIsDirect(solver_t);
 bool      hypredrv_SolverValidateAvailable(solver_t);
-bool      hypredrv_SolverOptionsAgree(MPI_Comm, solver_t, const solver_args *);
+bool      hypredrv_SolverOptionsAgree(MPI_Comm, const solver_args *);
 void      hypredrv_SolverInvalidate(hypredrv_Solver *);
 void      hypredrv_SolverRelease(hypredrv_Solver **, hypredrv_Solver **);
 bool      hypredrv_SolverValidateDirectSystem(hypredrv_Solver *, HYPRE_IJMatrix,
                                               HYPRE_IJVector, HYPRE_IJVector, bool);
-/* Change the relative tolerance of a live solver; tol must be finite and in [0, 1). */
-void hypredrv_SolverSetRelativeTol(hypredrv_Solver *, HYPRE_Real);
-/* Change the relative tolerance stored in the arguments used to (re)create solvers. */
-void hypredrv_SolverArgsSetRelativeTol(solver_t, solver_args *, HYPRE_Real);
+void      hypredrv_SolverSetRelativeTol(hypredrv_Solver *, HYPRE_Real);
 
-/* Native MGR component callback prefix. Newer hypre also reads readiness
- * immediately after the three callbacks; older releases ignore that field. */
 typedef struct
 {
    HYPRE_PtrToSolverFcn setup, solve;
@@ -161,8 +113,8 @@ typedef struct
    HYPRE_Int is_setup;
 } hypredrv_SolverBase;
 
-/* Nested Krylov configuration and lifecycle for MGR components. */
 struct NestedKrylovRuntime_struct;
+
 typedef struct NestedKrylov_args_struct
 {
    hypredrv_SolverBase base;
@@ -172,24 +124,14 @@ typedef struct NestedKrylov_args_struct
    unsigned char
       legacy_amg_padding[sizeof(hypre_ParAMGData) - sizeof(hypredrv_SolverBase)];
 #endif
-   int         is_set;
-   solver_t    solver_method;
-   solver_args solver;
-
-   int         has_precon;
-   precon_t    precon_method;
-   precon_args precon;
-
-   struct NestedKrylovRuntime_struct *runtime; /* owned; native state stays private */
+   int                                is_set, has_precon;
+   solver_args                        solver;
+   precon_args                        precon;
+   struct NestedKrylovRuntime_struct *runtime;
 } NestedKrylov_args;
 
-void hypredrv_NestedKrylovSetDefaultArgs(NestedKrylov_args *);
-/* Check the full solver/preconditioner candidate before replacing runtime or
- * owned configuration. Rejection preserves both; an omitted preconditioner
- * retains the existing configuration. */
-void hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *, YAMLnode *);
-/* Ensure one runtime exists. Repeated creation preserves its setup and native
- * handles; parsing accepted configuration retires it before publishing changes. */
+void      hypredrv_NestedKrylovSetDefaultArgs(NestedKrylov_args *);
+void      hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *, YAMLnode *);
 bool      hypredrv_NestedKrylovCreate(MPI_Comm, NestedKrylov_args *, IntArray *,
                                       HYPRE_IJVector);
 HYPRE_Int hypredrv_NestedKrylovSetup(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,

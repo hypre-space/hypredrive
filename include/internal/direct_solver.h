@@ -25,8 +25,14 @@ typedef struct
    HYPRE_Real  relative_tol;
 } DirectOptions;
 
-#define DIRECT_DEFAULT_OPTIONS ((DirectOptions){DIRECT_REUSE_NONE, 1.0e-8})
+#define DIRECT_DEFAULT_TOL 1.0e-8
+#define DIRECT_DEFAULT_OPTIONS ((DirectOptions){DIRECT_REUSE_NONE, DIRECT_DEFAULT_TOL})
 
+/* MUMPS has no ordering-only reuse. The two maps share one array. */
+extern const StrIntMapArray hypredrv_DirectReuseAny, hypredrv_DirectReuseNoOrdering;
+
+/* The adapter keeps unchanged factors without calling the backend, so
+ * backends never receive DIRECT_KEEP. */
 typedef enum
 {
    DIRECT_FRESH,
@@ -61,9 +67,7 @@ typedef struct
    bool (*refresh)(const void *);
 } DirectBackend;
 
-bool hypredrv_DirectCollectiveOK(MPI_Comm, bool);
-bool hypredrv_DirectParseCommon(DirectOptions *, YAMLnode *, bool allow_ordering);
-StrIntMapArray hypredrv_DirectReuseValues(bool allow_ordering);
+bool hypredrv_DirectParseCommon(DirectOptions *, YAMLnode *, const StrIntMapArray *);
 
 void hypredrv_DirectCreate(const DirectBackend *, const DirectOptions *, const void *,
                            size_t, HYPRE_Solver *);

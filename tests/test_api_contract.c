@@ -503,7 +503,7 @@ test_config_replacement_validates_before_retiring_live_state(void)
          "---\r\nsolver:\r\n  pcg:\r\n    max_iter: 50\r\npreconditioner: amg\r\n...\r\n";
       char *argv[] = {text};
       ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
-      ASSERT_EQ(obj->iargs->solver.pcg.max_iter, 50);
+      ASSERT_EQ(obj->iargs->solver.max_iter, 50);
       char path[PATH_MAX];
       test_scratch_path(path, sizeof(path), "crlf-contract.yml");
       FILE *fp = fopen(path, "wb");
@@ -512,7 +512,7 @@ test_config_replacement_validates_before_retiring_live_state(void)
       ASSERT_EQ(fclose(fp), 0);
       argv[0] = path;
       ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
-      ASSERT_EQ(obj->iargs->solver.pcg.max_iter, 50);
+      ASSERT_EQ(obj->iargs->solver.max_iter, 50);
       unlink(path);
       char bad_indent[] = "solver:\n  pcg:\n      max_iter: 50\n    relative_tol: "
                           "1e-6\npreconditioner: amg\n";
@@ -522,7 +522,7 @@ test_config_replacement_validates_before_retiring_live_state(void)
          "solver:\n  pcg:\n    max_iter: 50\n    max_iter: 60\npreconditioner: amg\n";
       argv[0] = duplicates;
       ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
-      ASSERT_EQ(obj->iargs->solver.pcg.max_iter, 60);
+      ASSERT_EQ(obj->iargs->solver.max_iter, 60);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 }
@@ -640,12 +640,8 @@ test_attachment_aliases(void)
    HYPRE_IJVectorSetTags(rhs, 0, 1, &original_tag);
    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
    {
-      obj->iargs->solver_method            = cases[i].solver;
-      obj->iargs->solver.gmres.print_level = cases[i].level;
-      if (cases[i].solver == SOLVER_FGMRES)
-      {
-         obj->iargs->solver.fgmres.print_level = cases[i].level;
-      }
+      obj->iargs->solver.method      = cases[i].solver;
+      obj->iargs->solver.print_level = cases[i].level;
       ASSERT_EQ(hypredrv_VectorTagsSet(obj), ERROR_NONE);
       if (cases[i].tagged)
       {
@@ -663,8 +659,8 @@ test_attachment_aliases(void)
          ASSERT_PTR_EQ(hypre_VectorTags(local_rhs), &original_tag);
       }
    }
-   obj->iargs->solver_method            = SOLVER_GMRES;
-   obj->iargs->solver.gmres.print_level = 3;
+   obj->iargs->solver.method      = SOLVER_GMRES;
+   obj->iargs->solver.print_level = 3;
    ASSERT_EQ(hypredrv_VectorTagsSet(obj), ERROR_NONE);
    hypredrv_VectorTags *tags              = obj->vector_tags;
    const char          *invalid_presets[] = {NULL, "no_such_tagged_solver"};
@@ -720,7 +716,7 @@ test_preset_replacement_preserves_solver_lifetimes(void)
                ERROR_INVALID_KEY);
    ASSERT_PTR_EQ(obj->solver, old_solver);
    ASSERT_PTR_EQ(obj->precon, old_precon);
-   ASSERT_EQ(obj->iargs->solver_method, SOLVER_PCG);
+   ASSERT_EQ(obj->iargs->solver.method, SOLVER_PCG);
    ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
    ASSERT_EQ_DOUBLE(get_test_ijvector_1x1(obj->vec_x.handle), 1.4, TEST_REAL_TOL);
 
@@ -732,8 +728,8 @@ test_preset_replacement_preserves_solver_lifetimes(void)
    ASSERT_EQ(HYPREDRV_InputArgsSetSolverPreset(obj, "api_contract_gmres"), ERROR_NONE);
    ASSERT_NULL(obj->solver);
    ASSERT_PTR_EQ(obj->precon, old_precon);
-   ASSERT_EQ(obj->iargs->solver_method, SOLVER_GMRES);
-   ASSERT_EQ(obj->iargs->solver.gmres.max_iter, 5);
+   ASSERT_EQ(obj->iargs->solver.method, SOLVER_GMRES);
+   ASSERT_EQ(obj->iargs->solver.max_iter, 5);
    ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
@@ -792,7 +788,7 @@ test_preset_replacement_preserves_solver_lifetimes(void)
       ASSERT_EQ(HYPREDRV_InputArgsSetSolverPreset(uobj, "gmres"), ERROR_NONE);
       hypredrv_ErrorCodeSet(ERROR_MISSING_DOFMAP);
       ASSERT_EQ(hypredrv_InputArgsSetPreconVariant(uobj, 0), ERROR_MISSING_DOFMAP);
-      ASSERT_EQ(uobj->iargs->solver_method, SOLVER_GMRES);
+      ASSERT_EQ(uobj->iargs->solver.method, SOLVER_GMRES);
       ASSERT_EQ(HYPREDRV_InputArgsSetPreconPreset(uobj, "poisson"), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_Destroy(&uobj), ERROR_NONE);
    }
@@ -806,29 +802,27 @@ test_preset_replacement_preserves_solver_lifetimes(void)
    ASSERT_EQ(HYPREDRV_InputArgsSetSolverPreset(obj, NULL), ERROR_INVALID_VAL);
    ASSERT_NULL(obj->iargs);
    ASSERT_EQ(HYPREDRV_InputArgsSetSolverPreset(obj, "pcg"), ERROR_NONE);
-   ASSERT_NULL(obj->iargs->precon_methods);
-   ASSERT_NULL(obj->iargs->precon_variants);
+   precon_args *default_variant = obj->iargs->precon_variants;
+   ASSERT_NOT_NULL(default_variant);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconVariant(obj, 0), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconPreset(obj, "does_not_exist"), ERROR_INVALID_VAL);
-   ASSERT_NULL(obj->iargs->precon_methods);
-   ASSERT_NULL(obj->iargs->precon_variants);
+   ASSERT_PTR_EQ(obj->iargs->precon_variants, default_variant);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconPreset(obj, "elasticity-2D"), ERROR_NONE);
-   ASSERT_EQ(obj->iargs->precon.amg.coarsening.num_functions, 2);
-   ASSERT_NOT_NULL(obj->iargs->precon_methods);
-   ASSERT_NOT_NULL(obj->iargs->precon_variants);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->amg.coarsening.num_functions, 2);
+   ASSERT_PTR_EQ(obj->iargs->precon_variants, default_variant);
 
    ASSERT_EQ(HYPREDRV_SolverPresetRegister(
                 "api_contract_fgmres",
                 "fgmres:\n  max_iter: 17\n  krylov_dim: 23\n  print_level: 0\n", "unit"),
              ERROR_NONE);
    ASSERT_EQ(HYPREDRV_InputArgsSetSolverPreset(obj, "api_contract_fgmres"), ERROR_NONE);
-   ASSERT_EQ(obj->iargs->solver_method, SOLVER_FGMRES);
-   ASSERT_EQ(obj->iargs->solver.fgmres.max_iter, 17);
-   ASSERT_EQ(obj->iargs->solver.fgmres.krylov_dim, 23);
-   ASSERT_EQ(obj->iargs->solver.fgmres.print_level, 0);
+   ASSERT_EQ(obj->iargs->solver.method, SOLVER_FGMRES);
+   ASSERT_EQ(obj->iargs->solver.max_iter, 17);
+   ASSERT_EQ(obj->iargs->solver.krylov_dim, 23);
+   ASSERT_EQ(obj->iargs->solver.print_level, 0);
    ASSERT_EQ(HYPREDRV_InputArgsSetSolverPreset(obj, "does_not_exist"), ERROR_INVALID_VAL);
-   ASSERT_EQ(obj->iargs->solver_method, SOLVER_FGMRES);
-   ASSERT_EQ(obj->iargs->solver.fgmres.max_iter, 17);
+   ASSERT_EQ(obj->iargs->solver.method, SOLVER_FGMRES);
+   ASSERT_EQ(obj->iargs->solver.max_iter, 17);
 
    char  yaml[] = "general:\n  exec_policy: host\n  statistics: off\n"
                   "linear_system:\n  dof_labels: {velocity: 0, pressure: 1}\n"
@@ -840,7 +834,7 @@ test_preset_replacement_preserves_solver_lifetimes(void)
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconVariant(obj, 1), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconPreset(obj, "poisson"), ERROR_NONE);
    ASSERT_EQ(obj->iargs->active_precon_variant, 1);
-   ASSERT_EQ(obj->iargs->precon.amg.coarsening.num_functions, 1);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->amg.coarsening.num_functions, 1);
    ASSERT_EQ(obj->iargs->precon_variants[0].amg.coarsening.num_functions, 2);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconVariant(obj, -1), ERROR_INVALID_VAL);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconVariant(obj, 2), ERROR_INVALID_VAL);
@@ -851,11 +845,11 @@ test_preset_replacement_preserves_solver_lifetimes(void)
       ERROR_NONE);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconPreset(obj, "api_contract_scalar_ilu"),
              ERROR_NONE);
-   ASSERT_EQ(obj->iargs->precon_method, PRECON_ILU);
-   ASSERT_EQ(obj->iargs->precon.ilu.type, 1);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->method, PRECON_ILU);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->ilu.type, 1);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconVariant(obj, 0), ERROR_NONE);
-   ASSERT_EQ(obj->iargs->precon_method, PRECON_BOOMERAMG);
-   ASSERT_EQ(obj->iargs->precon.amg.coarsening.num_functions, 2);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->method, PRECON_BOOMERAMG);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->amg.coarsening.num_functions, 2);
 
    ASSERT_EQ(HYPREDRV_PreconPresetRegister(
                 "api_contract_label_mgr",
@@ -865,14 +859,15 @@ test_preset_replacement_preserves_solver_lifetimes(void)
              ERROR_NONE);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconPreset(obj, "api_contract_label_mgr"),
              ERROR_NONE);
-   ASSERT_EQ(obj->iargs->precon_method, PRECON_MGR);
-   ASSERT_EQ(obj->iargs->precon.mgr.level[0].f_dofs.size, 1);
-   ASSERT_EQ(obj->iargs->precon.mgr.level[0].f_dofs.data[0], 0);
-   ASSERT_NOT_NULL(obj->iargs->precon.mgr.level[0].f_relaxation.krylov);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->method, PRECON_MGR);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.level[0].f_dofs.size, 1);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.level[0].f_dofs.data[0], 0);
+   ASSERT_NOT_NULL(
+      hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.level[0].f_relaxation.krylov);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconVariant(obj, 1), ERROR_NONE);
-   ASSERT_EQ(obj->iargs->precon_method, PRECON_ILU);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->method, PRECON_ILU);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconVariant(obj, 0), ERROR_NONE);
-   ASSERT_EQ(obj->iargs->precon_method, PRECON_MGR);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->method, PRECON_MGR);
    ASSERT_EQ(HYPREDRV_InputArgsSetPreconPreset(obj, "poisson"), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
@@ -925,8 +920,10 @@ test_preset_replacement_preserves_solver_lifetimes(void)
       hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, true, 1, aargv, &args, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       ASSERT_NOT_NULL(args);
-      ASSERT_EQ(args->precon.amg.aggressive.P12_max_elements, 4);
-      ASSERT_EQ_DOUBLE(args->precon.amg.aggressive.P12_trunc_factor, 0.25, 1e-15);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.aggressive.P12_max_elements, 4);
+      ASSERT_EQ_DOUBLE(
+         hypredrv_InputArgsActivePrecon(args)->amg.aggressive.P12_trunc_factor, 0.25,
+         1e-15);
       hypredrv_InputArgsDestroy(&args);
 
       HYPREDRV_t pobj = NULL;

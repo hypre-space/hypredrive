@@ -13,66 +13,30 @@
 #include "internal/gen_macros.h"
 #include "internal/schwarz.h"
 
-/*-----------------------------------------------------------------------------
- * Define Field/Offset/Setter mapping
- *-----------------------------------------------------------------------------*/
+FIELD_MAP(k_schwarz_variant, {"mp", 0}, {"ad", 1}, {"par-ad", 2}, {"par-mp", 3},
+          {"mp-fw", 4}, {"ras-iluk", 10}, {"as-iluk", 11}, {"ras-ilut", 20},
+          {"as-ilut", 21}, {"ras-amg", 30}, {"as-amg", 31}, {"ras-spdirect", 40},
+          {"as-spdirect", 41});
+FIELD_MAP(k_schwarz_local, {"iluk", 0}, {"ilut", 1}, {"amg", 2}, {"spdirect", 3},
+          {"superlu", 3});
 
-#define Schwarz_FIELDS(_X, _p)                               \
-   _X(_p, variant, hypredrv_FieldTypeIntSet, 10)             \
-   _X(_p, overlap, hypredrv_FieldTypeIntSet, 1)              \
-   _X(_p, domain_type, hypredrv_FieldTypeIntSet, 2)          \
-   _X(_p, num_functions, hypredrv_FieldTypeIntSet, 1)        \
-   _X(_p, use_nonsymm, hypredrv_FieldTypeIntSet, 0)          \
-   _X(_p, local_solver_type, hypredrv_FieldTypeIntSet, 0)    \
-   _X(_p, iluk_level_of_fill, hypredrv_FieldTypeIntSet, 0)   \
-   _X(_p, ilut_max_nnz_row, hypredrv_FieldTypeIntSet, 1000)  \
-   _X(_p, max_iter, hypredrv_FieldTypePositiveIntSet, 1)     \
-   _X(_p, print_level, hypredrv_FieldTypeIntSet, 0)          \
-   _X(_p, logging, hypredrv_FieldTypeIntSet, 0)              \
-   _X(_p, relax_weight, hypredrv_FieldTypeDoubleSet, 1.0)    \
-   _X(_p, ilut_droptol, hypredrv_FieldTypeDoubleSet, 1.0e-2) \
-   _X(_p, tolerance, hypredrv_FieldTypeDoubleSet, 0.0)
+#define Schwarz_FIELDS(_X, _s)                                       \
+   _X(_s, variant, FIELD_INT, .i = 10, .values = &k_schwarz_variant) \
+   _X(_s, overlap, FIELD_INT, .i = 1)                                \
+   _X(_s, domain_type, FIELD_INT, .i = 2)                            \
+   _X(_s, num_functions, FIELD_INT, .i = 1)                          \
+   _X(_s, use_nonsymm, FIELD_INT)                                    \
+   _X(_s, local_solver_type, FIELD_INT, .values = &k_schwarz_local)  \
+   _X(_s, iluk_level_of_fill, FIELD_INT)                             \
+   _X(_s, ilut_max_nnz_row, FIELD_INT, .i = 1000)                    \
+   _X(_s, max_iter, FIELD_INT, .i = 1, .check = FIELD_GT0)           \
+   _X(_s, print_level, FIELD_INT)                                    \
+   _X(_s, logging, FIELD_INT)                                        \
+   _X(_s, relax_weight, FIELD_REAL, .r = 1.0)                        \
+   _X(_s, ilut_droptol, FIELD_REAL, .r = 1.0e-2)                     \
+   _X(_s, tolerance, FIELD_REAL)
 
-#define Schwarz_NUM_FIELDS \
-   (sizeof(Schwarz_field_offset_map) / sizeof(Schwarz_field_offset_map[0]))
-
-GENERATE_PREFIXED_COMPONENTS_WITH_DEFAULTS(Schwarz) // LCOV_EXCL_LINE
-
-/*-----------------------------------------------------------------------------
- * SchwarzGetValidValues
- *-----------------------------------------------------------------------------*/
-
-StrIntMapArray
-hypredrv_SchwarzGetValidValues(const char *key)
-{
-   if (!strcmp(key, "variant"))
-   {
-      static StrIntMap map[] = {
-         {"mp", 0},           {"ad", 1},        {"par-ad", 2},   {"par-mp", 3},
-         {"mp-fw", 4},        {"ras-iluk", 10}, {"as-iluk", 11}, {"ras-ilut", 20},
-         {"as-ilut", 21},     {"ras-amg", 30},  {"as-amg", 31},  {"ras-spdirect", 40},
-         {"as-spdirect", 41},
-      };
-
-      return STR_INT_MAP_ARRAY_CREATE(map);
-   }
-   else if (!strcmp(key, "local_solver_type"))
-   {
-      static StrIntMap map[] = {
-         {"iluk", 0}, {"ilut", 1}, {"amg", 2}, {"spdirect", 3}, {"superlu", 3},
-      };
-
-      return STR_INT_MAP_ARRAY_CREATE(map);
-   }
-   else
-   {
-      return STR_INT_MAP_ARRAY_VOID();
-   }
-}
-
-/*-----------------------------------------------------------------------------
- * hypredrv_SchwarzCreate
- *-----------------------------------------------------------------------------*/
+FIELD_SCHEMA(Schwarz, Schwarz_args)
 
 void
 hypredrv_SchwarzCreate(const Schwarz_args *args, HYPRE_Solver *precon_ptr)

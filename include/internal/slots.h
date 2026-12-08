@@ -33,10 +33,7 @@ hypredrv_AttachmentIsOwned(bool library_mode)
 static inline void
 hypredrv_MatrixSlotRelease(hypredrv_MatrixSlot *slot)
 {
-   if (slot->handle && slot->owned)
-   {
-      HYPRE_IJMatrixDestroy(slot->handle);
-   }
+   if (slot->handle && slot->owned) HYPRE_IJMatrixDestroy(slot->handle);
    slot->handle = NULL;
    slot->owned  = false;
 }
@@ -44,10 +41,7 @@ hypredrv_MatrixSlotRelease(hypredrv_MatrixSlot *slot)
 static inline void
 hypredrv_VectorSlotRelease(hypredrv_VectorSlot *slot)
 {
-   if (slot->handle && slot->owned)
-   {
-      HYPRE_IJVectorDestroy(slot->handle);
-   }
+   if (slot->handle && slot->owned) HYPRE_IJVectorDestroy(slot->handle);
    slot->handle = NULL;
    slot->owned  = false;
 }

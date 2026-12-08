@@ -155,7 +155,7 @@ RunCycles(MPI_Comm comm, const char *method, const char *reuse, bool symmetric,
    REQUIRE(!HYPREDRV_Create(comm, &obj));
    REQUIRE(!HYPREDRV_SetLibraryMode(obj));
    REQUIRE(!HYPREDRV_InputArgsParse(1, argv, obj));
-   REQUIRE(obj->iargs->precon_method == PRECON_NONE);
+   REQUIRE(hypredrv_InputArgsActivePrecon(obj->iargs)->method == PRECON_NONE);
 
    HYPRE_IJMatrix M;
    REQUIRE(!HYPRE_IJMatrixCreate(comm, first, last, first, last, &M));
