@@ -204,6 +204,15 @@ MUMPSNumber(YAMLnode *node, bool real, double *value)
 }
 
 static bool
+MUMPSControlOutOfRange(const MUMPSControl *control, double value)
+{
+   return (value < control->minimum || value > control->maximum ||
+           (!control->real && control->index == 7 && value == 1) ||
+           (!control->real && control->index == 8 && value != 0 && value != 7 &&
+            value != 8 && value != 77)) != 0;
+}
+
+static bool
 MUMPSAssignControl(MUMPS_args *args, YAMLnode *node, const MUMPSControl *control,
                    bool named)
 {
@@ -224,10 +233,7 @@ MUMPSAssignControl(MUMPS_args *args, YAMLnode *node, const MUMPSControl *control
       }
    }
    if (!mapped && !MUMPSNumber(node, control->real, &value)) return false;
-   if (value < control->minimum || value > control->maximum ||
-       (!control->real && control->index == 7 && value == 1) ||
-       (!control->real && control->index == 8 && value != 0 && value != 7 && value != 8 &&
-        value != 77))
+   if (MUMPSControlOutOfRange(control, value))
       return MUMPSInvalid(node, "control value is outside the supported range");
    int slot = control->index - 1;
    if (control->real)
@@ -271,8 +277,9 @@ hypredrv_MUMPSValidate(const void *vargs)
       return false;
    }
    bool parallel_analysis =
-      (args->icntl_provided & (UINT64_C(1) << 27)) && args->icntl[27] == 2;
-   bool ordering = (args->icntl_provided & (UINT64_C(1) << 6)) && args->icntl[6] != 7;
+      ((args->icntl_provided & (UINT64_C(1) << 27)) && args->icntl[27] == 2) != 0;
+   bool ordering =
+      ((args->icntl_provided & (UINT64_C(1) << 6)) && args->icntl[6] != 7) != 0;
    if (ordering && parallel_analysis)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
@@ -282,7 +289,7 @@ hypredrv_MUMPSValidate(const void *vargs)
    /* MUMPS ignores ICNTL(29) unless ICNTL(28) selects the parallel analysis;
     * its default and its automatic choice are both sequential. */
    bool parallel_ordering =
-      (args->icntl_provided & (UINT64_C(1) << 28)) && args->icntl[28] != 0;
+      ((args->icntl_provided & (UINT64_C(1) << 28)) && args->icntl[28] != 0) != 0;
    if (parallel_ordering && !parallel_analysis)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
@@ -320,6 +327,72 @@ hypredrv_MUMPSValidate(const void *vargs)
    return true;
 }
 
+static bool
+MUMPSParseControlMap(MUMPS_args *args, YAMLnode *node)
+{
+   bool real  = (!strcmp(node->key, "cntl")) != 0;
+   bool valid = (!node->val[0] || MUMPSInvalid(node, "expected a control map")) != 0;
+   YAML_NODE_ITERATE(node, entry)
+   {
+      char *end                   = NULL;
+      errno                       = 0;
+      long                index   = strtol(entry->key, &end, 10);
+      const MUMPSControl *control = (!errno && end && !*end && index > 0 && index <= 60)
+                                       ? MUMPSFindControl(NULL, real, (int)index)
+                                       : NULL;
+      if (!control)
+      {
+         valid =
+            ((MUMPSInvalid(entry, "unsupported native control index") && valid) != 0);
+         continue;
+      }
+      valid = ((MUMPSAssignControl(args, entry, control, false) && valid) != 0);
+   }
+   return valid;
+}
+
+static bool
+MUMPSParsePath(MUMPS_args *args, YAMLnode *node)
+{
+   bool   directory = (!strcmp(node->key, "ooc_directory")) != 0;
+   char  *dest      = (directory) ? args->ooc_directory : args->ooc_prefix;
+   size_t capacity = (directory) ? sizeof(args->ooc_directory) : sizeof(args->ooc_prefix);
+   if (node->children || !node->val[0] || strlen(node->val) >= capacity)
+      return MUMPSInvalid(node, "path or prefix is empty or exceeds the native limit");
+   memcpy(dest, node->val, strlen(node->val) + 1);
+   return true;
+}
+
+static bool
+MUMPSParseMatrixType(MUMPS_args *args, YAMLnode *node)
+{
+   StrIntMapArray map   = hypredrv_MUMPSGetValidValues(node->key);
+   bool           found = false;
+   for (size_t i = 0; i < map.size; i++)
+   {
+      if (!strcmp(node->val, map.data[i].str))
+      {
+         args->matrix_type = map.data[i].num;
+         found             = true;
+      }
+   }
+   if (!found || node->children) return MUMPSInvalid(node, "unknown matrix type");
+   return true;
+}
+
+static bool
+MUMPSParseOption(MUMPS_args *args, YAMLnode *node)
+{
+   if (!strcmp(node->key, "reuse") || !strcmp(node->key, "relative_tol"))
+      return hypredrv_DirectParseCommon(&args->common, node, false);
+   if (!strcmp(node->key, "icntl") || !strcmp(node->key, "cntl"))
+      return MUMPSParseControlMap(args, node);
+   if (!strcmp(node->key, "ooc_directory") || !strcmp(node->key, "ooc_prefix"))
+      return MUMPSParsePath(args, node);
+   if (!strcmp(node->key, "matrix_type")) return MUMPSParseMatrixType(args, node);
+   return MUMPSAssignControl(args, node, MUMPSFindControl(node->key, false, 0), true);
+}
+
 bool
 hypredrv_MUMPSParse(void *vargs, YAMLnode *parent, const YAMLnode *ignored_child)
 {
@@ -334,7 +407,7 @@ hypredrv_MUMPSParse(void *vargs, YAMLnode *parent, const YAMLnode *ignored_child
    {
       if (node == ignored_child) continue;
       size_t key = 0;
-      while (key < keys.size && strcmp(keys.data[key], node->key)) key++;
+      while (key < keys.size && strcmp(keys.data[key], node->key) != 0) key++;
       if (key == keys.size)
       {
          node->valid = YAML_NODE_INVALID_KEY;
@@ -345,72 +418,15 @@ hypredrv_MUMPSParse(void *vargs, YAMLnode *parent, const YAMLnode *ignored_child
       }
       if (seen & (UINT64_C(1) << key))
       {
-         valid = MUMPSInvalid(node, "option was provided more than once") && valid;
+         valid =
+            ((MUMPSInvalid(node, "option was provided more than once") && valid) != 0);
          continue;
       }
       seen |= UINT64_C(1) << key;
       node->valid = YAML_NODE_VALID;
-      if (!strcmp(node->key, "reuse") || !strcmp(node->key, "relative_tol"))
-      {
-         valid = hypredrv_DirectParseCommon(&candidate.common, node, false) && valid;
-         continue;
-      }
-      if (!strcmp(node->key, "icntl") || !strcmp(node->key, "cntl"))
-      {
-         bool real = !strcmp(node->key, "cntl");
-         if (node->val[0]) valid = MUMPSInvalid(node, "expected a control map") && valid;
-         YAML_NODE_ITERATE(node, entry)
-         {
-            char *end                 = NULL;
-            errno                     = 0;
-            long                index = strtol(entry->key, &end, 10);
-            const MUMPSControl *control =
-               !errno && end && !*end && index > 0 && index <= 60
-                  ? MUMPSFindControl(NULL, real, (int)index)
-                  : NULL;
-            if (!control)
-            {
-               valid = MUMPSInvalid(entry, "unsupported native control index") && valid;
-               continue;
-            }
-            valid = MUMPSAssignControl(&candidate, entry, control, false) && valid;
-         }
-         continue;
-      }
-      if (!strcmp(node->key, "ooc_directory") || !strcmp(node->key, "ooc_prefix"))
-      {
-         bool   directory = !strcmp(node->key, "ooc_directory");
-         char  *dest      = directory ? candidate.ooc_directory : candidate.ooc_prefix;
-         size_t capacity =
-            directory ? sizeof(candidate.ooc_directory) : sizeof(candidate.ooc_prefix);
-         if (node->children || !node->val[0] || strlen(node->val) >= capacity)
-            valid = MUMPSInvalid(node,
-                                 "path or prefix is empty or exceeds the native limit") &&
-                    valid;
-         else memcpy(dest, node->val, strlen(node->val) + 1);
-         continue;
-      }
-      if (!strcmp(node->key, "matrix_type"))
-      {
-         StrIntMapArray map   = hypredrv_MUMPSGetValidValues(node->key);
-         bool           found = false;
-         for (size_t i = 0; i < map.size; i++)
-         {
-            if (!strcmp(node->val, map.data[i].str))
-            {
-               candidate.matrix_type = map.data[i].num;
-               found                 = true;
-            }
-         }
-         if (!found || node->children)
-            valid = MUMPSInvalid(node, "unknown matrix type") && valid;
-         continue;
-      }
-      valid = MUMPSAssignControl(&candidate, node, MUMPSFindControl(node->key, false, 0),
-                                 true) &&
-              valid;
+      if (!MUMPSParseOption(&candidate, node)) valid = false;
    }
-   valid = hypredrv_MUMPSValidate(&candidate) && valid;
+   valid = ((hypredrv_MUMPSValidate(&candidate) && valid) != 0);
    if (valid) *(MUMPS_args *)vargs = candidate;
    return valid;
 }
@@ -543,31 +559,10 @@ MUMPSIntMaximum(void)
    return sizeof(MUMPS_INT) == sizeof(int) ? INT_MAX : LLONG_MAX;
 }
 
-static bool
-MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
-                const DirectMatrix *matrix, bool device)
+static void
+MUMPSConfigure(MUMPSState *state, const MUMPS_args *args, bool device)
 {
-   MUMPSState *state = hypredrv_Calloc(1, sizeof(*state), "MUMPS context");
-   if (!hypredrv_DirectCollectiveOK(comm, state != NULL))
-   {
-      free(state);
-      return false;
-   }
-   *vstate     = state;
-   state->comm = comm;
-   MPI_Comm_size(comm, &state->size);
-   MPI_Fint  fortran_comm = MPI_Comm_c2f(comm);
-   long long minimum      = sizeof(MUMPS_INT) == sizeof(int) ? INT_MIN : LLONG_MIN;
-   bool      ok =
-      (long long)fortran_comm >= minimum && (long long)fortran_comm <= MUMPSIntMaximum();
-   if (!ok) MUMPSError("communicator conversion", -1);
-   if (!hypredrv_DirectCollectiveOK(comm, ok)) return false;
-   state->id.par          = 1;
-   state->id.sym          = (MUMPS_INT)args->matrix_type;
-   state->id.comm_fortran = (MUMPS_INT)fortran_comm;
-   /* JOB=-1 may allocate native resources even when it reports failure. */
-   state->initialized = true;
-   if (!MUMPSCall(state, -1, "initialization")) return false;
+   MPI_Comm comm = state->comm;
    for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); i++)
    {
       const MUMPSControl *control = controls + i;
@@ -598,16 +593,16 @@ MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
    if (device || gpu_provided)
    {
       HYPREDRV_LOG_COMMF(1, comm, "mumps", -1, "GPU offload ICNTL(51)=%lld (%s)",
-                         MUMPSVersion() >= 50900 ? (long long)state->id.icntl[50] : 0LL,
-                         gpu_provided             ? "user setting"
-                         : MUMPSVersion() < 50900 ? "requires MUMPS 5.9.0"
-                                                  : "device execution policy");
+                         (MUMPSVersion() >= 50900) ? (long long)state->id.icntl[50] : 0LL,
+                         (gpu_provided)             ? "user setting"
+                         : (MUMPSVersion() < 50900) ? "requires MUMPS 5.9.0"
+                                                    : "device execution policy");
    }
    /* Native diagnostic streams stay quiet unless verbosity is requested. */
-   int verbosity      = args->icntl_provided & (UINT64_C(1) << 3) ? args->icntl[3] : 0;
-   state->id.icntl[0] = verbosity ? 6 : -1;
-   state->id.icntl[1] = verbosity > 1 ? 6 : -1;
-   state->id.icntl[2] = verbosity > 2 ? 6 : -1;
+   int verbosity      = (args->icntl_provided & (UINT64_C(1) << 3)) ? args->icntl[3] : 0;
+   state->id.icntl[0] = (verbosity) ? 6 : -1;
+   state->id.icntl[1] = (verbosity > 1) ? 6 : -1;
+   state->id.icntl[2] = (verbosity > 2) ? 6 : -1;
    if (args->ooc_directory[0])
       memcpy(state->id.ooc_tmpdir, args->ooc_directory, strlen(args->ooc_directory) + 1);
    /* MUMPS reads MUMPS_OOC_PREFIX only when it receives no prefix. */
@@ -616,6 +611,12 @@ MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
    else if (!getenv("MUMPS_OOC_PREFIX"))
       snprintf(state->id.ooc_prefix, sizeof(state->id.ooc_prefix), "hypredrv-%ld-%lld",
                (long)getpid(), (long long)state->id.instance_number);
+}
+
+static void
+MUMPSLogControls(const MUMPSState *state, const MUMPS_args *args)
+{
+   MPI_Comm comm = state->comm;
    HYPREDRV_LOG_COMMF(3, comm, "direct", 0,
                       "MUMPS version=%s matrix_type=%d distributed assembled input; "
                       "distributed RHS and solution; refinement=0",
@@ -631,8 +632,14 @@ MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
          HYPREDRV_LOG_COMMF(3, comm, "direct", 0, "MUMPS ICNTL(%d)=%lld", control->index,
                             (long long)state->id.icntl[slot]);
    }
-   state->rows  = matrix->rows;
-   state->first = matrix->first;
+}
+
+static bool
+MUMPSInitializeRHS(MUMPSState *state, const DirectMatrix *matrix)
+{
+   MPI_Comm comm = state->comm;
+   state->rows   = matrix->rows;
+   state->first  = matrix->first;
    state->starts =
       hypredrv_Calloc((size_t)state->size + 1, sizeof(long long), "MUMPS row partition");
    state->id.irhs_loc =
@@ -652,8 +659,149 @@ MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
       state->id.irhs_loc[i] = (MUMPS_INT)(matrix->first + i + 1);
    state->id.nrhs     = 1;
    state->id.nloc_rhs = (MUMPS_INT)state->rows;
-   state->id.lrhs_loc = state->rows > 0 ? (MUMPS_INT)state->rows : 1;
+   state->id.lrhs_loc = (state->rows > 0) ? (MUMPS_INT)state->rows : 1;
    return true;
+}
+
+static bool
+MUMPSInitialize(void **vstate, MPI_Comm comm, const MUMPS_args *args,
+                const DirectMatrix *matrix, bool device)
+{
+   MUMPSState *state = hypredrv_Calloc(1, sizeof(*state), "MUMPS context");
+   if (!hypredrv_DirectCollectiveOK(comm, state != NULL))
+   {
+      free(state);
+      return false;
+   }
+   *vstate     = state;
+   state->comm = comm;
+   MPI_Comm_size(comm, &state->size);
+   MPI_Fint  fortran_comm = MPI_Comm_c2f(comm);
+   long long minimum      = sizeof(MUMPS_INT) == sizeof(int) ? INT_MIN : LLONG_MIN;
+   bool      ok =
+      (long long)fortran_comm >= minimum && (long long)fortran_comm <= MUMPSIntMaximum();
+   if (!ok) MUMPSError("communicator conversion", -1);
+   if (!hypredrv_DirectCollectiveOK(comm, ok)) return false;
+   state->id.par          = 1;
+   state->id.sym          = (MUMPS_INT)args->matrix_type;
+   state->id.comm_fortran = (MUMPS_INT)fortran_comm;
+   /* JOB=-1 may allocate native resources even when it reports failure. */
+   state->initialized = true;
+   if (!MUMPSCall(state, -1, "initialization")) return false;
+   MUMPSConfigure(state, args, device);
+   MUMPSLogControls(state, args);
+   return MUMPSInitializeRHS(state, matrix);
+}
+
+static bool
+MUMPSSetCoordinates(MUMPSState *state, const MUMPS_args *args, const DirectMatrix *matrix,
+                    DirectAction action)
+{
+   MPI_Comm comm = state->comm;
+   size_t   nnz  = 0;
+   for (HYPRE_Int row = 0; row < matrix->rows; row++)
+      for (size_t k = matrix->rowptr[row]; k < matrix->rowptr[row + 1]; k++)
+         if (!args->matrix_type || matrix->colind[k] <= matrix->first + row) nnz++;
+   if (action == DIRECT_FRESH || !state->id.irn_loc)
+   {
+      state->id.irn_loc =
+         hypredrv_Calloc(nnz, sizeof(MUMPS_INT), "MUMPS coordinate rows");
+      state->id.jcn_loc =
+         hypredrv_Calloc(nnz, sizeof(MUMPS_INT), "MUMPS coordinate columns");
+      state->id.a_loc = hypredrv_Calloc(nnz, sizeof(double), "MUMPS coordinate values");
+      state->nnz      = nnz;
+   }
+   bool ok =
+      state->id.irn_loc && state->id.jcn_loc && state->id.a_loc && state->nnz == nnz;
+   if (!hypredrv_DirectCollectiveOK(comm, ok)) return false;
+   size_t entry = 0;
+   for (HYPRE_Int row = 0; row < matrix->rows; row++)
+   {
+      for (size_t k = matrix->rowptr[row]; k < matrix->rowptr[row + 1]; k++)
+      {
+         if (args->matrix_type && matrix->colind[k] > matrix->first + row) continue;
+         state->id.irn_loc[entry] = (MUMPS_INT)(matrix->first + row + 1);
+         state->id.jcn_loc[entry] = (MUMPS_INT)(matrix->colind[k] + 1);
+         state->id.a_loc[entry++] = matrix->values[k];
+      }
+   }
+   state->id.n       = (MUMPS_INT)matrix->n;
+   state->id.nnz_loc = (MUMPS_INT8)nnz;
+   return true;
+}
+
+static bool
+MUMPSAnalyze(MUMPSState *state, const MUMPS_args *args)
+{
+   MPI_Comm comm = state->comm;
+   if (!MUMPSCall(state, 1, "analysis")) return false;
+   int result[2] = {(int)state->id.infog[31], (int)state->id.infog[6]};
+   int rc        = MPI_Bcast(result, 2, MPI_INT, 0, comm);
+   if (rc != MPI_SUCCESS) MUMPSError("ordering broadcast", rc);
+   int analysis        = result[0];
+   int actual_ordering = result[1];
+#ifdef _OPENMP
+   state->analysis_threads = omp_get_max_threads();
+#else
+   state->analysis_threads = 1;
+#endif
+   bool named_ordering =
+      (args->icntl_provided & (UINT64_C(1) << 6)) && args->icntl[6] != 7;
+   bool parallel_ordering =
+      (args->icntl_provided & (UINT64_C(1) << 28)) && args->icntl[28] != 0;
+   /* With fewer than two working processes or at most 50 unknowns, MUMPS
+    * runs a requested parallel analysis sequentially, with SCOTCH (3) in
+    * place of PT-SCOTCH (1) and METIS (5) in place of ParMETIS (2). */
+   bool reverted = parallel_ordering && analysis == 1 &&
+                   actual_ordering == ((args->icntl[28] == 1) ? 3 : 5);
+   bool ok = (!named_ordering || (analysis == 1 && actual_ordering == args->icntl[6])) &&
+             (!parallel_ordering || reverted ||
+              (analysis == 2 && actual_ordering == args->icntl[28]));
+   if (reverted)
+      HYPREDRV_LOG_COMMF(1, comm, "mumps", -1,
+                         "parallel analysis ran sequentially with ordering %d",
+                         actual_ordering);
+   if (!ok)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      hypredrv_ErrorMsgAdd(
+         "MUMPS substituted requested ordering (analysis %d, ordering %d)", analysis,
+         actual_ordering);
+   }
+   return hypredrv_DirectCollectiveOK(comm, ok && rc == MPI_SUCCESS);
+}
+
+static bool
+MUMPSAllocateSolution(MUMPSState *state)
+{
+   MPI_Comm comm = state->comm;
+   if (MUMPSVersion() >= 50900 && state->id.icntl[50] > 0)
+   {
+      /* RINFOG(22)/RINFOG(23): factorization flops and seconds on GPUs. Both stay
+       * zero for small fronts and for MUMPS builds without USE_GPU. */
+      HYPREDRV_LOG_COMMF(1, comm, "mumps", -1, "GPU factorization flops=%g seconds=%g%s",
+                         (double)state->id.rinfog[21], (double)state->id.rinfog[22],
+                         (state->id.rinfog[21] > 0)
+                            ? ""
+                            : " (no work offloaded: fronts below the GPU threshold or "
+                              "a MUMPS build without USE_GPU)");
+   }
+   MUMPSClearRoute(state);
+   free(state->id.isol_loc);
+   free(state->id.sol_loc);
+   state->id.isol_loc = NULL;
+   state->id.sol_loc  = NULL;
+   long long count    = (long long)state->id.info[22];
+   bool      ok       = count >= 0 && count <= INT_MAX;
+   if (!ok) MUMPSError("distributed solution size", count);
+   if (!hypredrv_DirectCollectiveOK(comm, ok)) return false;
+   state->solution_count = (int)count;
+   state->id.lsol_loc    = (count > 0) ? (MUMPS_INT)count : 1;
+   state->id.isol_loc =
+      hypredrv_Calloc((size_t)count, sizeof(MUMPS_INT), "MUMPS solution indices");
+   state->id.sol_loc =
+      hypredrv_Calloc((size_t)count, sizeof(double), "MUMPS solution values");
+   return hypredrv_DirectCollectiveOK(comm, state->id.isol_loc && state->id.sol_loc);
 }
 
 static bool
@@ -669,72 +817,8 @@ MUMPSSetup(void **vstate, MPI_Comm comm, const void *vargs, const DirectMatrix *
    if (!*vstate && !MUMPSInitialize(vstate, comm, args, matrix, device)) return false;
    MUMPSState *state = *vstate;
    if (action == DIRECT_KEEP) return true;
-   size_t nnz = 0;
-   for (HYPRE_Int row = 0; row < matrix->rows; row++)
-      for (size_t k = matrix->rowptr[row]; k < matrix->rowptr[row + 1]; k++)
-         if (!args->matrix_type || matrix->colind[k] <= matrix->first + row) nnz++;
-   if (action == DIRECT_FRESH || !state->id.irn_loc)
-   {
-      state->id.irn_loc =
-         hypredrv_Calloc(nnz, sizeof(MUMPS_INT), "MUMPS coordinate rows");
-      state->id.jcn_loc =
-         hypredrv_Calloc(nnz, sizeof(MUMPS_INT), "MUMPS coordinate columns");
-      state->id.a_loc = hypredrv_Calloc(nnz, sizeof(double), "MUMPS coordinate values");
-      state->nnz      = nnz;
-   }
-   ok = state->id.irn_loc && state->id.jcn_loc && state->id.a_loc && state->nnz == nnz;
-   if (!hypredrv_DirectCollectiveOK(comm, ok)) return false;
-   size_t entry = 0;
-   for (HYPRE_Int row = 0; row < matrix->rows; row++)
-   {
-      for (size_t k = matrix->rowptr[row]; k < matrix->rowptr[row + 1]; k++)
-      {
-         if (args->matrix_type && matrix->colind[k] > matrix->first + row) continue;
-         state->id.irn_loc[entry] = (MUMPS_INT)(matrix->first + row + 1);
-         state->id.jcn_loc[entry] = (MUMPS_INT)(matrix->colind[k] + 1);
-         state->id.a_loc[entry++] = matrix->values[k];
-      }
-   }
-   state->id.n       = (MUMPS_INT)matrix->n;
-   state->id.nnz_loc = (MUMPS_INT8)nnz;
-   if (action == DIRECT_FRESH)
-   {
-      if (!MUMPSCall(state, 1, "analysis")) return false;
-      int result[2] = {(int)state->id.infog[31], (int)state->id.infog[6]};
-      int rc        = MPI_Bcast(result, 2, MPI_INT, 0, comm);
-      if (rc != MPI_SUCCESS) MUMPSError("ordering broadcast", rc);
-      int analysis        = result[0];
-      int actual_ordering = result[1];
-#ifdef _OPENMP
-      state->analysis_threads = omp_get_max_threads();
-#else
-      state->analysis_threads = 1;
-#endif
-      bool named_ordering =
-         (args->icntl_provided & (UINT64_C(1) << 6)) && args->icntl[6] != 7;
-      bool parallel_ordering =
-         (args->icntl_provided & (UINT64_C(1) << 28)) && args->icntl[28] != 0;
-      /* With fewer than two working processes or at most 50 unknowns, MUMPS
-       * runs a requested parallel analysis sequentially, with SCOTCH (3) in
-       * place of PT-SCOTCH (1) and METIS (5) in place of ParMETIS (2). */
-      bool reverted = parallel_ordering && analysis == 1 &&
-                      actual_ordering == (args->icntl[28] == 1 ? 3 : 5);
-      ok = (!named_ordering || (analysis == 1 && actual_ordering == args->icntl[6])) &&
-           (!parallel_ordering || reverted ||
-            (analysis == 2 && actual_ordering == args->icntl[28]));
-      if (reverted)
-         HYPREDRV_LOG_COMMF(1, comm, "mumps", -1,
-                            "parallel analysis ran sequentially with ordering %d",
-                            actual_ordering);
-      if (!ok)
-      {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-         hypredrv_ErrorMsgAdd(
-            "MUMPS substituted requested ordering (analysis %d, ordering %d)", analysis,
-            actual_ordering);
-      }
-      if (!hypredrv_DirectCollectiveOK(comm, ok && rc == MPI_SUCCESS)) return false;
-   }
+   if (!MUMPSSetCoordinates(state, args, matrix, action)) return false;
+   if (action == DIRECT_FRESH && !MUMPSAnalyze(state, args)) return false;
    MUMPSRun(state, 2, "factorization");
    if (action != DIRECT_FRESH && MUMPSThreadsChanged(state))
    {
@@ -745,33 +829,7 @@ MUMPSSetup(void **vstate, MPI_Comm comm, const void *vargs, const DirectMatrix *
       return MUMPSSetup(vstate, comm, vargs, matrix, DIRECT_FRESH, device);
    }
    if (!MUMPSCheck(state, "factorization")) return false;
-   if (MUMPSVersion() >= 50900 && state->id.icntl[50] > 0)
-   {
-      /* RINFOG(22)/RINFOG(23): factorization flops and seconds on GPUs. Both stay
-       * zero for small fronts and for MUMPS builds without USE_GPU. */
-      HYPREDRV_LOG_COMMF(1, comm, "mumps", -1, "GPU factorization flops=%g seconds=%g%s",
-                         (double)state->id.rinfog[21], (double)state->id.rinfog[22],
-                         state->id.rinfog[21] > 0
-                            ? ""
-                            : " (no work offloaded: fronts below the GPU threshold or "
-                              "a MUMPS build without USE_GPU)");
-   }
-   MUMPSClearRoute(state);
-   free(state->id.isol_loc);
-   free(state->id.sol_loc);
-   state->id.isol_loc = NULL;
-   state->id.sol_loc  = NULL;
-   long long count    = (long long)state->id.info[22];
-   ok                 = count >= 0 && count <= INT_MAX;
-   if (!ok) MUMPSError("distributed solution size", count);
-   if (!hypredrv_DirectCollectiveOK(comm, ok)) return false;
-   state->solution_count = (int)count;
-   state->id.lsol_loc    = count > 0 ? (MUMPS_INT)count : 1;
-   state->id.isol_loc =
-      hypredrv_Calloc((size_t)count, sizeof(MUMPS_INT), "MUMPS solution indices");
-   state->id.sol_loc =
-      hypredrv_Calloc((size_t)count, sizeof(double), "MUMPS solution values");
-   return hypredrv_DirectCollectiveOK(comm, state->id.isol_loc && state->id.sol_loc);
+   return MUMPSAllocateSolution(state);
 }
 
 /* Partition boundaries can coincide on empty ranks. Select the last boundary
@@ -787,6 +845,89 @@ MUMPSOwner(const MUMPSState *state, long long row)
       else high = middle;
    }
    return low;
+}
+
+static bool
+MUMPSRouteCounts(MUMPSState *state)
+{
+   int  size  = state->size;
+   int  count = state->solution_count;
+   bool ok    = true;
+   for (int i = 0; i < count; i++)
+   {
+      long long row = (long long)state->id.isol_loc[i] - 1;
+      if (row < 0 || row >= state->starts[size]) ok = false;
+      else state->send_counts[MUMPSOwner(state, row)]++;
+   }
+   if (!ok) MUMPSError("solution ownership validation", -1);
+   if (!hypredrv_DirectCollectiveOK(state->comm, ok)) return false;
+   ok = MPI_Alltoall(state->send_counts, 1, MPI_INT, state->recv_counts, 1, MPI_INT,
+                     state->comm) == MPI_SUCCESS;
+   long long recv_total = 0;
+   for (int rank = 0; ok && rank < size; rank++)
+   {
+      if (rank)
+         state->send_displs[rank] =
+            state->send_displs[rank - 1] + state->send_counts[rank - 1];
+      if (recv_total > INT_MAX) ok = false;
+      else state->recv_displs[rank] = (int)recv_total;
+      recv_total += state->recv_counts[rank];
+   }
+   ok = ok && recv_total == state->rows && recv_total <= INT_MAX;
+   if (!ok) MUMPSError("solution routing counts", -1);
+   return hypredrv_DirectCollectiveOK(state->comm, ok);
+}
+
+static bool
+MUMPSRouteIndices(MUMPSState *state, long long *send_indices)
+{
+   int       size  = state->size;
+   int       count = state->solution_count;
+   HYPRE_Int rows  = state->rows;
+   state->recv_offsets =
+      hypredrv_Calloc((size_t)rows, sizeof(int), "MUMPS routing local offsets");
+   state->recv_values =
+      hypredrv_Calloc((size_t)rows, sizeof(double), "MUMPS routing receive values");
+   long long *recv_indices =
+      hypredrv_Calloc((size_t)rows, sizeof(long long), "MUMPS received indices");
+   int *cursor = hypredrv_Calloc((size_t)size, sizeof(int), "MUMPS routing cursors");
+   unsigned char *seen = hypredrv_Calloc((size_t)state->rows, sizeof(unsigned char),
+                                         "MUMPS routing coverage");
+   bool ok = state->recv_offsets && state->recv_values && recv_indices && cursor && seen;
+   if (!hypredrv_DirectCollectiveOK(state->comm, ok))
+   {
+      free(recv_indices);
+      free(cursor);
+      free(seen);
+      return false;
+   }
+   memcpy(cursor, state->send_displs, (size_t)size * sizeof(int));
+   for (int i = 0; i < count; i++)
+   {
+      long long row           = (long long)state->id.isol_loc[i] - 1;
+      int       slot          = cursor[MUMPSOwner(state, row)]++;
+      state->send_slots[slot] = i;
+      send_indices[slot]      = row;
+   }
+   ok = MPI_Alltoallv(send_indices, state->send_counts, state->send_displs, MPI_LONG_LONG,
+                      recv_indices, state->recv_counts, state->recv_displs, MPI_LONG_LONG,
+                      state->comm) == MPI_SUCCESS;
+   for (int i = 0; ok && i < (int)rows; i++)
+   {
+      long long offset = recv_indices[i] - (long long)state->first;
+      if (offset < 0 || offset >= state->rows || seen[offset]) ok = false;
+      else
+      {
+         state->recv_offsets[i] = (int)offset;
+         seen[offset]           = 1;
+      }
+   }
+   free(recv_indices);
+   free(cursor);
+   free(seen);
+   if (!ok) MUMPSError("solution routing coverage", -1);
+   state->route_valid = hypredrv_DirectCollectiveOK(state->comm, ok);
+   return state->route_valid;
 }
 
 static bool
@@ -816,83 +957,9 @@ MUMPSBuildRoute(MUMPSState *state)
       free(send_indices);
       return false;
    }
-   for (int i = 0; i < count; i++)
-   {
-      long long row = (long long)state->id.isol_loc[i] - 1;
-      if (row < 0 || row >= state->starts[size]) ok = false;
-      else state->send_counts[MUMPSOwner(state, row)]++;
-   }
-   if (!ok) MUMPSError("solution ownership validation", -1);
-   if (!hypredrv_DirectCollectiveOK(state->comm, ok))
-   {
-      free(send_indices);
-      return false;
-   }
-   ok = MPI_Alltoall(state->send_counts, 1, MPI_INT, state->recv_counts, 1, MPI_INT,
-                     state->comm) == MPI_SUCCESS;
-   long long recv_total = 0;
-   for (int rank = 0; ok && rank < size; rank++)
-   {
-      if (rank)
-         state->send_displs[rank] =
-            state->send_displs[rank - 1] + state->send_counts[rank - 1];
-      if (recv_total > INT_MAX) ok = false;
-      else state->recv_displs[rank] = (int)recv_total;
-      recv_total += state->recv_counts[rank];
-   }
-   ok = ok && recv_total == state->rows && recv_total <= INT_MAX;
-   if (!ok) MUMPSError("solution routing counts", -1);
-   if (!hypredrv_DirectCollectiveOK(state->comm, ok))
-   {
-      free(send_indices);
-      return false;
-   }
-   state->recv_offsets =
-      hypredrv_Calloc((size_t)recv_total, sizeof(int), "MUMPS routing local offsets");
-   state->recv_values =
-      hypredrv_Calloc((size_t)recv_total, sizeof(double), "MUMPS routing receive values");
-   long long *recv_indices =
-      hypredrv_Calloc((size_t)recv_total, sizeof(long long), "MUMPS received indices");
-   int *cursor = hypredrv_Calloc((size_t)size, sizeof(int), "MUMPS routing cursors");
-   unsigned char *seen = hypredrv_Calloc((size_t)state->rows, sizeof(unsigned char),
-                                         "MUMPS routing coverage");
-   ok = state->recv_offsets && state->recv_values && recv_indices && cursor && seen;
-   if (!hypredrv_DirectCollectiveOK(state->comm, ok))
-   {
-      free(send_indices);
-      free(recv_indices);
-      free(cursor);
-      free(seen);
-      return false;
-   }
-   memcpy(cursor, state->send_displs, (size_t)size * sizeof(int));
-   for (int i = 0; i < count; i++)
-   {
-      long long row           = (long long)state->id.isol_loc[i] - 1;
-      int       slot          = cursor[MUMPSOwner(state, row)]++;
-      state->send_slots[slot] = i;
-      send_indices[slot]      = row;
-   }
-   ok = MPI_Alltoallv(send_indices, state->send_counts, state->send_displs, MPI_LONG_LONG,
-                      recv_indices, state->recv_counts, state->recv_displs, MPI_LONG_LONG,
-                      state->comm) == MPI_SUCCESS;
-   for (int i = 0; ok && i < (int)recv_total; i++)
-   {
-      long long offset = recv_indices[i] - (long long)state->first;
-      if (offset < 0 || offset >= state->rows || seen[offset]) ok = false;
-      else
-      {
-         state->recv_offsets[i] = (int)offset;
-         seen[offset]           = 1;
-      }
-   }
+   ok = MUMPSRouteCounts(state) && MUMPSRouteIndices(state, send_indices);
    free(send_indices);
-   free(recv_indices);
-   free(cursor);
-   free(seen);
-   if (!ok) MUMPSError("solution routing coverage", -1);
-   state->route_valid = hypredrv_DirectCollectiveOK(state->comm, ok);
-   return state->route_valid;
+   return ok;
 }
 
 static bool

@@ -5,7 +5,7 @@
 #define HYPREDRV_MUMPS_HEADER
 
 #include <stdint.h>
-#include "internal/direct.h"
+#include "internal/direct_solver.h"
 
 typedef struct MUMPS_args_struct
 {

@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 
-#include "internal/direct.h"
+#include "internal/direct_solver.h"
 
 #include <fenv.h>
 #include "_hypre_parcsr_mv.h"
@@ -29,9 +29,9 @@ typedef struct
 bool
 hypredrv_DirectCollectiveOK(MPI_Comm comm, bool local_ok)
 {
-   int local = local_ok, global = 0;
-   return MPI_Allreduce(&local, &global, 1, MPI_INT, MPI_LAND, comm) == MPI_SUCCESS &&
-          global;
+   int local = (int)local_ok, global = 0;
+   return (MPI_Allreduce(&local, &global, 1, MPI_INT, MPI_LAND, comm) == MPI_SUCCESS &&
+           global) != 0;
 }
 
 /* Agree in one reduction on a local check and on the absence of a pending
@@ -40,10 +40,10 @@ hypredrv_DirectCollectiveOK(MPI_Comm comm, bool local_ok)
 static bool
 DirectCollectiveCheck(MPI_Comm comm, bool local_ok, bool *check_failed)
 {
-   int  local[2] = {local_ok, !hypredrv_ErrorCodeActive()}, global[2] = {0, 0};
+   int  local[2] = {(int)local_ok, !hypredrv_ErrorCodeActive()}, global[2] = {0, 0};
    bool reduced = MPI_Allreduce(local, global, 2, MPI_INT, MPI_LAND, comm) == MPI_SUCCESS;
-   *check_failed = !reduced || !global[0];
-   return reduced && global[0] && global[1];
+   *check_failed = ((!reduced || !global[0]) != 0);
+   return (reduced && global[0] && global[1]) != 0;
 }
 
 StrIntMapArray
@@ -195,8 +195,8 @@ static bool
 DirectCongruent(MPI_Comm a, MPI_Comm b)
 {
    int comparison;
-   return MPI_Comm_compare(a, b, &comparison) == MPI_SUCCESS &&
-          (comparison == MPI_IDENT || comparison == MPI_CONGRUENT);
+   return (MPI_Comm_compare(a, b, &comparison) == MPI_SUCCESS &&
+           (comparison == MPI_IDENT || comparison == MPI_CONGRUENT)) != 0;
 }
 
 static bool
@@ -241,7 +241,8 @@ DirectCheckPartition(MPI_Comm comm, const DirectMatrix *matrix)
    bool         valid =
       MPI_Exscan(local, previous, 2, HYPRE_MPI_BIG_INT, MPI_MAX, comm) == MPI_SUCCESS;
    if (rank == 0) valid &= matrix->first == 0;
-   else valid = valid && previous[0] == matrix->first && previous[1] == matrix->n;
+   else
+      valid = ((valid && previous[0] == matrix->first && previous[1] == matrix->n) != 0);
    if (rank == size - 1) valid &= local[0] == matrix->n;
    return hypredrv_DirectCollectiveOK(comm, valid);
 }
@@ -255,8 +256,8 @@ DirectValidCSR(hypre_CSRMatrix *block, HYPRE_Int rows)
    HYPRE_Int        nnz = hypre_CSRMatrixNumNonzeros(block);
    const HYPRE_Int *ptr = hypre_CSRMatrixI(block);
    if (!rows && !nnz && !ptr) return true;
-   return nnz >= 0 && ptr && ptr[0] == 0 && ptr[rows] == nnz &&
-          (!nnz || (hypre_CSRMatrixJ(block) && hypre_CSRMatrixData(block)));
+   return (nnz >= 0 && ptr && ptr[0] == 0 && ptr[rows] == nnz &&
+           (!nnz || (hypre_CSRMatrixJ(block) && hypre_CSRMatrixData(block)))) != 0;
 }
 
 static int
@@ -293,29 +294,12 @@ DirectValidOffdMap(const DirectMatrix *matrix, const HYPRE_BigInt *map, size_t c
 }
 
 static bool
-DirectPack(hypre_ParCSRMatrix *A, DirectMatrix *out)
+DirectPackRows(hypre_CSRMatrix *const blocks[], const HYPRE_BigInt *map,
+               DirectMatrix *out, size_t *marker)
 {
-   hypre_CSRMatrix    *blocks[] = {hypre_ParCSRMatrixDiag(A), hypre_ParCSRMatrixOffd(A)};
-   const HYPRE_BigInt *map      = hypre_ParCSRMatrixColMapOffd(A);
-   if (!DirectValidCSR(blocks[0], out->rows) || !DirectValidCSR(blocks[1], out->rows))
-      return false;
-   size_t rows      = (size_t)out->rows;
-   size_t offd_cols = (size_t)hypre_CSRMatrixNumCols(blocks[1]);
-   size_t diag_nnz  = (size_t)hypre_CSRMatrixNumNonzeros(blocks[0]);
-   size_t offd_nnz  = (size_t)hypre_CSRMatrixNumNonzeros(blocks[1]);
-   if (offd_cols > SIZE_MAX - rows || offd_nnz > SIZE_MAX - diag_nnz ||
-       !DirectValidOffdMap(out, map, offd_cols))
-      return false;
-
-   out->nnz    = diag_nnz + offd_nnz;
-   out->rowptr = hypredrv_Calloc(rows + 1, sizeof(*out->rowptr), "direct row pointers");
-   out->colind = hypredrv_Calloc(out->nnz, sizeof(*out->colind), "direct columns");
-   out->values = hypredrv_Calloc(out->nnz, sizeof(*out->values), "direct values");
-   size_t *marker =
-      hypredrv_Calloc(rows + offd_cols, sizeof(*marker), "direct row markers");
-   bool valid = out->rowptr && out->colind && out->values && marker;
-
-   size_t next = 0;
+   const size_t rows  = (size_t)out->rows;
+   bool         valid = true;
+   size_t       next  = 0;
    for (size_t row = 0; valid && row < rows; row++)
    {
       for (size_t block = 0; valid && block < 2; block++)
@@ -339,21 +323,60 @@ DirectPack(hypre_ParCSRMatrix *A, DirectMatrix *out)
                valid = false;
                break;
             }
-            size_t index = (size_t)j + (block ? rows : 0);
+            size_t index = (size_t)j + ((block) ? rows : 0);
             if (marker[index] == row + 1)
             {
                valid = false;
                break;
             }
             marker[index]       = row + 1;
-            out->colind[next]   = block ? map[j] : out->first + j;
+            out->colind[next]   = (block) ? map[j] : out->first + j;
             out->values[next++] = (double)values[k];
          }
       }
       out->rowptr[row + 1] = next;
    }
+   return (valid && next == out->nnz) != 0;
+}
+
+static bool
+DirectPack(hypre_ParCSRMatrix *A, DirectMatrix *out)
+{
+   hypre_CSRMatrix    *blocks[] = {hypre_ParCSRMatrixDiag(A), hypre_ParCSRMatrixOffd(A)};
+   const HYPRE_BigInt *map      = hypre_ParCSRMatrixColMapOffd(A);
+   if (!DirectValidCSR(blocks[0], out->rows) || !DirectValidCSR(blocks[1], out->rows))
+      return false;
+   size_t rows      = (size_t)out->rows;
+   size_t offd_cols = (size_t)hypre_CSRMatrixNumCols(blocks[1]);
+   size_t diag_nnz  = (size_t)hypre_CSRMatrixNumNonzeros(blocks[0]);
+   size_t offd_nnz  = (size_t)hypre_CSRMatrixNumNonzeros(blocks[1]);
+   if (offd_cols > SIZE_MAX - rows || offd_nnz > SIZE_MAX - diag_nnz ||
+       !DirectValidOffdMap(out, map, offd_cols))
+      return false;
+
+   out->nnz    = diag_nnz + offd_nnz;
+   out->rowptr = hypredrv_Calloc(rows + 1, sizeof(*out->rowptr), "direct row pointers");
+   out->colind = hypredrv_Calloc(out->nnz, sizeof(*out->colind), "direct columns");
+   out->values = hypredrv_Calloc(out->nnz, sizeof(*out->values), "direct values");
+   size_t *marker =
+      hypredrv_Calloc(rows + offd_cols, sizeof(*marker), "direct row markers");
+   bool valid = (out->rowptr && out->colind && out->values && marker &&
+                 DirectPackRows(blocks, map, out, marker)) != 0;
    free(marker);
-   return valid && next == out->nnz;
+   return valid;
+}
+
+static bool
+DirectSameGraph(const DirectMatrix *candidate, const DirectMatrix *key)
+{
+   if (candidate->n != key->n || candidate->first != key->first ||
+       candidate->rows != key->rows || candidate->nnz != key->nnz || !candidate->rowptr ||
+       !key->rowptr || !candidate->colind || !key->colind)
+      return false;
+   return (memcmp(candidate->rowptr, key->rowptr,
+                  ((size_t)key->rows + 1) * sizeof(*key->rowptr)) == 0 &&
+           memcmp(candidate->colind, key->colind, key->nnz * sizeof(*key->colind)) ==
+              0) != 0;
 }
 
 static DirectAction
@@ -369,19 +392,13 @@ DirectChooseAction(DirectContext *ctx, const DirectMatrix *candidate, bool devic
    }
 
    const DirectMatrix *key = &ctx->key;
-   bool                same_graph =
-      candidate->n == key->n && candidate->first == key->first &&
-      candidate->rows == key->rows && candidate->nnz == key->nnz &&
-      !memcmp(candidate->rowptr, key->rowptr,
-              ((size_t)key->rows + 1) * sizeof(*key->rowptr)) &&
-      !memcmp(candidate->colind, key->colind, key->nnz * sizeof(*key->colind));
-   if (!hypredrv_DirectCollectiveOK(ctx->comm, same_graph))
+   if (!hypredrv_DirectCollectiveOK(ctx->comm, DirectSameGraph(candidate, key)))
    {
       *reason = "graph changed";
       return DIRECT_FRESH;
    }
-   bool refresh = ctx->backend->refresh && ctx->backend->refresh(ctx->native);
-   if (!hypredrv_DirectCollectiveOK(ctx->comm, !refresh))
+   bool refresh = (ctx->backend->refresh && ctx->backend->refresh(ctx->native)) != 0;
+   if (!hypredrv_DirectCollectiveOK(ctx->comm, (!refresh) != 0))
    {
       *reason = "analysis settings changed";
       return DIRECT_FRESH;
@@ -389,8 +406,9 @@ DirectChooseAction(DirectContext *ctx, const DirectMatrix *candidate, bool devic
    if (ctx->reuse == DIRECT_REUSE_ORDERING) return DIRECT_ORDERING;
    if (ctx->reuse == DIRECT_REUSE_FACTORS)
    {
-      bool same_values =
-         !memcmp(candidate->values, key->values, key->nnz * sizeof(*key->values));
+      bool same_values = (candidate->values && key->values &&
+                          memcmp(candidate->values, key->values,
+                                 key->nnz * sizeof(*key->values)) == 0) != 0;
       if (hypredrv_DirectCollectiveOK(ctx->comm, same_values)) return DIRECT_KEEP;
       *reason = "values changed";
    }
@@ -409,6 +427,50 @@ DirectLog(DirectContext *ctx, const char *phase, const char *reason, double seco
                       ctx->backend->name, phase, reason ? ", " : "", reason ? reason : "",
                       maximum, ctx->analyses, ctx->factorizations, ctx->applies,
                       ctx->hits, ctx->fallbacks);
+}
+
+static bool
+DirectFactorize(DirectContext *ctx, MPI_Comm comm, DirectMatrix *packed,
+                DirectAction action, bool device, const char *description)
+{
+   (void)description;
+   ctx->factors_valid = false;
+   if (!ctx->rhs || ctx->key.rows != packed->rows)
+   {
+      free(ctx->rhs);
+      free(ctx->solution);
+      ctx->rhs = hypredrv_Calloc((size_t)packed->rows, sizeof(*ctx->rhs), "direct RHS");
+      ctx->solution =
+         hypredrv_Calloc((size_t)packed->rows, sizeof(*ctx->solution), "direct solution");
+   }
+   if (!hypredrv_DirectCollectiveOK(comm, (ctx->rhs && ctx->solution) != 0)) return false;
+   fenv_t env;
+   if (!DirectHoldExceptions(ctx->comm, &env)) return false;
+   HYPREDRV_ANNOTATE_REGION_BEGIN("%s %s", ctx->backend->name, description);
+   bool native_ok =
+      ctx->backend->setup(&ctx->native, ctx->comm, ctx->args, packed, action, device);
+   HYPREDRV_ANNOTATE_REGION_END("%s %s", ctx->backend->name, description);
+   fesetenv(&env);
+   if (!hypredrv_DirectCollectiveOK(comm, native_ok)) return false;
+   if (action == DIRECT_FRESH) ctx->analyses++;
+   ctx->factorizations++;
+   ctx->device = device;
+   DirectMatrixFree(&ctx->key);
+   ctx->key = *packed;
+   *packed  = (DirectMatrix){0};
+   if (ctx->reuse != DIRECT_REUSE_FACTORS)
+   {
+      free(ctx->key.values);
+      ctx->key.values = NULL;
+   }
+   if (ctx->reuse == DIRECT_REUSE_NONE)
+   {
+      free(ctx->key.rowptr);
+      free(ctx->key.colind);
+      ctx->key.rowptr = NULL;
+      ctx->key.colind = NULL;
+   }
+   return true;
 }
 
 HYPRE_Int
@@ -442,7 +504,7 @@ hypredrv_DirectSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
          ctx->backend->name);
       goto fail;
    }
-   bool same_comm = ctx->comm != MPI_COMM_NULL && DirectCongruent(ctx->comm, comm);
+   bool same_comm = (ctx->comm != MPI_COMM_NULL && DirectCongruent(ctx->comm, comm)) != 0;
    if (!hypredrv_DirectCollectiveOK(comm, same_comm))
    {
       if (ctx->comm != MPI_COMM_NULL) reason = "communicator changed";
@@ -467,7 +529,7 @@ hypredrv_DirectSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
    }
 #endif
    HYPREDRV_ANNOTATE_REGION_BEGIN("%s pack", ctx->backend->name);
-   bool packed_ok = A && DirectPack(A, &packed);
+   bool packed_ok = (A && DirectPack(A, &packed)) != 0;
    HYPREDRV_ANNOTATE_REGION_END("%s pack", ctx->backend->name);
    if (host) hypre_ParCSRMatrixDestroy(host);
    hypredrv_HypreConsumeErrors(comm);
@@ -493,45 +555,9 @@ hypredrv_DirectSetup(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
    DirectAction       action    = DirectChooseAction(ctx, &packed, device, &reason);
    if (reason) ctx->fallbacks++;
    if (action != DIRECT_FRESH) ctx->hits++;
-   if (action != DIRECT_KEEP)
-   {
-      ctx->factors_valid = false;
-      if (!ctx->rhs || ctx->key.rows != packed.rows)
-      {
-         free(ctx->rhs);
-         free(ctx->solution);
-         ctx->rhs = hypredrv_Calloc((size_t)packed.rows, sizeof(*ctx->rhs), "direct RHS");
-         ctx->solution = hypredrv_Calloc((size_t)packed.rows, sizeof(*ctx->solution),
-                                         "direct solution");
-      }
-      if (!hypredrv_DirectCollectiveOK(comm, ctx->rhs && ctx->solution)) goto fail;
-      fenv_t env;
-      if (!DirectHoldExceptions(ctx->comm, &env)) goto fail;
-      HYPREDRV_ANNOTATE_REGION_BEGIN("%s %s", ctx->backend->name, actions[action]);
-      bool native_ok =
-         ctx->backend->setup(&ctx->native, ctx->comm, ctx->args, &packed, action, device);
-      HYPREDRV_ANNOTATE_REGION_END("%s %s", ctx->backend->name, actions[action]);
-      fesetenv(&env);
-      if (!hypredrv_DirectCollectiveOK(comm, native_ok)) goto fail;
-      if (action == DIRECT_FRESH) ctx->analyses++;
-      ctx->factorizations++;
-      ctx->device = device;
-      DirectMatrixFree(&ctx->key);
-      ctx->key = packed;
-      packed   = (DirectMatrix){0};
-      if (ctx->reuse != DIRECT_REUSE_FACTORS)
-      {
-         free(ctx->key.values);
-         ctx->key.values = NULL;
-      }
-      if (ctx->reuse == DIRECT_REUSE_NONE)
-      {
-         free(ctx->key.rowptr);
-         free(ctx->key.colind);
-         ctx->key.rowptr = NULL;
-         ctx->key.colind = NULL;
-      }
-   }
+   if (action != DIRECT_KEEP &&
+       !DirectFactorize(ctx, comm, &packed, action, device, actions[action]))
+      goto fail;
    DirectMatrixFree(&packed);
    ctx->factors_valid = ctx->ready = true;
    DirectLog(ctx, actions[action], reason, MPI_Wtime() - start);
@@ -566,6 +592,29 @@ DirectLocalVector(MPI_Comm comm, const DirectMatrix *matrix, HYPRE_ParVector vec
    return local;
 }
 
+static bool
+DirectSystemMatches(const DirectContext *ctx, MPI_Comm comm, hypre_ParCSRMatrix *A,
+                    HYPRE_ParVector b, HYPRE_ParVector x, bool apply)
+{
+   DirectMatrix layout = {0};
+   bool         valid  = (A && DirectCongruent(comm, hypre_ParCSRMatrixComm(A)) &&
+                 DirectLayout(A, &layout)) != 0;
+   if (valid && apply)
+      valid = ((DirectCongruent(comm, ctx->comm) && layout.n == ctx->key.n &&
+                layout.first == ctx->key.first && layout.rows == ctx->key.rows) != 0);
+   hypre_Vector *rhs      = (valid) ? DirectLocalVector(comm, &layout, b) : NULL;
+   hypre_Vector *solution = (valid && x) ? DirectLocalVector(comm, &layout, x) : NULL;
+   valid                  = ((rhs && (solution || (!apply && !x)) && b != x) != 0);
+   if (valid && solution && layout.rows)
+   {
+      uintptr_t rb    = (uintptr_t)hypre_VectorData(rhs);
+      uintptr_t xb    = (uintptr_t)hypre_VectorData(solution);
+      size_t    bytes = (size_t)layout.rows * sizeof(double);
+      valid           = ((rb < xb) ? xb - rb : rb - xb) >= bytes;
+   }
+   return valid;
+}
+
 bool
 hypredrv_DirectValidateSystem(HYPRE_Solver solver, MPI_Comm comm,
                               HYPRE_ParCSRMatrix matrix, HYPRE_ParVector b,
@@ -579,22 +628,7 @@ hypredrv_DirectValidateSystem(HYPRE_Solver solver, MPI_Comm comm,
       hypredrv_ErrorMsgAdd("%s apply requires a successful setup", ctx->backend->name);
       return false;
    }
-   DirectMatrix layout = {0};
-   bool         valid =
-      A && DirectCongruent(comm, hypre_ParCSRMatrixComm(A)) && DirectLayout(A, &layout);
-   if (valid && apply)
-      valid = DirectCongruent(comm, ctx->comm) && layout.n == ctx->key.n &&
-              layout.first == ctx->key.first && layout.rows == ctx->key.rows;
-   hypre_Vector *rhs      = valid ? DirectLocalVector(comm, &layout, b) : NULL;
-   hypre_Vector *solution = valid && x ? DirectLocalVector(comm, &layout, x) : NULL;
-   valid                  = rhs && (solution || (!apply && !x)) && b != x;
-   if (valid && solution && layout.rows)
-   {
-      uintptr_t rb    = (uintptr_t)hypre_VectorData(rhs);
-      uintptr_t xb    = (uintptr_t)hypre_VectorData(solution);
-      size_t    bytes = (size_t)layout.rows * sizeof(double);
-      valid           = (rb < xb ? xb - rb : rb - xb) >= bytes;
-   }
+   bool valid = DirectSystemMatches(ctx, comm, A, b, x, apply);
    if (!hypredrv_DirectCollectiveOK(comm, valid))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
@@ -642,7 +676,10 @@ hypredrv_DirectSolve(HYPRE_Solver solver, HYPRE_ParCSRMatrix matrix, HYPRE_ParVe
          hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
          hypredrv_ErrorMsgAdd("%s apply requires finite RHS values", ctx->backend->name);
       }
-      else if (!hypredrv_ErrorCodeActive()) hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      else if (!hypredrv_ErrorCodeActive())
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      }
       return -1;
    }
    fenv_t env;

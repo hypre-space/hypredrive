@@ -14,6 +14,10 @@
 #include "internal/mumps.h"
 #include "internal/precon.h"
 
+#if HYPRE_CHECK_MIN_VERSION(23100, 9) && !HYPRE_CHECK_MIN_VERSION(30201, 8)
+#include "_hypre_parcsr_ls.h"
+#endif
+
 /*--------------------------------------------------------------------------
  * Solver types enum
  *--------------------------------------------------------------------------*/
@@ -162,9 +166,15 @@ struct NestedKrylovRuntime_struct;
 typedef struct NestedKrylov_args_struct
 {
    hypredrv_SolverBase base;
-   int                 is_set;
-   solver_t            solver_method;
-   solver_args         solver;
+#if HYPRE_CHECK_MIN_VERSION(23100, 9) && !HYPRE_CHECK_MIN_VERSION(30201, 8)
+   /* Older hypre reads BoomerAMG fields when inspecting a custom MGR F-solver.
+    * Keep those reads in zeroed storage, before any solver options. */
+   unsigned char
+      legacy_amg_padding[sizeof(hypre_ParAMGData) - sizeof(hypredrv_SolverBase)];
+#endif
+   int         is_set;
+   solver_t    solver_method;
+   solver_args solver;
 
    int         has_precon;
    precon_t    precon_method;

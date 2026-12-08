@@ -7,7 +7,7 @@
 #ifndef HYPREDRV_DSUPERLU_HEADER
 #define HYPREDRV_DSUPERLU_HEADER
 
-#include "internal/direct.h"
+#include "internal/direct_solver.h"
 
 /* Only configuration data lives here. Native headers and owning pointers stay
  * in the implementation so solver_args remains copyable by value. */

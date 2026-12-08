@@ -760,8 +760,8 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation operation,
       (operation == PREPARE_SOLVER_SETUP || operation == PREPARE_SOLVER_APPLY) != 0;
    bool apply =
       (operation == PREPARE_SOLVER_APPLY || operation == PREPARE_PRECON_APPLY) != 0;
-   bool direct = solver && hypredrv->iargs &&
-                 hypredrv_SolverIsDirect(hypredrv->iargs->solver_method);
+   bool           direct = (solver && hypredrv->iargs &&
+                  hypredrv_SolverIsDirect(hypredrv->iargs->solver_method)) != 0;
    HYPRE_IJMatrix matrix = operation == PREPARE_SOLVER_SETUP && !direct
                               ? hypredrv->mat_M.handle
                               : hypredrv->mat_A.handle;

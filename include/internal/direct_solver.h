@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 
-#ifndef DIRECT_HEADER
-#define DIRECT_HEADER
+#ifndef DIRECT_SOLVER_HEADER
+#define DIRECT_SOLVER_HEADER
 
 #include "HYPRE_parcsr_ls.h"
 #include "internal/yaml.h"

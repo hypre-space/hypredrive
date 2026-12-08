@@ -113,8 +113,9 @@ hypredrv_RanksAgreeOnInts(MPI_Comm comm, const int *values, int count)
       values += n;
       count -= n;
    }
-   return MPI_Allreduce(MPI_IN_PLACE, &agree, 1, MPI_INT, MPI_MIN, comm) == MPI_SUCCESS &&
-          agree;
+   return (MPI_Allreduce(MPI_IN_PLACE, &agree, 1, MPI_INT, MPI_MIN, comm) ==
+              MPI_SUCCESS &&
+           agree) != 0;
 }
 
 /* Local calls only record failures. Each builder reaches the next collective

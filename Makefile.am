@@ -40,7 +40,7 @@ INTERNAL_HEADER_FILES = include/internal/amg.h include/internal/args.h \
 			include/internal/cheby.h \
 			include/internal/compatibility.h include/internal/comp.h \
 			include/internal/containers.h include/internal/eigspec.h \
-			include/internal/error.h include/internal/direct.h include/internal/dsuperlu.h include/internal/mumps.h \
+			include/internal/error.h include/internal/direct_solver.h include/internal/dsuperlu.h include/internal/mumps.h \
 			include/internal/field.h include/internal/fsai.h \
 			include/internal/gen_macros.h \
 			include/internal/ilu.h include/internal/info.h \

@@ -11,7 +11,7 @@
 #include "HYPRE.h"
 #include "_hypre_utilities.h"
 #include "internal/containers.h"
-#include "internal/direct.h"
+#include "internal/direct_solver.h"
 #include "internal/error.h"
 #include "internal/precon.h"
 #include "internal/solver.h"

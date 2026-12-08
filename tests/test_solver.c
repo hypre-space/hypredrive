@@ -1353,6 +1353,12 @@ test_hypredrv_SolverSolveTimed_closes_solve_annotation_on_rejection(void)
       Stats *stats = hypredrv_StatsCreate();
       ASSERT_NOT_NULL(stats);
       hypredrv_ErrorStateReset();
+      /* Some MPI implementations return zero on the first call. */
+      const double before = MPI_Wtime();
+      const double tick = MPI_Wtick();
+      while (MPI_Wtime() <= before + tick)
+      {
+      }
       hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "solve");
       ASSERT_TRUE(hypredrv_StatsGetLastSolveTime(stats) < 0.0);
       ASSERT_EQ(hypredrv_SolverSolveTimed(solvers[i], matrices[i], b, x, NULL, stats),

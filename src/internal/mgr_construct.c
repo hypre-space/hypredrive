@@ -641,45 +641,12 @@ MGRInstallUserCoarseMatrices(HYPRE_Solver precon, MGR_args *args,
  * Configure the F-relaxation solver of each active MGR level.
  *-----------------------------------------------------------------------------*/
 
-#if !HYPRE_CHECK_MIN_VERSION(30201, 8)
-/* Through hypre 3.2.1, MGR reads a custom F-solver as BoomerAMG data: setup reads
- * A_array at level 0 up to 3.1.0, and setup statistics read num_levels. Nested
- * arguments leave those bytes zero, which hypre treats as an F-solver without an
- * AMG hierarchy, unless a large configuration such as a long MUMPS out-of-core
- * path reaches them. */
-static bool
-MGRNestedFSolverReadableAsAMG(const NestedKrylov_args *krylov)
-{
-   const size_t fields[][2] = {
-      {offsetof(hypre_ParAMGData, A_array), sizeof(((hypre_ParAMGData *)0)->A_array)},
-      {offsetof(hypre_ParAMGData, num_levels),
-       sizeof(((hypre_ParAMGData *)0)->num_levels)}};
-   const unsigned char *bytes = (const unsigned char *)krylov;
-   for (size_t f = 0; f < sizeof(fields) / sizeof(fields[0]); f++)
-      for (size_t i = fields[f][0]; i < fields[f][0] + fields[f][1]; i++)
-         if (i < sizeof(*krylov) && bytes[i]) return false;
-   return true;
-}
-#endif
-
 /* Builds (or reuses) the nested solver F-solver and attaches it at level `i`. */
 static int
 MGRConfigNestedKrylovFRelax(MGR_args *args, HYPRE_Solver precon, MGRlvl_args *level_args,
                             HYPRE_Int i, HYPRE_Int orig_lvl, const Stats *stats,
                             int next_ls_id)
 {
-#if !HYPRE_CHECK_MIN_VERSION(30201, 8)
-   if (!MGRNestedFSolverReadableAsAMG(level_args->f_relaxation.krylov))
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
-      hypredrv_ErrorMsgAdd(
-         "MGR level %d F-relaxation: this hypre reads the nested solver as "
-         "BoomerAMG data, and its options overlap those fields. Shorten the MUMPS "
-         "ooc_directory or ooc_prefix, or use hypre newer than 3.2.1",
-         (int)orig_lvl);
-      return 0;
-   }
-#endif
    int krylov_was_cached = (level_args->f_relaxation.krylov->runtime != NULL);
    if (!krylov_was_cached)
    {

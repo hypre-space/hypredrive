@@ -541,7 +541,7 @@ bool
 hypredrv_SolverIsDirect(solver_t method)
 {
    const SolverOps *ops = SolverOpsLookup(method);
-   return ops && (ops->capabilities & SOLVER_CAP_DIRECT);
+   return (ops && (ops->capabilities & SOLVER_CAP_DIRECT)) != 0;
 }
 
 bool
@@ -1340,6 +1340,9 @@ hypredrv_NestedKrylovSetDefaultArgs(NestedKrylov_args *args)
       return;
    }
 
+#if HYPRE_CHECK_MIN_VERSION(23100, 9) && !HYPRE_CHECK_MIN_VERSION(30201, 8)
+   memset(args->legacy_amg_padding, 0, sizeof(args->legacy_amg_padding));
+#endif
    args->base          = (hypredrv_SolverBase){.setup   = hypredrv_NestedKrylovSetup,
                                                .solve   = hypredrv_NestedKrylovSolve,
                                                .destroy = NestedKrylovDestroyThunk};
@@ -1424,9 +1427,8 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
       if (hypredrv_ErrorCodeActive()) goto precon_failure;
    }
 
-   precon_t effective_precon =
-      precon_node ? parsed_method
-                  : (args->has_precon ? args->precon_method : PRECON_NONE);
+   precon_t effective_precon = (args->has_precon) ? args->precon_method : PRECON_NONE;
+   if (precon_node) effective_precon = parsed_method;
    if (hypredrv_SolverIsDirect(method) && effective_precon != PRECON_NONE)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
@@ -1460,6 +1462,56 @@ precon_failure:
 /*-----------------------------------------------------------------------------
  *-----------------------------------------------------------------------------*/
 
+static bool
+NestedKrylovBindPrecon(NestedKrylovRuntime *runtime, const NestedKrylov_args *args)
+{
+   if (!args->has_precon || args->precon_method == PRECON_NONE) return true;
+   const SolverOps *ops  = runtime->ops;
+   MPI_Comm         comm = runtime->comm;
+   if (!ops->set_precond)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("Nested solver does not accept a preconditioner");
+      return false;
+   }
+   HYPRE_Int rc =
+      ops->set_precond(runtime->solver, hypredrv_PreconKrylovSolve,
+                       hypredrv_PreconKrylovSetup, (HYPRE_Solver)runtime->precon);
+   hypredrv_HypreConsumeErrors(comm);
+   if (rc || hypredrv_ErrorCodeActive())
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("Failed to bind nested solver preconditioner");
+   }
+   return (!hypredrv_DistributedErrorStateSync(comm)) != 0;
+}
+
+static const SolverOps *
+NestedKrylovSelectOps(MPI_Comm comm, const NestedKrylov_args *args)
+{
+   if (!hypredrv_SolverOptionsAgree(comm, args->solver_method, &args->solver))
+      return NULL;
+   const SolverOps *ops = SolverOpsLookup(args->solver_method);
+   if (!ops)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("Nested solver method not supported");
+      return NULL;
+   }
+   if (hypredrv_SolverIsDirect(args->solver_method) && args->has_precon &&
+       args->precon_method != PRECON_NONE)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
+      hypredrv_ErrorMsgAdd("A nested direct solver requires preconditioner: none");
+      return NULL;
+   }
+   if (args->has_precon && args->precon_method == PRECON_MGR)
+      hypredrv_MGRValidateOuterSolver(&args->precon.mgr, (int)args->solver_method,
+                                      "Nested MGR");
+   if (hypredrv_DistributedErrorStateSync(comm)) return NULL;
+   return ops;
+}
+
 bool
 hypredrv_NestedKrylovCreate(MPI_Comm comm, NestedKrylov_args *args, IntArray *dofmap,
                             HYPRE_IJVector vec_nn)
@@ -1471,7 +1523,7 @@ hypredrv_NestedKrylovCreate(MPI_Comm comm, NestedKrylov_args *args, IntArray *do
    }
    if (hypredrv_DistributedErrorStateSync(comm)) return false;
    int state[] = {args->is_set, args->runtime != NULL,
-                  args->has_precon ? (int)args->precon_method : -1};
+                  (args->has_precon) ? (int)args->precon_method : -1};
    if (!hypredrv_RanksAgreeOnInts(comm, state, 3))
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
@@ -1482,26 +1534,8 @@ hypredrv_NestedKrylovCreate(MPI_Comm comm, NestedKrylov_args *args, IntArray *do
    if (args->runtime) return true;
    if (!args->is_set) return false;
 
-   if (!hypredrv_SolverOptionsAgree(comm, args->solver_method, &args->solver))
-      return false;
-   const SolverOps *ops = SolverOpsLookup(args->solver_method);
-   if (!ops)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
-      hypredrv_ErrorMsgAdd("Nested solver method not supported");
-      return false;
-   }
-   if (hypredrv_SolverIsDirect(args->solver_method) && args->has_precon &&
-       args->precon_method != PRECON_NONE)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
-      hypredrv_ErrorMsgAdd("A nested direct solver requires preconditioner: none");
-      return false;
-   }
-   if (args->has_precon && args->precon_method == PRECON_MGR)
-      hypredrv_MGRValidateOuterSolver(&args->precon.mgr, (int)args->solver_method,
-                                      "Nested MGR");
-   if (hypredrv_DistributedErrorStateSync(comm)) return false;
+   const SolverOps *ops = NestedKrylovSelectOps(comm, args);
+   if (!ops) return false;
    NestedKrylovRuntime *runtime =
       hypredrv_Calloc(1, sizeof(*runtime), "nested solver runtime");
    if (hypredrv_DistributedErrorStateSync(comm))
@@ -1525,25 +1559,7 @@ hypredrv_NestedKrylovCreate(MPI_Comm comm, NestedKrylov_args *args, IntArray *do
       hypredrv_ErrorMsgAdd("Nested solver creation returned no native solver");
    }
    if (hypredrv_DistributedErrorStateSync(comm)) goto failure;
-   if (args->has_precon && args->precon_method != PRECON_NONE)
-   {
-      if (!ops->set_precond)
-      {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
-         hypredrv_ErrorMsgAdd("Nested solver does not accept a preconditioner");
-         goto failure;
-      }
-      HYPRE_Int rc =
-         ops->set_precond(runtime->solver, hypredrv_PreconKrylovSolve,
-                          hypredrv_PreconKrylovSetup, (HYPRE_Solver)runtime->precon);
-      hypredrv_HypreConsumeErrors(comm);
-      if (rc || hypredrv_ErrorCodeActive())
-      {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
-         hypredrv_ErrorMsgAdd("Failed to bind nested solver preconditioner");
-      }
-      if (hypredrv_DistributedErrorStateSync(comm)) goto failure;
-   }
+   if (!NestedKrylovBindPrecon(runtime, args)) goto failure;
    args->runtime       = runtime;
    args->base.is_setup = 0;
    return true;
@@ -1559,6 +1575,26 @@ failure:
 
 /*-----------------------------------------------------------------------------
  *-----------------------------------------------------------------------------*/
+
+static bool
+NestedKrylovValidateSetup(const NestedKrylovRuntime *runtime, HYPRE_ParCSRMatrix A,
+                          MPI_Comm comm)
+{
+   if (runtime->precon)
+   {
+      if (!hypredrv_PreconValidateSetup(runtime->precon, A)) return false;
+   }
+   else
+   {
+      if (!A)
+      {
+         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+         hypredrv_ErrorMsgAdd("Nested solver setup requires a matrix");
+      }
+      if (hypredrv_DistributedErrorStateSync(comm)) return false;
+   }
+   return true;
+}
 
 HYPRE_Int
 hypredrv_NestedKrylovSetup(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
@@ -1583,19 +1619,7 @@ hypredrv_NestedKrylovSetup(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
       /* A child operator may use a communicator different from its parent. */
       HYPRE_ParCSRMatrixGetComm((HYPRE_ParCSRMatrix)A, &comm);
    }
-   if (runtime->precon)
-   {
-      if (!hypredrv_PreconValidateSetup(runtime->precon, (HYPRE_ParCSRMatrix)A)) return 1;
-   }
-   else
-   {
-      if (!A)
-      {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-         hypredrv_ErrorMsgAdd("Nested solver setup requires a matrix");
-      }
-      if (hypredrv_DistributedErrorStateSync(comm)) return 1;
-   }
+   if (!NestedKrylovValidateSetup(runtime, (HYPRE_ParCSRMatrix)A, comm)) return 1;
    if (!direct && !b)
    {
       rc = NestedKrylovCreateSetupVector(A, &setup_b);
@@ -1628,6 +1652,26 @@ hypredrv_NestedKrylovSetup(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
 
 /*-----------------------------------------------------------------------------
  *-----------------------------------------------------------------------------*/
+
+static HYPRE_Int
+NestedDirectSolveResult(MPI_Comm comm, HYPRE_Int solve_rc, HYPRE_Int hypre_error,
+                        HYPRE_Vector x)
+{
+   if (solve_rc || hypre_error)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
+      hypredrv_ErrorMsgAdd("Nested direct solver application failed (code %d)",
+                           (int)((solve_rc) ? solve_rc : hypre_error));
+   }
+   if (hypredrv_DistributedErrorStateSync(comm))
+   {
+      /* MGR may clear hypre errors and continue the cycle. Keep our error
+       * latch and prevent a partial correction from reaching the parent. */
+      if (x) HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)x, 0.0);
+      return 1;
+   }
+   return solve_rc;
+}
 
 HYPRE_Int
 hypredrv_NestedKrylovSolve(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
@@ -1662,23 +1706,7 @@ hypredrv_NestedKrylovSolve(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
    HYPRE_Int solve_rc    = runtime->ops->solve(runtime->solver, (HYPRE_ParCSRMatrix)A,
                                                (HYPRE_ParVector)b, (HYPRE_ParVector)x);
    HYPRE_Int hypre_error = HYPRE_GetError();
-   if (direct)
-   {
-      if (solve_rc || hypre_error)
-      {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_SOLVER);
-         hypredrv_ErrorMsgAdd("Nested direct solver application failed (code %d)",
-                              (int)(solve_rc ? solve_rc : hypre_error));
-      }
-      if (hypredrv_DistributedErrorStateSync(comm))
-      {
-         /* MGR may clear hypre errors and continue the cycle. Keep our error
-          * latch and prevent a partial correction from reaching the parent. */
-         if (x) HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)x, 0.0);
-         return 1;
-      }
-      return solve_rc;
-   }
+   if (direct) return NestedDirectSolveResult(comm, solve_rc, hypre_error, x);
    /* Nested iterations are inexact MGR smoothers/coarse solves. Convergence
     * failure must not poison the outer solve; leave harder failures intact. */
    if (hypre_error && !(hypre_error & ~HYPRE_ERROR_CONV))

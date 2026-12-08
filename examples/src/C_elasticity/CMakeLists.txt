@@ -90,7 +90,7 @@ if(HYPREDRV_ENABLE_TESTING)
             RUN_SERIAL
             REQUIRE_CONTAINS
                 "Two-Material Bar"
-                "reusing cached MGR coarsest nested Krylov handle"
+                "reusing cached MGR coarsest nested solver handle"
                 "STATISTICS SUMMARY"
         )
         hypredrv_append_test_environment(elasticity_two_material_coarse_reuse_1proc

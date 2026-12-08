@@ -602,18 +602,20 @@ hypredrv_InputArgsParsePrecon(input_args *iargs, const YAMLtree *tree)
 
    bool direct = hypredrv_SolverIsDirect(iargs->solver_method);
    hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
-   if (!parent && direct && !hypredrv_ErrorCodeActive())
-   {
-      iargs->precon_method = PRECON_NONE;
-      hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, &iargs->precon);
-      goto cleanup;
-   }
    if (!parent)
    {
       if (!hypredrv_ErrorCodeActive())
       {
-         hypredrv_ErrorCodeSet(ERROR_MISSING_KEY);
-         hypredrv_ErrorMsgAddMissingKey("preconditioner");
+         if (direct)
+         {
+            iargs->precon_method = PRECON_NONE;
+            hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, &iargs->precon);
+         }
+         else
+         {
+            hypredrv_ErrorCodeSet(ERROR_MISSING_KEY);
+            hypredrv_ErrorMsgAddMissingKey("preconditioner");
+         }
       }
       goto cleanup;
    }
