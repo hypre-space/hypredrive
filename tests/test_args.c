@@ -15,6 +15,7 @@
 #include <unistd.h>
 #endif
 
+#include "internal/gen_macros.h"
 #include "internal/args.h"
 #include "internal/error.h"
 #include "internal/precon_reuse.h"
@@ -80,7 +81,7 @@ test_InputArgsParse_general_ls_and_solver_options(void)
    ASSERT_STREQ(args->general.name, "");
    ASSERT_STREQ(args->general.statistics_filename, "");
    ASSERT_EQ(args->general.device_lazy_init, 0);
-   ASSERT_EQ(args->solver_method, SOLVER_PCG);
+   ASSERT_EQ(args->solver.method, SOLVER_PCG);
    hypredrv_InputArgsDestroy(&args);
 
    /* All general flags, statistics levels, linear_system keys, scaling, and exec_policy mirror */
@@ -137,7 +138,7 @@ test_InputArgsParse_general_ls_and_solver_options(void)
    ASSERT_EQ((int)args->ls.rhs_mode, 2);
    ASSERT_EQ(args->scaling.enabled, 1);
    ASSERT_EQ((int)args->scaling.type, (int)SCALING_RHS_L2);
-   ASSERT_EQ(args->solver_method, SOLVER_PCG);
+   ASSERT_EQ(args->solver.method, SOLVER_PCG);
    hypredrv_InputArgsDestroy(&args);
 
    /* Host exec_policy mirror + lib_mode vs driver_mode print_config_params */
@@ -172,8 +173,8 @@ test_InputArgsParse_general_ls_and_solver_options(void)
    {
       args = parse_config(solver_cases[i].yaml);
       ASSERT_NOT_NULL(args);
-      ASSERT_EQ(args->solver_method, solver_cases[i].method);
-      ASSERT_EQ(args->precon_method, PRECON_BOOMERAMG);
+      ASSERT_EQ(args->solver.method, solver_cases[i].method);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->method, PRECON_BOOMERAMG);
       hypredrv_InputArgsDestroy(&args);
    }
 }
@@ -184,8 +185,8 @@ test_InputArgsParse_precon_methods_variants_and_presets(void)
    /* Value-only fsai, stationary jacobi/gauss-seidel, and AMG relaxation type */
    input_args *args = parse_config("solver: gmres\npreconditioner: fsai\n");
    ASSERT_NOT_NULL(args);
-   ASSERT_EQ(args->precon_method, PRECON_FSAI);
-   ASSERT_EQ(args->precon.fsai.print_level, 0);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->method, PRECON_FSAI);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->fsai.print_level, 0);
    hypredrv_InputArgsDestroy(&args);
 
    const struct
@@ -200,54 +201,55 @@ test_InputArgsParse_precon_methods_variants_and_presets(void)
                stationary[i].name);
       args = parse_config(yaml);
       ASSERT_NOT_NULL(args);
-      ASSERT_EQ(args->precon_method, PRECON_BOOMERAMG);
-      ASSERT_EQ(args->precon.amg.coarsening.max_levels, 1);
-      ASSERT_EQ(args->precon.amg.relaxation.type, stationary[i].relax_type);
-      ASSERT_EQ(args->precon.amg.relaxation.down_sweeps, 1);
-      ASSERT_EQ(args->precon.amg.relaxation.up_sweeps, 0);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->method, PRECON_BOOMERAMG);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.coarsening.max_levels, 1);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.relaxation.type,
+                stationary[i].relax_type);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.relaxation.down_sweeps, 1);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.relaxation.up_sweeps, 0);
       hypredrv_InputArgsDestroy(&args);
    }
 
    args = parse_config("solver: gmres\npreconditioner:\n  amg:\n    relaxation:\n"
                        "      type: 8\n      down_type: 13\n");
-   ASSERT_EQ(args->precon.amg.relaxation.type, 8);
-   ASSERT_EQ(args->precon.amg.relaxation.down_type, 13);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.relaxation.type, 8);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.relaxation.down_type, 13);
    hypredrv_InputArgsDestroy(&args);
    args = parse_config("solver: gmres\npreconditioner:\n  amg:\n    relaxation:\n"
                        "      type: l1-hsgs\n");
-   ASSERT_EQ(args->precon.amg.relaxation.type, 8);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.relaxation.type, 8);
    hypredrv_InputArgsDestroy(&args);
    args = parse_config("solver: gmres\npreconditioner: amg\n");
-   ASSERT_EQ(args->precon.amg.relaxation.type, -1);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.relaxation.type, -1);
    hypredrv_InputArgsDestroy(&args);
 
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
    args = parse_config("solver: pcg\npreconditioner: schwarz\n");
-   ASSERT_EQ(args->precon_method, PRECON_SCHWARZ);
-   ASSERT_EQ(args->precon.schwarz.variant, 10);
-   ASSERT_EQ(args->precon.schwarz.overlap, 1);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->method, PRECON_SCHWARZ);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->schwarz.variant, 10);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->schwarz.overlap, 1);
    hypredrv_InputArgsDestroy(&args);
 
    args = parse_config("solver: pcg\npreconditioner:\n  schwarz:\n"
                        "    variant: ras-ilut\n    overlap: 2\n"
                        "    local_solver_type: ilut\n    ilut_droptol: 1.0e-3\n");
-   ASSERT_EQ(args->precon.schwarz.variant, 20);
-   ASSERT_EQ(args->precon.schwarz.overlap, 2);
-   ASSERT_EQ(args->precon.schwarz.local_solver_type, 1);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->schwarz.variant, 20);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->schwarz.overlap, 2);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->schwarz.local_solver_type, 1);
    hypredrv_InputArgsDestroy(&args);
 
    args = parse_config("solver: pcg\npreconditioner:\n  schwarz:\n"
                        "    variant: ras-spdirect\n    local_solver_type: spdirect\n");
-   ASSERT_EQ(args->precon.schwarz.variant, 40);
-   ASSERT_EQ(args->precon.schwarz.local_solver_type, 3);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->schwarz.variant, 40);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->schwarz.local_solver_type, 3);
    hypredrv_InputArgsDestroy(&args);
 #endif
 
    /* Presets: builtin, scalar body preservation, and rejected user presets */
    args = parse_config("solver: pcg\npreconditioner:\n  preset: elasticity-2D\n");
    ASSERT_NOT_NULL(args);
-   ASSERT_EQ(args->precon_method, PRECON_BOOMERAMG);
-   ASSERT_EQ(args->precon.amg.coarsening.num_functions, 2);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->method, PRECON_BOOMERAMG);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.coarsening.num_functions, 2);
    hypredrv_InputArgsDestroy(&args);
 
    hypredrv_ErrorStateReset();
@@ -263,8 +265,8 @@ test_InputArgsParse_precon_methods_variants_and_presets(void)
    {
       args = parse_config(scalar_cfgs[i]);
       ASSERT_NOT_NULL(args);
-      ASSERT_EQ(args->precon_method, PRECON_ILU);
-      ASSERT_EQ(args->precon.ilu.type, 1);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->method, PRECON_ILU);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->ilu.type, 1);
       hypredrv_InputArgsDestroy(&args);
    }
    ASSERT_NULL(parse_config("preconditioner:\n  - ilu: unknown_ilu_type\n"));
@@ -310,9 +312,9 @@ test_InputArgsParse_precon_methods_variants_and_presets(void)
       "  - preset: elasticity-2D\n"
       "  - fsai:\n      print_level: 4\n");
    ASSERT_EQ(args->num_precon_variants, 2);
-   ASSERT_EQ(args->precon_methods[0], PRECON_BOOMERAMG);
+   ASSERT_EQ(args->precon_variants[0].method, PRECON_BOOMERAMG);
    ASSERT_EQ(args->precon_variants[0].amg.coarsening.num_functions, 2);
-   ASSERT_EQ(args->precon_methods[1], PRECON_FSAI);
+   ASSERT_EQ(args->precon_variants[1].method, PRECON_FSAI);
    ASSERT_EQ(args->precon_variants[1].fsai.print_level, 4);
    hypredrv_InputArgsDestroy(&args);
    hypredrv_ErrorStateReset();
@@ -380,10 +382,12 @@ test_InputArgsParse_precon_reuse_and_mgr_options(void)
       "      0:\n        f_dofs: [2]\n        g_relaxation: amg\n"
       "      1:\n        f_dofs: [1]\n        g_relaxation: ilu\n"
       "    coarsest_level: amg\n");
-   ASSERT_EQ(args->precon.mgr.level[0].g_relaxation.type, 20);
-   ASSERT_EQ(args->precon.mgr.level[0].g_relaxation.amg.max_iter, 1);
-   ASSERT_EQ(args->precon.mgr.level[1].g_relaxation.type, 16);
-   ASSERT_EQ(args->precon.mgr.level[1].g_relaxation.ilu.max_iter, 1);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.level[0].g_relaxation.type, 20);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.level[0].g_relaxation.amg.max_iter,
+             1);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.level[1].g_relaxation.type, 16);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.level[1].g_relaxation.ilu.max_iter,
+             1);
    hypredrv_InputArgsDestroy(&args);
 
    args = parse_config(
@@ -394,12 +398,20 @@ test_InputArgsParse_precon_reuse_and_mgr_options(void)
       "      1:\n        f_dofs: [1]\n"
       "        f_relaxation:\n          amg:\n            max_iter: 1\n          reuse: always\n"
       "    coarsest_level:\n      amg:\n        max_iter: 1\n      reuse:\n        enabled: off\n");
-   ASSERT_EQ(args->precon.mgr.level[0].f_relaxation.reuse.args.frequency, 2);
-   ASSERT_EQ((int)args->precon.mgr.level[0].g_relaxation.reuse.args.policy,
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)
+                ->mgr.level[0]
+                .f_relaxation.reuse.args.frequency,
+             2);
+   ASSERT_EQ((int)hypredrv_InputArgsActivePrecon(args)
+                ->mgr.level[0]
+                .g_relaxation.reuse.args.policy,
              (int)PRECON_REUSE_POLICY_ADAPTIVE);
-   ASSERT_EQ(args->precon.mgr.level[1].f_relaxation.reuse.args.linear_system_ids->data[0],
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)
+                ->mgr.level[1]
+                .f_relaxation.reuse.args.linear_system_ids->data[0],
              0);
-   ASSERT_EQ(args->precon.mgr.coarsest_level.reuse.args.enabled, 0);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.coarsest_level.reuse.args.enabled,
+             0);
    hypredrv_InputArgsDestroy(&args);
 
    /* MGR cycle valid + rejected values */
@@ -422,8 +434,9 @@ test_InputArgsParse_precon_reuse_and_mgr_options(void)
                cycles[i].cycle);
       args = parse_config(yaml);
       ASSERT_NOT_NULL(args);
-      ASSERT_EQ(args->precon.mgr.cycle, cycles[i].want_cycle);
-      ASSERT_EQ(args->precon.mgr.cycle_smooth_pos, cycles[i].want_pos);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.cycle, cycles[i].want_cycle);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.cycle_smooth_pos,
+                cycles[i].want_pos);
       hypredrv_InputArgsDestroy(&args);
    }
    const char *bad_cycles[] = {"0", "-1", "3", "x(1,1)", "\" v \""};
@@ -569,7 +582,7 @@ test_InputArgsParse_preserves_reserved_node_order(void)
 
          ASSERT_NOT_NULL(args);
          ASSERT_FALSE(hypredrv_ErrorCodeActive());
-         ASSERT_EQ(args->solver.gmres.max_iter, 17);
+         ASSERT_EQ(args->solver.max_iter, 17);
          ASSERT_EQ(args->scaling.type, SCALING_RHS_L2);
          ASSERT_EQ(args->precon_reuse.frequency, 3);
          ASSERT_EQ(args->num_precon_variants, i == 2 ? 2 : 1);
@@ -621,8 +634,8 @@ test_InputArgsParsePrecon_partial_variants_cleanup_and_retry(void)
             NestedKrylov_args *second =
                args->precon_variants[1].mgr.level[0].f_relaxation.krylov;
             ASSERT_TRUE(first && second && first != second);
-            ASSERT_EQ(first->solver.gmres.max_iter, 2);
-            ASSERT_EQ(second->solver.gmres.max_iter, 3);
+            ASSERT_EQ(first->solver.max_iter, 2);
+            ASSERT_EQ(second->solver.max_iter, 3);
             hypredrv_InputArgsDestroy(&args);
          }
       }
@@ -645,9 +658,9 @@ test_InputArgsParse_cli_files_overrides_and_scaling_guards(void)
    input_args *args = parse_config_with_overrides(
       "solver: gmres\npreconditioner:\n  amg:\n    print_level: 0\n", 18, overrides);
    ASSERT_NOT_NULL(args);
-   ASSERT_EQ(args->solver_method, SOLVER_PCG);
-   ASSERT_EQ(args->solver.pcg.max_iter, 50);
-   ASSERT_EQ(args->precon.amg.print_level, 2);
+   ASSERT_EQ(args->solver.method, SOLVER_PCG);
+   ASSERT_EQ(args->solver.max_iter, 50);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.print_level, 2);
    ASSERT_STREQ(args->general.statistics_filename, "stats_cli.out");
    ASSERT_STREQ(args->general.name, "run.yml");
    hypredrv_InputArgsDestroy(&args);
@@ -706,15 +719,15 @@ test_InputArgsParse_cli_files_overrides_and_scaling_guards(void)
    hypredrv_ErrorStateReset();
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 1, a_inc, &args, NULL);
    ASSERT_NOT_NULL(args);
-   ASSERT_EQ(args->solver_method, SOLVER_PCG);
+   ASSERT_EQ(args->solver.method, SOLVER_PCG);
    hypredrv_InputArgsDestroy(&args);
 
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 3, a_leg, &args, NULL);
-   ASSERT_EQ(args->solver.pcg.max_iter, 100);
+   ASSERT_EQ(args->solver.max_iter, 100);
    hypredrv_InputArgsDestroy(&args);
 
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 6, a_drv1, &args, NULL);
-   ASSERT_EQ(args->precon.mgr.print_level, 1);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.print_level, 1);
    hypredrv_InputArgsDestroy(&args);
 
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 6, a_drv2, &args, NULL);
@@ -722,7 +735,7 @@ test_InputArgsParse_cli_files_overrides_and_scaling_guards(void)
    hypredrv_InputArgsDestroy(&args);
 
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 6, a_drv3, &args, NULL);
-   ASSERT_EQ(args->precon.amg.print_level, 2);
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->amg.print_level, 2);
    hypredrv_InputArgsDestroy(&args);
 
    /* Parent-relative config path */
@@ -805,7 +818,7 @@ test_InputArgsParse_cli_files_overrides_and_scaling_guards(void)
    ASSERT_FALSE(hypredrv_ScalingPrepare(MPI_COMM_SELF, NULL, NULL, NULL, NULL, NULL));
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_UNKNOWN);
    hypredrv_ErrorStateReset();
-   hypredrv_ScalingSetDefaultArgs(&sargs);
+   hypredrv_FieldDefaults(&hypredrv_ScalingSchema, &sargs);
    ASSERT_TRUE(hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &sctx, NULL, NULL, NULL));
    ASSERT_FALSE(hypredrv_ScalingIsApplied(sctx));
    sargs.enabled = 1;
@@ -1036,11 +1049,11 @@ test_mpi_preset_and_variant_changes_are_collective(void)
       ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
       input_args          *original_args     = obj->iargs;
-      precon_t            *original_methods  = obj->iargs->precon_methods;
       precon_args         *original_variants = obj->iargs->precon_variants;
       hypredrv_Solver     *original_solver   = obj->solver;
       HYPRE_Precon         original_precon   = obj->precon;
       hypredrv_VectorTags *original_tags     = obj->vector_tags;
+      ASSERT_PTR_EQ(original_precon->args, &original_variants[0]);
 
       const int num_cases = locations[p] ? 13 : 12;
       for (int failure = 0; failure < num_cases; failure++)
@@ -1079,7 +1092,6 @@ test_mpi_preset_and_variant_changes_are_collective(void)
                obj, rank == 1 ? "mpi-host-only-precon" : "poisson");
          ASSERT_NE(code, ERROR_NONE);
          ASSERT_PTR_EQ(obj->iargs, original_args);
-         ASSERT_PTR_EQ(obj->iargs->precon_methods, original_methods);
          ASSERT_PTR_EQ(obj->iargs->precon_variants, original_variants);
          ASSERT_PTR_EQ(obj->solver, original_solver);
          ASSERT_PTR_EQ(obj->precon, original_precon);
@@ -1153,14 +1165,14 @@ test_mpi_config_file_root_only(void)
    hypredrv_ErrorStateReset();
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_WORLD, true, 1, argv, &args, NULL);
    ASSERT_NOT_NULL(args);
-   ASSERT_EQ(args->solver.pcg.max_iter, 17);
+   ASSERT_EQ(args->solver.max_iter, 17);
    hypredrv_InputArgsDestroy(&args);
    char *driver_argv[] = {"hypredrive", "-i", "config.yml", "-a", "--solver:pcg:max_iter",
                           "23"};
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_WORLD, true, 6, driver_argv, &args,
                                          NULL);
    ASSERT_NOT_NULL(args);
-   ASSERT_EQ(args->solver.pcg.max_iter, 23);
+   ASSERT_EQ(args->solver.max_iter, 23);
    hypredrv_InputArgsDestroy(&args);
    if (!rank)
    {

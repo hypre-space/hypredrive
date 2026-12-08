@@ -10,215 +10,274 @@
 #include <stdlib.h>
 #include <string.h>
 
-/*-----------------------------------------------------------------------------
- * FieldTypeIntParse
- *
- * Parse an integer and reject values below @p min_value. Hypre does not
- * range-check iteration counts or Krylov dimensions before sizing allocations
- * with them (e.g. max_iter + 1), so these must be validated at parse time.
- *-----------------------------------------------------------------------------*/
-
-static bool
-FieldTypeIntParse(YAMLnode *node, int min_value, int *result)
+static void
+FieldStoreInt(void *dst, size_t size, long long value)
 {
-   const char *src   = (node && node->mapped_val) ? node->mapped_val : "";
-   int         value = 0;
-   if (!result || !hypredrv_ParseInt(src, &value))
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Invalid integer value '%s' for key '%s'", src,
-                           node ? node->key : "<unknown>");
-      return false;
-   }
-   if (value < min_value)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Value %d for key '%s' must be >= %d", value,
-                           node ? node->key : "<unknown>", min_value);
-      return false;
-   }
-   *result = value;
-   return true;
-}
-
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypeIntSet
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_FieldTypeIntSet(void *field, YAMLnode *node)
-{
-   FieldTypeIntParse(node, INT_MIN, (int *)field);
-}
-
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypeNonNegIntSet
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_FieldTypeNonNegIntSet(void *field, YAMLnode *node)
-{
-   FieldTypeIntParse(node, 0, (int *)field);
-}
-
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypePositiveIntSet
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_FieldTypePositiveIntSet(void *field, YAMLnode *node)
-{
-   FieldTypeIntParse(node, 1, (int *)field);
+   int narrow = (int)value;
+   if (size == sizeof(long long)) memcpy(dst, &value, size);
+   else memcpy(dst, &narrow, sizeof(narrow));
 }
 
 static void
-FieldTypeRealSet(void *field, size_t size, YAMLnode *node)
+FieldStoreReal(void *dst, size_t size, double value)
 {
-   const char *src = (node && node->mapped_val) ? node->mapped_val : "";
-   if (hypredrv_ParseReal(src, size, field)) return;
-   hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-   hypredrv_ErrorMsgAdd("Invalid floating-point value '%s' for key '%s'", src,
-                        node ? node->key : "<unknown>");
+   float       single = (float)value;
+   long double wide   = (long double)value;
+   if (size == sizeof(float)) memcpy(dst, &single, size);
+   else if (size == sizeof(long double)) memcpy(dst, &wide, size);
+   else memcpy(dst, &value, size);
 }
 
-/* Write each numeric member at its declared width. HYPRE's integer and
- * floating-point sizes depend on the library configuration. */
-void
-hypredrv_FieldOffsetMapSet(const FieldOffsetMap *entry, void *base, YAMLnode *node)
+static void
+InitInt(const FieldDesc *d, void *field)
 {
-   void *field = (char *)base + entry->offset;
-
-   if (entry->size == sizeof(long long) && sizeof(long long) != sizeof(int) &&
-       (entry->setter == hypredrv_FieldTypeIntSet ||
-        entry->setter == hypredrv_FieldTypeNonNegIntSet ||
-        entry->setter == hypredrv_FieldTypePositiveIntSet))
-   {
-      int min_value = INT_MIN;
-      if (entry->setter == hypredrv_FieldTypeNonNegIntSet) min_value = 0;
-      if (entry->setter == hypredrv_FieldTypePositiveIntSet) min_value = 1;
-      int value;
-      if (FieldTypeIntParse(node, min_value, &value))
-      {
-         long long wide = value;
-         memcpy(field, &wide, sizeof(wide));
-      }
-      return;
-   }
-   if (entry->setter == hypredrv_FieldTypeDoubleSet)
-      FieldTypeRealSet(field, entry->size, node);
-   else entry->setter(field, node);
+   FieldStoreInt(field, d->size, d->i);
 }
 
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypeIntArraySet
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_FieldTypeIntArraySet(void *field, YAMLnode *node)
+static void
+InitReal(const FieldDesc *d, void *field)
 {
-   IntArray *int_array = NULL;
-
-   hypredrv_StrToIntArray(node->mapped_val, &int_array);
-   if (!int_array)
-   {
-      return;
-   }
-
-   /* Free any array already stored in this field before overwriting it, so setting
-    * the same key twice (e.g. file value plus a CLI override) does not leak. */
-   hypredrv_IntArrayDestroy((IntArray **)field);
-   *((IntArray **)field) = int_array;
+   FieldStoreReal(field, d->size, d->r);
 }
 
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypeStackIntArraySet
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_FieldTypeStackIntArraySet(void *field, YAMLnode *node)
+static void
+InitString(const FieldDesc *d, void *field)
 {
-   StackIntArray *int_array = ((StackIntArray *)field);
-
-   hypredrv_StrToStackIntArray(node->mapped_val, int_array);
+   if (d->s) snprintf((char *)field, d->size, "%s", d->s);
 }
 
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypeDoubleSet
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_FieldTypeDoubleSet(void *field, YAMLnode *node)
+static void
+InitNested(const FieldDesc *d, void *field)
 {
-   FieldTypeRealSet(field, sizeof(double), node);
+   hypredrv_FieldDefaults(d->schema, field);
 }
 
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypeCharSet
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_FieldTypeCharSet(void *field, YAMLnode *node)
+static void
+AssignInt(const FieldDesc *d, void *field, YAMLnode *node)
 {
+   static const int k_min[] = {[FIELD_ANY] = INT_MIN, [FIELD_GE0] = 0, [FIELD_GT0] = 1};
+   const char      *src     = node->mapped_val ? node->mapped_val : "";
+   int              value   = 0;
+   if (!hypredrv_ParseInt(src, &value))
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "Invalid integer value '%s' for key '%s'",
+                         src, node->key);
+   else if (value < k_min[d->check])
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "Value %d for key '%s' must be >= %d", value,
+                         node->key, k_min[d->check]);
+   else FieldStoreInt(field, d->size, value);
+}
+
+static void
+AssignReal(const FieldDesc *d, void *field, YAMLnode *node)
+{
+   const char *src = node->mapped_val ? node->mapped_val : "";
+   if (!hypredrv_ParseReal(src, d->size, field))
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                         "Invalid floating-point value '%s' for key '%s'", src,
+                         node->key);
+}
+
+static void
+AssignString(const FieldDesc *d, void *field, YAMLnode *node)
+{
+   const char *src = node->mapped_val ? node->mapped_val : "";
+   if ((size_t)snprintf((char *)field, d->size, "%s", src) < d->size) return;
+   ((char *)field)[0] = '\0';
+   hypredrv_ErrorFail(ERROR_INVALID_VAL, "Value for key '%s' exceeds %zu characters",
+                      node->key, d->size - 1);
+}
+
+static void
+AssignChar(const FieldDesc *d, void *field, YAMLnode *node)
+{
+   (void)d;
    sscanf(node->mapped_val, "%c", (char *)field);
 }
 
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypeStringSet
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_FieldTypeStringSet(void *field, YAMLnode *node)
+static void
+AssignIntArray(const FieldDesc *d, void *field, YAMLnode *node)
 {
-   const char *src = (node && node->mapped_val) ? node->mapped_val : "";
-   int         n   = snprintf((char *)field, MAX_FILENAME_LENGTH, "%s", src);
-   if (n < 0)
-   {
-      ((char *)field)[0] = '\0';
-      hypredrv_ErrorCodeSet(ERROR_UNKNOWN);
-      hypredrv_ErrorMsgAdd("Failed to parse string value for key '%s'",
-                           node ? node->key : "<unknown>");
-      return;
-   }
-   if ((size_t)n >= MAX_FILENAME_LENGTH)
-   {
-      ((char *)field)[0] = '\0';
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Value for key '%s' exceeds %d characters",
-                           node ? node->key : "<unknown>", MAX_FILENAME_LENGTH - 1);
-   }
+   (void)d;
+   IntArray *arr = NULL;
+   hypredrv_StrToIntArray(node->mapped_val, &arr);
+   if (!arr) return;
+   hypredrv_IntArrayDestroy((IntArray **)field);
+   *((IntArray **)field) = arr;
 }
 
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypeDoubleArraySet
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_FieldTypeDoubleArraySet(void *field, YAMLnode *node)
+static void
+AssignRealArray(const FieldDesc *d, void *field, YAMLnode *node)
 {
-   DoubleArray *double_array = NULL;
-
-   hypredrv_StrToDoubleArray(node->mapped_val, &double_array);
-   if (!double_array)
-   {
-      return;
-   }
-
-   /* Free any array already stored in this field before overwriting it. */
+   (void)d;
+   DoubleArray *arr = NULL;
+   hypredrv_StrToDoubleArray(node->mapped_val, &arr);
+   if (!arr) return;
    hypredrv_DoubleArrayDestroy((DoubleArray **)field);
-   *((DoubleArray **)field) = double_array;
+   *((DoubleArray **)field) = arr;
 }
 
-/*-----------------------------------------------------------------------------
- * hypredrv_FieldTypeNoopSet
- *
- * No-op setter used for keys whose parsing is handled via special-case branches
- * in the caller (e.g. dof_labels in linear_system).  The entry in the field
- * offset map only exists so the validator accepts the key.
- *-----------------------------------------------------------------------------*/
+static void
+AssignStackArray(const FieldDesc *d, void *field, YAMLnode *node)
+{
+   (void)d;
+   hypredrv_StrToStackIntArray(node->mapped_val, (StackIntArray *)field);
+}
+
+static void
+AssignNested(const FieldDesc *d, void *field, YAMLnode *node)
+{
+   hypredrv_FieldSetNested(d->schema, field, node);
+}
+
+static void
+AssignCustom(const FieldDesc *d, void *field, YAMLnode *node)
+{
+   d->set(field, node);
+}
+
+static const struct
+{
+   void (*init)(const FieldDesc *, void *);
+   void (*assign)(const FieldDesc *, void *, YAMLnode *);
+} k_field_ops[] = {[FIELD_INT]         = {InitInt, AssignInt},
+                   [FIELD_REAL]        = {InitReal, AssignReal},
+                   [FIELD_STRING]      = {InitString, AssignString},
+                   [FIELD_CHAR]        = {NULL, AssignChar},
+                   [FIELD_INT_ARRAY]   = {NULL, AssignIntArray},
+                   [FIELD_REAL_ARRAY]  = {NULL, AssignRealArray},
+                   [FIELD_STACK_ARRAY] = {NULL, AssignStackArray},
+                   [FIELD_NESTED]      = {InitNested, AssignNested},
+                   [FIELD_CUSTOM]      = {NULL, AssignCustom},
+                   [FIELD_NOOP]        = {NULL, NULL}};
+
+_Static_assert(sizeof(k_field_ops) / sizeof(k_field_ops[0]) == FIELD_KIND_COUNT,
+               "every field kind needs an ops entry");
+
+static size_t
+FieldFind(const FieldSchema *schema, const char *key)
+{
+   for (size_t i = 0; i < schema->keys.size; i++)
+      if (!strcmp(schema->keys.data[i], key)) return i;
+   return SIZE_MAX;
+}
 
 void
-hypredrv_FieldTypeNoopSet(void *field, YAMLnode *node)
+hypredrv_FieldDefaults(const FieldSchema *schema, void *base)
 {
-   (void)field;
-   (void)node;
+   memset(base, 0, schema->size);
+   for (size_t i = 0; i < schema->keys.size; i++)
+   {
+      const FieldDesc *d = &schema->fields[i];
+      if (k_field_ops[d->kind].init)
+         k_field_ops[d->kind].init(d, (char *)base + d->offset);
+   }
+   if (schema->init) schema->init(base);
+}
+
+void
+hypredrv_FieldAssign(const FieldDesc *d, void *base, YAMLnode *node)
+{
+   if (k_field_ops[d->kind].assign)
+      k_field_ops[d->kind].assign(d, (char *)base + d->offset, node);
+}
+
+static void
+FieldValidateMap(YAMLnode *node, const StrIntMapArray *map)
+{
+   node->avail_vals = *map;
+   int mapped       = 0;
+   if (!hypredrv_StrIntMapArrayLookup(*map, node->val, &mapped))
+   {
+      node->valid = YAML_NODE_INVALID_VAL;
+      return;
+   }
+   char buf[32];
+   snprintf(buf, sizeof(buf), "%d", mapped);
+   char *copy = strdup(buf);
+   if (!copy)
+   {
+      hypredrv_AllocationFailure("YAML mapped value");
+      return;
+   }
+   free(node->mapped_val);
+   node->mapped_val = copy;
+   node->valid      = YAML_NODE_VALID;
+}
+
+size_t
+hypredrv_FieldValidate(const FieldSchema *schema, YAMLnode *node)
+{
+   if (!strcmp(node->key, "-"))
+   {
+      node->valid = YAML_NODE_VALID;
+      return SIZE_MAX;
+   }
+   if (node->valid == YAML_NODE_INVALID_DIVISOR ||
+       node->valid == YAML_NODE_INVALID_INDENT)
+      return SIZE_MAX;
+   size_t field = FieldFind(schema, node->key);
+   if (field == SIZE_MAX)
+   {
+      node->avail_keys = schema->keys;
+      node->valid      = YAML_NODE_INVALID_KEY;
+      return SIZE_MAX;
+   }
+   if (schema->fields[field].values)
+   {
+      FieldValidateMap(node, schema->fields[field].values);
+   }
+   else
+   {
+      if (!node->mapped_val) node->mapped_val = strdup(node->val);
+      node->valid = YAML_NODE_VALID;
+   }
+   return node->valid == YAML_NODE_VALID ? field : SIZE_MAX;
+}
+
+void
+hypredrv_FieldSetNested(const FieldSchema *schema, void *base, YAMLnode *node)
+{
+   if (schema->release) schema->release(base);
+   hypredrv_FieldDefaults(schema, base);
+   hypredrv_FieldParse(schema, base, node, NULL);
+}
+
+bool
+hypredrv_FieldParse(const FieldSchema *schema, void *base, YAMLnode *parent,
+                    const YAMLnode *ignored)
+{
+   if (!parent) return false;
+   if (schema->parse)
+   {
+      schema->parse(schema, base, parent);
+      return true;
+   }
+   bool valid = true;
+   if (parent->children)
+   {
+      YAML_NODE_ITERATE(parent, child)
+      {
+         if (child == ignored) continue;
+         size_t field = hypredrv_FieldValidate(schema, child);
+         valid &= (child->valid == YAML_NODE_VALID);
+         if (field != SIZE_MAX) hypredrv_FieldAssign(&schema->fields[field], base, child);
+      }
+      return valid;
+   }
+   char *original_key = parent->key;
+   parent->key        = "type";
+   size_t field       = hypredrv_FieldValidate(schema, parent);
+   valid              = (bool)(parent->valid == YAML_NODE_VALID);
+   if (field != SIZE_MAX) hypredrv_FieldAssign(&schema->fields[field], base, parent);
+   parent->key = original_key;
+   return valid;
+}
+
+StrIntMapArray
+hypredrv_FieldValues(const FieldSchema *schema, const char *key)
+{
+   size_t field = FieldFind(schema, key);
+   if (field == SIZE_MAX || !schema->fields[field].values)
+      return STR_INT_MAP_ARRAY_VOID();
+   return *schema->fields[field].values;
 }

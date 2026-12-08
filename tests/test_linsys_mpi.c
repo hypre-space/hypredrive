@@ -21,6 +21,7 @@
 #include "HYPRE_IJ_mv.h"
 #include "_hypre_parcsr_mv.h"
 #include "_hypre_utilities.h"
+#include "internal/gen_macros.h"
 #include "internal/error.h"
 #include "internal/linsys.h"
 #include "object.h"
@@ -191,8 +192,8 @@ create_mode_object(MPI_Comm comm, int device, HYPRE_BigInt first, int count)
    ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
    HYPRE_IJMatrix matrix = create_diag_matrix(comm, first, count, 1.0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)matrix), ERROR_NONE);
-   obj->iargs->precon_method = PRECON_MGR;
-   hypredrv_MGRSetDefaultArgs(&obj->iargs->precon.mgr);
+   hypredrv_InputArgsActivePrecon(obj->iargs)->method = PRECON_MGR;
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &hypredrv_InputArgsActivePrecon(obj->iargs)->mgr);
    return obj;
 }
 
@@ -247,7 +248,8 @@ create_dofmap_object(MPI_Comm comm, const char *precon, int device)
    char *argv[] = {yaml};
    ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
 #if !HYPRE_CHECK_MIN_VERSION(22600, 0)
-   if (obj->iargs->precon_method == PRECON_MGR) obj->iargs->precon.mgr.relax_type = 3;
+   if (hypredrv_InputArgsActivePrecon(obj->iargs)->method == PRECON_MGR)
+      hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.relax_type = 3;
 #endif
    int rank;
    MPI_Comm_rank(comm, &rank);
@@ -530,7 +532,7 @@ test_solution_ownership_aliases_and_validation(void)
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)
       const int labels[] = {0, 0};
       ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 2, labels), ERROR_NONE);
-      obj->iargs->solver.gmres.print_level = 3;
+      obj->iargs->solver.print_level = 3;
       ASSERT_EQ(hypredrv_VectorTagsSet(obj), ERROR_NONE);
       hypredrv_VectorTags *tags = obj->vector_tags;
 #endif
@@ -1139,7 +1141,7 @@ test_nullspace_serial(void)
       ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, modes), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 1, modes), ERROR_NONE);
       HYPRE_IJVector exact = obj->vec_ns, near_m = obj->vec_nn;
-      uint64_t       gen = obj->iargs->precon.mgr.rbm_input_generation;
+      uint64_t gen = hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.rbm_input_generation;
 
       HYPRE_Complex zero[] = {0.0, 0.0}, invalid[] = {NAN, 1.0};
       ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, NULL) & ERROR_INVALID_VAL);
@@ -1154,7 +1156,8 @@ test_nullspace_serial(void)
       ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 1, invalid) & ERROR_INVALID_VAL);
       ASSERT_PTR_EQ(obj->vec_ns, exact);
       ASSERT_PTR_EQ(obj->vec_nn, near_m);
-      ASSERT_EQ(obj->iargs->precon.mgr.rbm_input_generation, gen);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.rbm_input_generation,
+                gen);
 
       HYPRE_Complex *orth = hypredrv_IJVectorData(exact, HYPRE_MEMORY_HOST);
       ASSERT_EQ_DOUBLE((double)orth[0], 1.0 / sqrt(5.0), TEST_REAL_TOL);
@@ -1557,7 +1560,7 @@ test_dofmap_serial(void)
       IntArray        *map    = obj->dofmap;
       HYPRE_Precon     precon = obj->precon;
       hypredrv_Solver *solver = obj->solver;
-      uint64_t         gen    = obj->iargs->precon.mgr.rbm_input_generation;
+      uint64_t gen = hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.rbm_input_generation;
       ASSERT_TRUE(HYPREDRV_LinearSystemSetDofmap(obj, 1, NULL) & ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetDofmap(obj, -1, map->data) & ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, INT_MAX, 2) & ERROR_OUT_OF_BOUNDS);
@@ -1568,7 +1571,8 @@ test_dofmap_serial(void)
       ASSERT_EQ_U32(hypredrv_LinearSystemSetDofmap(obj, DOFMAP_FROM_ARRAY, 2, 0, map->data),
                     ERROR_MISSING_DOFMAP);
       ASSERT_PTR_EQ(obj->dofmap, map);
-      ASSERT_EQ(obj->iargs->precon.mgr.rbm_input_generation, gen);
+      ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.rbm_input_generation,
+                gen);
       ASSERT_PTR_EQ(obj->precon, precon);
       ASSERT_PTR_EQ(obj->solver, solver);
       clear_test_errors();

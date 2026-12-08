@@ -441,7 +441,7 @@ test_matrix_source_parts_and_communicator(void)
       HYPRE_MEMORY_DEVICE,
 #endif
    };
-   ASSERT_TRUE(hypredrv_IJMatrixComm(NULL) == MPI_COMM_NULL);
+   ASSERT_TRUE(hypredrv_IJSystemComm(NULL, NULL, NULL) == MPI_COMM_NULL);
    for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); i++)
    {
       fixture.index_loads = fixture.value_loads = 0;
@@ -451,7 +451,7 @@ test_matrix_source_parts_and_communicator(void)
       ASSERT_EQ(fixture.index_loads, 2);
       ASSERT_EQ(fixture.value_loads, 2);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_TRUE(hypredrv_IJMatrixComm(mat) == MPI_COMM_SELF);
+      ASSERT_TRUE(hypredrv_IJSystemComm(mat, NULL, NULL) == MPI_COMM_SELF);
       ASSERT_EQ(HYPRE_IJMatrixGetValues(mat, 2, ncols, rows, cols, vals), 0);
       ASSERT_EQ_DOUBLE((double)vals[0], 10.0, 1.0e-12);
       ASSERT_EQ_DOUBLE((double)vals[1], 11.0, 1.0e-12);
@@ -460,7 +460,7 @@ test_matrix_source_parts_and_communicator(void)
    }
    ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat), 0);
    ASSERT_EQ(HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR), 0);
-   ASSERT_TRUE(hypredrv_IJMatrixComm(mat) == MPI_COMM_NULL);
+   ASSERT_TRUE(hypredrv_IJSystemComm(mat, NULL, NULL) == MPI_COMM_NULL);
    HYPRE_IJMatrixDestroy(mat);
    hypredrv_ErrorStateReset();
 }

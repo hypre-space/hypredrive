@@ -10,481 +10,313 @@
 #include <stdarg.h>
 #include "internal/error.h"
 #include "internal/utils.h"
-/*-----------------------------------------------------------------------------
- * hypredrv_IntArrayWriteAsciiByRank
- *-----------------------------------------------------------------------------*/
+
+static const char k_array_delims[] = "[], \t\r\n";
 
 uint32_t
 hypredrv_IntArrayWriteAsciiByRank(MPI_Comm comm, const IntArray *ia, const char *filename)
 {
-   int   myid = 0;
-   FILE *fp   = NULL;
-   char  fname[MAX_FILENAME_LENGTH];
-
-   /* An empty array (size 0) is valid and still produces a header-only file; only
-    * a non-empty array with no backing storage is malformed. */
    if (!ia || (ia->size > 0 && !ia->data)) return ERROR_NONE;
-
+   int  myid = 0;
+   char fname[MAX_FILENAME_LENGTH];
    MPI_Comm_rank(comm, &myid);
-
    snprintf(fname, sizeof(fname), "%s.%05d", filename, myid);
-   fp = hypredrv_FopenCreateRestricted(fname, 0, 0);
+
+   FILE *fp = hypredrv_FopenCreateRestricted(fname, 0, 0);
    if (!fp)
    {
       hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
       hypredrv_ErrorMsgAddInvalidFilename(fname);
       return ERROR_FILE_NOT_FOUND;
    }
-
    fprintf(fp, "%zu\n", ia->size);
-   for (size_t i = 0; i < ia->size; i++)
-   {
-      fprintf(fp, "%d\n", ia->data[i]);
-   }
-   int ok = !ferror(fp);
-   ok     = fclose(fp) == 0 && ok;
-   if (!ok)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Could not write dofmap file: %s", fname);
-      return ERROR_FILE_UNEXPECTED_ENTRY;
-   }
-   return ERROR_NONE;
+   for (size_t i = 0; i < ia->size; i++) fprintf(fp, "%d\n", ia->data[i]);
+   bool ok = (bool)(!ferror(fp));
+   ok      = (bool)(fclose(fp) == 0 && ok);
+   return ok ? ERROR_NONE
+             : hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY,
+                                  "Could not write dofmap file: %s", fname);
 }
 
-/*--------------------------------------------------------------------------
- * hypredrv_IntArrayCreate
- *--------------------------------------------------------------------------*/
-
-IntArray *
-hypredrv_IntArrayCreate(size_t size)
-{
-   IntArray *int_array = NULL;
-
-   if (size > SIZE_MAX / sizeof(int))
-   {
-      hypredrv_AllocationFailure("Memory allocation failed");
-      return NULL;
+#define DEFINE_ARRAY_CREATE(Name, Elem)                                                \
+   Name *hypredrv_##Name##Create(size_t size)                                          \
+   {                                                                                   \
+      Elem *data = (size > SIZE_MAX / sizeof(Elem))                                    \
+                      ? (hypredrv_AllocationFailure("Memory allocation failed"), NULL) \
+                      : (Elem *)hypredrv_Calloc(size, sizeof(Elem), #Name " values");  \
+      Name *arr  = data ? (Name *)hypredrv_Calloc(1, sizeof(*arr), #Name) : NULL;      \
+      if (!arr)                                                                        \
+      {                                                                                \
+         free(data);                                                                   \
+         return NULL;                                                                  \
+      }                                                                                \
+      arr->data = data;                                                                \
+      arr->size = size;                                                                \
+      return arr;                                                                      \
    }
-   int_array = hypredrv_Malloc(sizeof(IntArray), "IntArray");
-   if (!int_array)
-   {
-      return NULL;
-   }
-   /* Allocate at least one element so data is never NULL for a valid array; this
-    * preserves the historical invariant that consumers rely on (an empty dofmap
-    * still has a non-NULL data pointer). */
-   int_array->data = hypredrv_Calloc(size, sizeof(int), "IntArray values");
-   if (!int_array->data)
-   {
-      free(int_array);
-      return NULL;
-   }
-   int_array->size = size;
 
-   int_array->unique_size = 0;
-   int_array->unique_data = NULL;
-
-   int_array->g_unique_size = 0;
-   int_array->g_unique_data = NULL;
-
-   return int_array;
-}
-
-/*--------------------------------------------------------------------------
- * hypredrv_IntArrayDestroy
- *--------------------------------------------------------------------------*/
+DEFINE_ARRAY_CREATE(IntArray, int)
+DEFINE_ARRAY_CREATE(DoubleArray, double)
+#undef DEFINE_ARRAY_CREATE
 
 void
-hypredrv_IntArrayDestroy(IntArray **int_array_ptr)
+hypredrv_IntArrayDestroy(IntArray **ptr)
 {
-   IntArray *this = *int_array_ptr;
-
-   if (this)
-   {
-      free(this->data);
-      free(this->unique_data);
-      free(this->g_unique_data);
-      free(this);
-      *int_array_ptr = NULL;
-   }
+   IntArray *arr = *ptr;
+   if (!arr) return;
+   free(arr->data);
+   free(arr->unique_data);
+   free(arr->g_unique_data);
+   free(arr);
+   *ptr = NULL;
 }
 
-static const char array_delimiters[] = "[], \t\r\n";
-
-/* Count tokens without copying, then make one writable copy for conversion. */
-static char *
-ArrayTokensCreate(const char *string, size_t *count)
+void
+hypredrv_DoubleArrayDestroy(DoubleArray **ptr)
 {
-   *count = 0;
-   if (!string)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      return NULL;
-   }
-
-   const char *cursor = string + strspn(string, array_delimiters);
-   while (*cursor)
-   {
-      (*count)++;
-      cursor += strcspn(cursor, array_delimiters);
-      cursor += strspn(cursor, array_delimiters);
-   }
-
-   char *buffer = strdup(string);
-   if (!buffer)
-   {
-      hypredrv_AllocationFailure("Memory allocation failed");
-   }
-   return buffer;
+   DoubleArray *arr = *ptr;
+   if (!arr) return;
+   free(arr->data);
+   free(arr);
+   *ptr = NULL;
 }
 
 static bool
-IntArrayParseTokens(char *buffer, int *values)
+NextArrayToken(const char **cursor, const char **tok, size_t *len)
 {
-   char  *saveptr = NULL;
-   size_t index   = 0;
-   for (const char *token = strtok_r(buffer, array_delimiters, &saveptr); token;
-        token             = strtok_r(NULL, array_delimiters, &saveptr))
+   const char *p = *cursor + strspn(*cursor, k_array_delims);
+   if (!*p)
    {
-      if (!hypredrv_ParseInt(token, &values[index++]))
-      {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-         hypredrv_ErrorMsgAdd("Invalid integer array entry '%s'", token);
-         return false;
-      }
+      *cursor = p;
+      return false;
+   }
+   size_t n = strcspn(p, k_array_delims);
+   *tok     = p;
+   *len     = n;
+   *cursor  = p + n;
+   return true;
+}
+
+static size_t
+CountArrayTokens(const char *s)
+{
+   size_t      count = 0, len = 0;
+   const char *p = s, *tok = NULL;
+   while (NextArrayToken(&p, &tok, &len)) count++;
+   return count;
+}
+
+static bool
+ParseArrayTokens(const char *s, int *ints, double *dbls)
+{
+   const char *p = s, *tok = NULL;
+   size_t      len = 0, idx = 0;
+   char        buf[128] = {0};
+   while (NextArrayToken(&p, &tok, &len))
+   {
+      char *heap =
+         len >= sizeof(buf) ? (char *)hypredrv_Malloc(len + 1, "array token") : NULL;
+      if (len >= sizeof(buf) && !heap) return false;
+      char *dst = heap ? heap : buf;
+      memcpy(dst, tok, len);
+      dst[len] = '\0';
+      bool ok  = false;
+      if (ints) ok = hypredrv_ParseInt(dst, &ints[idx++]);
+      else ok = hypredrv_ParseDouble(dst, &dbls[idx++]);
+      if (!ok)
+         hypredrv_ErrorFail(ERROR_INVALID_VAL, "Invalid %s array entry '%s'",
+                            ints ? "integer" : "floating-point", dst);
+      free(heap);
+      if (!ok) return false;
    }
    return true;
 }
 
 void
-hypredrv_StrToIntArray(const char *string, IntArray **int_array_ptr)
+hypredrv_StrToIntArray(const char *string, IntArray **out_ptr)
 {
-   size_t count   = 0;
-   char  *buffer  = ArrayTokensCreate(string, &count);
-   *int_array_ptr = NULL;
-   if (!buffer)
-   {
-      return;
-   }
-   IntArray *array = hypredrv_IntArrayCreate(count);
-   if (array && !IntArrayParseTokens(buffer, array->data))
-   {
-      hypredrv_IntArrayDestroy(&array);
-   }
-   free(buffer);
-   *int_array_ptr = array;
-}
-
-/*--------------------------------------------------------------------------
- * hypredrv_DoubleArrayCreate
- *--------------------------------------------------------------------------*/
-
-DoubleArray *
-hypredrv_DoubleArrayCreate(size_t size)
-{
-   DoubleArray *double_array = NULL;
-
-   if (size > SIZE_MAX / sizeof(double))
-   {
-      hypredrv_AllocationFailure("Memory allocation failed");
-      return NULL;
-   }
-   double_array = hypredrv_Malloc(sizeof(DoubleArray), "DoubleArray");
-   if (!double_array)
-   {
-      return NULL;
-   }
-   double_array->data = hypredrv_Calloc(size, sizeof(double), "DoubleArray values");
-   if (!double_array->data)
-   {
-      free(double_array);
-      return NULL;
-   }
-   double_array->size = size;
-
-   return double_array;
-}
-
-/*--------------------------------------------------------------------------
- * hypredrv_DoubleArrayDestroy
- *--------------------------------------------------------------------------*/
-
-void
-hypredrv_DoubleArrayDestroy(DoubleArray **double_array_ptr)
-{
-   DoubleArray *this = *double_array_ptr;
-
-   if (this)
-   {
-      free(this->data);
-      free(this);
-      *double_array_ptr = NULL;
-   }
-}
-
-/*-----------------------------------------------------------------------------
- * hypredrv_StrToDoubleArray
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_StrToDoubleArray(const char *string, DoubleArray **double_array_ptr)
-{
-   size_t count      = 0;
-   char  *buffer     = ArrayTokensCreate(string, &count);
-   char  *saveptr    = NULL;
-   *double_array_ptr = NULL;
-   if (!buffer)
-   {
-      return;
-   }
-   DoubleArray *array = hypredrv_DoubleArrayCreate(count);
-   if (array)
-   {
-      size_t index = 0;
-      for (const char *token = strtok_r(buffer, array_delimiters, &saveptr); token;
-           token             = strtok_r(NULL, array_delimiters, &saveptr))
-      {
-         if (!hypredrv_ParseDouble(token, &array->data[index++]))
-         {
-            hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-            hypredrv_ErrorMsgAdd("Invalid floating-point array entry '%s'", token);
-            hypredrv_DoubleArrayDestroy(&array);
-            break;
-         }
-      }
-   }
-   free(buffer);
-   *double_array_ptr = array;
-}
-
-/*-----------------------------------------------------------------------------
- * hypredrv_StrToStackIntArray
- *-----------------------------------------------------------------------------*/
-
-void
-hypredrv_StrToStackIntArray(const char *string, StackIntArray *int_array)
-{
-   size_t count  = 0;
-   char  *buffer = ArrayTokensCreate(string, &count);
-   if (!buffer)
-   {
-      return;
-   }
-   if (count > MAX_STACK_ARRAY_LENGTH)
+   *out_ptr = NULL;
+   if (!string)
    {
       hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Integer array exceeds %d entries", MAX_STACK_ARRAY_LENGTH);
+      return;
    }
-   else
-   {
-      StackIntArray parsed = STACK_INTARRAY_CREATE();
-      if (IntArrayParseTokens(buffer, parsed.data))
-      {
-         parsed.size = count;
-         *int_array  = parsed;
-      }
-   }
-   free(buffer);
+   IntArray *arr = hypredrv_IntArrayCreate(CountArrayTokens(string));
+   if (arr && !ParseArrayTokens(string, arr->data, NULL)) hypredrv_IntArrayDestroy(&arr);
+   *out_ptr = arr;
 }
 
-/* Sort and compact a scratch array, returning its number of distinct values. */
-static int
-IntArrayCompare(const void *a, const void *b)
+void
+hypredrv_StrToDoubleArray(const char *string, DoubleArray **out_ptr)
 {
-   int lhs = *(const int *)a;
-   int rhs = *(const int *)b;
-   return (lhs > rhs) - (lhs < rhs);
+   *out_ptr = NULL;
+   if (!string)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      return;
+   }
+   DoubleArray *arr = hypredrv_DoubleArrayCreate(CountArrayTokens(string));
+   if (arr && !ParseArrayTokens(string, NULL, arr->data))
+      hypredrv_DoubleArrayDestroy(&arr);
+   *out_ptr = arr;
+}
+
+void
+hypredrv_StrToStackIntArray(const char *string, StackIntArray *out)
+{
+   if (!string)
+   {
+      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
+      return;
+   }
+   size_t count = CountArrayTokens(string);
+   if (count > MAX_STACK_ARRAY_LENGTH)
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "Integer array exceeds %d entries",
+                         MAX_STACK_ARRAY_LENGTH);
+      return;
+   }
+   StackIntArray parsed = STACK_INTARRAY_CREATE();
+   if (ParseArrayTokens(string, parsed.data, NULL))
+   {
+      parsed.size = count;
+      *out        = parsed;
+   }
 }
 
 static size_t
 IntArrayCompact(int *data, size_t size)
 {
+   if (!size) return 0;
    size_t count = 0;
-
-   /* Labels usually span a small range (a few dof types): mark them in a
-    * presence table and emit the set in ascending order in O(size + range)
-    * instead of sorting the whole array. */
-   if (size > 0)
+   int    lo = data[0], hi = data[0];
+   for (size_t i = 1; i < size; i++)
    {
-      int lo = data[0], hi = data[0];
-      for (size_t i = 1; i < size; i++)
-      {
-         lo = (data[i] < lo) ? data[i] : lo;
-         hi = (data[i] > hi) ? data[i] : hi;
-      }
-      uint64_t       range = (uint64_t)((int64_t)hi - lo) + 1u;
-      unsigned char *seen  = (range <= size && range <= ((size_t)1 << 20))
-                                ? (unsigned char *)calloc((size_t)range, 1)
-                                : NULL;
-      if (seen)
-      {
-         for (size_t i = 0; i < size; i++)
-         {
-            seen[(size_t)((long long)data[i] - lo)] = 1;
-         }
-         for (size_t v = 0; v < range; v++)
-         {
-            if (seen[v])
-            {
-               data[count++] = (int)((long long)lo + (long long)v);
-            }
-         }
-         free(seen);
-         return count;
-      }
+      if (data[i] < lo) lo = data[i];
+      if (data[i] > hi) hi = data[i];
    }
-
-   qsort(data, size, sizeof(int), IntArrayCompare);
+   uint64_t       range = (uint64_t)((int64_t)hi - lo) + 1u;
+   unsigned char *seen  = (range <= size && range <= ((size_t)1 << 20))
+                             ? (unsigned char *)calloc((size_t)range, 1)
+                             : NULL;
+   if (seen)
+   {
+      for (size_t i = 0; i < size; i++) seen[(size_t)((int64_t)data[i] - lo)] = 1;
+      for (size_t v = 0; v < range; v++)
+         if (seen[v]) data[count++] = (int)((int64_t)lo + (int64_t)v);
+      free(seen);
+      return count;
+   }
+   qsort(data, size, sizeof(int), hypredrv_IntCompare);
    for (size_t i = 0; i < size; i++)
-   {
-      if (count == 0 || data[i] != data[count - 1])
-      {
-         data[count++] = data[i];
-      }
-   }
+      if (!count || data[i] != data[count - 1]) data[count++] = data[i];
    return count;
 }
 
-/* Keep every rank on the same path when validation or allocation fails. */
-static bool
-IntArrayCollectiveCheck(MPI_Comm comm, uint32_t local_error)
+static IntArray *
+IntArrayAllocCollective(MPI_Comm comm, size_t size)
 {
-   const uint32_t send_error   = local_error;
-   uint32_t       global_error = ERROR_NONE;
-   MPI_Allreduce(&send_error, &global_error, 1, MPI_UINT32_T, MPI_BOR, comm);
-   global_error |= local_error;
-   if (global_error)
-   {
-      hypredrv_ErrorCodeSet(global_error);
-   }
-   return global_error == ERROR_NONE;
+   IntArray *arr = hypredrv_IntArrayCreate(size);
+   if (hypredrv_CommStatusSync(comm, arr ? ERROR_NONE : ERROR_ALLOCATION, NULL))
+      hypredrv_IntArrayDestroy(&arr);
+   return arr;
 }
 
-/* Compute root's Gatherv layout and allocate its concatenated label buffer. */
 static uint32_t
-IntArrayGatherBuffer(int nprocs, const int *counts, int *displs, int **gathered,
-                     int *total)
+IntArrayRootAllocGathered(int nprocs, const int *counts, int *displs, int *total_out,
+                          int **gathered_out)
 {
-   *total = 0;
+   int total = 0;
    for (int i = 0; i < nprocs; i++)
    {
-      if (counts[i] > INT_MAX - *total)
-      {
-         return ERROR_OUT_OF_BOUNDS;
-      }
-      displs[i] = *total;
-      *total += counts[i];
+      if (counts[i] > INT_MAX - total) return ERROR_OUT_OF_BOUNDS;
+      displs[i] = total;
+      total += counts[i];
    }
-   if ((size_t)*total > SIZE_MAX / sizeof(int))
-   {
-      return ERROR_ALLOCATION;
-   }
-   *gathered = malloc((size_t)(*total ? *total : 1) * sizeof(int));
-   return *gathered ? ERROR_NONE : ERROR_ALLOCATION;
-}
-
-static uint32_t
-IntArrayUniqueAllocationError(int rank, const IntArray *array, const int *counts,
-                              const int *displs)
-{
-   if (!array->unique_data || (rank == 0 && (!counts || !displs)))
-   {
-      return ERROR_ALLOCATION;
-   }
-   return ERROR_NONE;
+   *total_out    = total;
+   *gathered_out = ((size_t)total <= SIZE_MAX / sizeof(int))
+                      ? (int *)malloc((size_t)(total ? total : 1) * sizeof(int))
+                      : NULL;
+   return *gathered_out ? ERROR_NONE : ERROR_ALLOCATION;
 }
 
 static bool
 IntArrayUnique(MPI_Comm comm, IntArray *array)
 {
-   int      rank = 0, nprocs = 0;
-   int      local_count = 0, global_count = 0, total = 0;
-   int     *counts = NULL, *displs = NULL, *gathered = NULL;
-   int     *scratch = hypredrv_Calloc(array->size, sizeof(*scratch), "local dof labels");
-   bool     success = false;
-   uint32_t error   = ERROR_NONE;
+   int  rank = 0, nprocs = 0, global_count = 0, total = 0;
+   int *counts = NULL, *displs = NULL, *gathered = NULL;
+   int *scratch = (int *)hypredrv_Calloc(array->size, sizeof(int), "local dof labels");
+   bool ok      = false;
+   uint32_t err = ERROR_NONE;
 
    MPI_Comm_rank(comm, &rank);
    MPI_Comm_size(comm, &nprocs);
-   if (!IntArrayCollectiveCheck(comm, scratch ? ERROR_NONE : ERROR_ALLOCATION))
-   {
+   if (hypredrv_CommStatusSync(comm, scratch ? ERROR_NONE : ERROR_ALLOCATION, NULL))
       goto cleanup;
-   }
+
    memcpy(scratch, array->data, array->size * sizeof(int));
    array->unique_size = IntArrayCompact(scratch, array->size);
    array->unique_data =
-      malloc((array->unique_size ? array->unique_size : 1) * sizeof(int));
+      (int *)malloc((array->unique_size ? array->unique_size : 1) * sizeof(int));
    if (rank == 0)
    {
-      counts = malloc((size_t)nprocs * sizeof(int));
-      displs = malloc((size_t)nprocs * sizeof(int));
+      counts = (int *)malloc(2u * (size_t)nprocs * sizeof(int));
+      displs = counts ? counts + nprocs : NULL;
    }
-   if (!IntArrayCollectiveCheck(
-          comm, IntArrayUniqueAllocationError(rank, array, counts, displs)))
-   {
-      goto cleanup;
-   }
+   if (!array->unique_data || (rank == 0 && !counts)) err = ERROR_ALLOCATION;
+   else if (array->unique_size > INT_MAX) err = ERROR_OUT_OF_BOUNDS;
+   if (hypredrv_CommStatusSync(comm, err, NULL)) goto cleanup;
+
    memcpy(array->unique_data, scratch, array->unique_size * sizeof(int));
    free(scratch);
    scratch = NULL;
-   if (!IntArrayCollectiveCheck(comm, array->unique_size > INT_MAX ? ERROR_OUT_OF_BOUNDS
-                                                                   : ERROR_NONE))
-   {
-      goto cleanup;
-   }
-   local_count = (int)array->unique_size;
-   MPI_Gather(&local_count, 1, MPI_INT, counts, 1, MPI_INT, 0, comm);
 
+   int local_count = (int)array->unique_size;
+   MPI_Gather(&local_count, 1, MPI_INT, counts, 1, MPI_INT, 0, comm);
    if (rank == 0)
-   {
-      error = IntArrayGatherBuffer(nprocs, counts, displs, &gathered, &total);
-   }
-   if (!IntArrayCollectiveCheck(comm, error))
-   {
-      goto cleanup;
-   }
+      err = IntArrayRootAllocGathered(nprocs, counts, displs, &total, &gathered);
+   if (hypredrv_CommStatusSync(comm, err, NULL)) goto cleanup;
+
    MPI_Gatherv(array->unique_data, local_count, MPI_INT, gathered, counts, displs,
                MPI_INT, 0, comm);
-   if (rank == 0)
-   {
-      global_count = (int)IntArrayCompact(gathered, (size_t)total);
-   }
+   if (rank == 0) global_count = (int)IntArrayCompact(gathered, (size_t)total);
    MPI_Bcast(&global_count, 1, MPI_INT, 0, comm);
+
    array->g_unique_size = (size_t)global_count;
-   array->g_unique_data = malloc((size_t)(global_count ? global_count : 1) * sizeof(int));
-   if (!IntArrayCollectiveCheck(comm,
-                                array->g_unique_data ? ERROR_NONE : ERROR_ALLOCATION))
-   {
+   array->g_unique_data =
+      (int *)malloc((size_t)(global_count ? global_count : 1) * sizeof(int));
+   if (hypredrv_CommStatusSync(comm, array->g_unique_data ? ERROR_NONE : ERROR_ALLOCATION,
+                               NULL))
       goto cleanup;
-   }
    if (rank == 0)
-   {
       memcpy(array->g_unique_data, gathered, (size_t)global_count * sizeof(int));
-   }
    MPI_Bcast(array->g_unique_data, global_count, MPI_INT, 0, comm);
-   success = true;
+   ok = true;
 
 cleanup:
    free(scratch);
    free(counts);
-   free(displs);
    free(gathered);
-   return success;
+   return ok;
 }
 
-/* Read one part, either its size alone or its entries into the remaining buffer. */
+static void
+IntArrayFinalize(MPI_Comm comm, IntArray *arr, IntArray **out_ptr)
+{
+   if (arr && !IntArrayUnique(comm, arr)) hypredrv_IntArrayDestroy(&arr);
+   *out_ptr = arr;
+}
+
 static bool
-IntArrayReadPart(const char *prefix, int part, bool binary, int *data, size_t capacity,
-                 size_t *size)
+IntArrayReadPartFile(const char *prefix, uint64_t part, bool binary, int *dst,
+                     size_t remain, size_t *sz_out)
 {
    char filename[MAX_FILENAME_LENGTH];
-   int  written = snprintf(filename, sizeof(filename), "%s.%05d%s", prefix, part,
-                          binary ? ".bin" : "");
-   if (written < 0 || (size_t)written >= sizeof(filename))
+   int  n = snprintf(filename, sizeof(filename), "%s.%05d%s", prefix, (int)part,
+                    (binary) ? ".bin" : "");
+   if (n < 0 || (size_t)n >= sizeof(filename))
    {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Dofmap filename is too long");
+      hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY, "Dofmap filename is too long");
       return false;
    }
    FILE *fp = fopen(filename, binary ? "rb" : "r");
@@ -494,254 +326,166 @@ IntArrayReadPart(const char *prefix, int part, bool binary, int *data, size_t ca
       hypredrv_ErrorMsgAddInvalidFilename(filename);
       return false;
    }
-
-   bool   success = false;
-   size_t count =
-      binary ? fread(size, sizeof(size_t), 1, fp) : (size_t)fscanf(fp, "%zu", size);
-   if (count != 1 || *size > capacity)
+   size_t sz = 0;
+   size_t cnt =
+      binary ? fread(&sz, sizeof(size_t), 1, fp) : (size_t)(fscanf(fp, "%zu", &sz) == 1);
+   bool ok = (bool)(cnt == 1 && sz <= remain);
+   if (!ok)
    {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid or oversized dofmap header in '%s'", filename);
-      goto cleanup;
+      hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY,
+                         "Invalid or oversized dofmap header in '%s'", filename);
    }
-   if (data)
+   else if (dst)
    {
       if (binary)
       {
-         count = fread(data, sizeof(int), *size, fp);
+         cnt = fread(dst, sizeof(int), sz, fp);
       }
       else
       {
-         count = 0;
-         while (count < *size && fscanf(fp, "%d", &data[count]) == 1)
-         {
-            count++;
-         }
+         cnt = 0;
+         while (cnt < sz && fscanf(fp, "%d", &dst[cnt]) == 1) cnt++;
       }
-      if (count != *size)
-      {
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd("Expected %zu, but found %zu coefficients in '%s'", *size,
-                              count, filename);
-         goto cleanup;
-      }
+      ok = (bool)(cnt == sz);
+      if (!ok)
+         hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY,
+                            "Expected %zu, but found %zu coefficients in '%s'", sz, cnt,
+                            filename);
    }
-   success = true;
-cleanup:
    fclose(fp);
-   return success;
+   *sz_out = sz;
+   return ok;
+}
+
+static bool
+IntArrayReadPass(const char *prefix, uint64_t first, uint64_t nparts, bool binary,
+                 int *data, size_t cap, size_t *total_out)
+{
+   size_t pos = 0;
+   for (uint64_t p = first; p < first + nparts; p++)
+   {
+      size_t sz = 0;
+      if (!IntArrayReadPartFile(prefix, p, binary, data ? data + pos : NULL, cap - pos,
+                                &sz))
+         return false;
+      pos += sz;
+   }
+   *total_out = pos;
+   return true;
 }
 
 void
-hypredrv_IntArrayParRead(MPI_Comm comm, const char *prefix, IntArray **int_array_ptr)
+hypredrv_IntArrayParRead(MPI_Comm comm, const char *prefix, IntArray **out_ptr)
 {
-   int      rank = 0, nprocs = 0;
-   uint64_t first = 0, nparts = 0;
-   size_t   total = 0, size = 0, offset = 0;
-   bool     success = true;
-   *int_array_ptr   = NULL;
-
-   if (!IntArrayCollectiveCheck(comm, hypredrv_BinaryPathPrefixIsSafe(prefix)
-                                         ? ERROR_NONE
-                                         : ERROR_FILE_UNEXPECTED_ENTRY))
-   {
+   *out_ptr = NULL;
+   if (hypredrv_CommStatusSync(comm,
+                               hypredrv_BinaryPathPrefixIsSafe(prefix)
+                                  ? ERROR_NONE
+                                  : ERROR_FILE_UNEXPECTED_ENTRY,
+                               NULL))
       return;
-   }
+
+   int rank = 0, nprocs = 0;
    MPI_Comm_rank(comm, &rank);
    MPI_Comm_size(comm, &nprocs);
    int num_parts = hypredrv_CountNumberOfPartitions(prefix);
-   if (!IntArrayCollectiveCheck(comm, num_parts < nprocs ? ERROR_FILE_UNEXPECTED_ENTRY
-                                                         : ERROR_NONE))
+   if (hypredrv_CommStatusSync(
+          comm, num_parts < nprocs ? ERROR_FILE_UNEXPECTED_ENTRY : ERROR_NONE, NULL))
    {
       hypredrv_ErrorMsgAdd("Invalid dofmap filename \"%s\" or invalid number of parts!",
                            prefix);
       return;
    }
-   hypredrv_MultipartRange((uint64_t)num_parts, nprocs, rank, &first, &nparts);
-   bool binary = hypredrv_CheckBinaryDataExists(prefix) != 0;
 
-   for (uint64_t part = first; part < first + nparts; part++)
-   {
-      success = IntArrayReadPart(prefix, (int)part, binary, NULL,
-                                 SIZE_MAX / sizeof(int) - total, &size);
-      if (!success) break;
-      total += size;
-   }
-   if (!IntArrayCollectiveCheck(comm, success ? ERROR_NONE : hypredrv_ErrorCodeGet()))
-   {
+   uint64_t first = 0, nparts = 0;
+   hypredrv_MultipartRange((uint64_t)num_parts, nprocs, rank, &first, &nparts);
+   bool   binary = (bool)(hypredrv_CheckBinaryDataExists(prefix) != 0);
+   size_t total = 0, read_total = 0;
+   bool ok = IntArrayReadPass(prefix, first, nparts, binary, NULL, SIZE_MAX / sizeof(int),
+                              &total);
+   if (hypredrv_CommStatusSync(comm, ok ? ERROR_NONE : hypredrv_ErrorCodeGet(), NULL))
       return;
-   }
-   IntArray *array = hypredrv_IntArrayCreate(total);
-   if (!IntArrayCollectiveCheck(comm, array ? ERROR_NONE : ERROR_ALLOCATION))
+
+   IntArray *arr = IntArrayAllocCollective(comm, total);
+   if (!arr) return;
+
+   ok = IntArrayReadPass(prefix, first, nparts, binary, arr->data, total, &read_total);
+   if (ok && read_total != total)
    {
-      hypredrv_IntArrayDestroy(&array);
-      return;
+      hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY,
+                         "Dofmap size changed between sizing and read passes");
+      ok = false;
    }
-   for (uint64_t part = first; part < first + nparts; part++)
-   {
-      success = IntArrayReadPart(prefix, (int)part, binary, array->data + offset,
-                                 total - offset, &size);
-      if (!success) break;
-      offset += size;
-   }
-   if (success && offset != total)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Dofmap size changed between sizing and read passes");
-      success = false;
-   }
-   if (!IntArrayCollectiveCheck(comm, success ? ERROR_NONE : hypredrv_ErrorCodeGet()) ||
-       !IntArrayUnique(comm, array))
-   {
-      hypredrv_IntArrayDestroy(&array);
-   }
-   *int_array_ptr = array;
+   if (hypredrv_CommStatusSync(comm, ok ? ERROR_NONE : hypredrv_ErrorCodeGet(), NULL))
+      hypredrv_IntArrayDestroy(&arr);
+   IntArrayFinalize(comm, arr, out_ptr);
 }
 
-/*-----------------------------------------------------------------------------
- * hypredrv_IntArrayBuild
- *-----------------------------------------------------------------------------*/
-
 void
-hypredrv_IntArrayBuild(MPI_Comm comm, int size, const int *dofmap,
-                       IntArray **int_array_ptr)
+hypredrv_IntArrayBuild(MPI_Comm comm, int size, const int *dofmap, IntArray **out_ptr)
 {
-   *int_array_ptr = NULL;
-   if (!IntArrayCollectiveCheck(
-          comm, size < 0 || (size > 0 && !dofmap) ? ERROR_INVALID_VAL : ERROR_NONE))
-   {
+   *out_ptr = NULL;
+   if (hypredrv_CommStatusSync(
+          comm, (size < 0 || (size > 0 && !dofmap)) ? ERROR_INVALID_VAL : ERROR_NONE,
+          NULL))
       return;
-   }
-   IntArray *array = hypredrv_IntArrayCreate((size_t)size);
-   if (!IntArrayCollectiveCheck(comm, array ? ERROR_NONE : ERROR_ALLOCATION))
-   {
-      hypredrv_IntArrayDestroy(&array);
-      return;
-   }
-   /* Empty ranks still participate in building the global label set. */
-   if (size > 0)
-   {
-      memcpy(array->data, dofmap, (size_t)size * sizeof(int));
-   }
-   if (!IntArrayUnique(comm, array))
-   {
-      hypredrv_IntArrayDestroy(&array);
-   }
-   *int_array_ptr = array;
+   IntArray *arr = IntArrayAllocCollective(comm, (size_t)size);
+   if (!arr) return;
+   if (size > 0) memcpy(arr->data, dofmap, (size_t)size * sizeof(int));
+   IntArrayFinalize(comm, arr, out_ptr);
 }
 
 void
 hypredrv_IntArrayBuildPattern(MPI_Comm comm, int num_local_blocks, int num_dof_types,
-                              bool interleaved, IntArray **int_array_ptr)
+                              bool interleaved, IntArray **out_ptr)
 {
-   *int_array_ptr = NULL;
-   uint32_t error = ERROR_NONE;
-   if (num_local_blocks < 0 || num_dof_types < 0)
-   {
-      error = ERROR_INVALID_VAL;
-   }
+   *out_ptr     = NULL;
+   uint32_t err = ERROR_NONE;
+   if (num_local_blocks < 0 || num_dof_types < 0) err = ERROR_INVALID_VAL;
    else if (num_dof_types > 0 && num_local_blocks > INT_MAX / num_dof_types)
-   {
-      error = ERROR_OUT_OF_BOUNDS;
-   }
-   if (!IntArrayCollectiveCheck(comm, error))
-   {
-      return;
-   }
-   int       size  = num_local_blocks * num_dof_types;
-   IntArray *array = hypredrv_IntArrayCreate((size_t)size);
-   if (!IntArrayCollectiveCheck(comm, array ? ERROR_NONE : ERROR_ALLOCATION))
-   {
-      hypredrv_IntArrayDestroy(&array);
-      return;
-   }
-   for (int i = 0; i < size; i++)
-   {
-      array->data[i] = interleaved ? i % num_dof_types : i / num_local_blocks;
-   }
-   if (!IntArrayUnique(comm, array))
-   {
-      hypredrv_IntArrayDestroy(&array);
-   }
-   *int_array_ptr = array;
-}
+      err = ERROR_OUT_OF_BOUNDS;
+   if (hypredrv_CommStatusSync(comm, err, NULL)) return;
 
-/*--------------------------------------------------------------------------
- * hypredrv_OnOffMapArray
- *--------------------------------------------------------------------------*/
+   int       size = num_local_blocks * num_dof_types;
+   IntArray *arr  = IntArrayAllocCollective(comm, (size_t)size);
+   if (!arr) return;
+   for (int i = 0; i < size; i++)
+      arr->data[i] = interleaved ? i % num_dof_types : i / num_local_blocks;
+   IntArrayFinalize(comm, arr, out_ptr);
+}
 
 const StrIntMapArray hypredrv_OnOffMapArray = {
    .data =
       (const StrIntMap[]){
-         {"on", 1},
-         {"yes", 1},
-         {"true", 1},
-         {"off", 0},
-         {"no", 0},
-         {"false", 0},
-      },
-   .size = 6,
-};
-
-/*--------------------------------------------------------------------------
- * hypredrv_IntArrayEntryExists
- *--------------------------------------------------------------------------*/
+         {"on", 1}, {"yes", 1}, {"true", 1}, {"off", 0}, {"no", 0}, {"false", 0}},
+   .size = 6};
 
 bool
 hypredrv_IntArrayEntryExists(const IntArray *arr, int value)
 {
-   if (!arr || !arr->data)
-   {
-      return false;
-   }
-
+   if (!arr || !arr->data) return false;
    for (size_t i = 0; i < arr->size; i++)
-   {
-      if (arr->data[i] == value)
-      {
-         return true;
-      }
-   }
-
+      if (arr->data[i] == value) return true;
    return false;
 }
-
-/*--------------------------------------------------------------------------
- * hypredrv_StrArrayEntryExists
- *--------------------------------------------------------------------------*/
 
 bool
 hypredrv_StrArrayEntryExists(const StrArray valid, const char *string)
 {
-   size_t i = 0;
-
-   for (i = 0; i < valid.size; i++)
-   {
-      if (!strcmp(valid.data[i], string))
-      {
-         return true;
-      }
-   }
-
+   for (size_t i = 0; i < valid.size; i++)
+      if (!strcmp(valid.data[i], string)) return true;
    return false;
 }
-
-/*--------------------------------------------------------------------------
- * hypredrv_StrIntMapArrayLookup
- *--------------------------------------------------------------------------*/
 
 bool
 hypredrv_StrIntMapArrayLookup(const StrIntMapArray valid, const char *string, int *value)
 {
-   int number = 0;
-   if (!string)
-   {
-      return false;
-   }
-   bool is_integer = hypredrv_ParseInt(string, &number);
+   if (!string) return false;
+   int  number = 0;
+   bool is_int = hypredrv_ParseInt(string, &number);
    for (size_t i = 0; i < valid.size; i++)
    {
-      if (is_integer ? valid.data[i].num == number : !strcmp(valid.data[i].str, string))
+      if (is_int ? (valid.data[i].num == number) : !strcmp(valid.data[i].str, string))
       {
          if (value) *value = valid.data[i].num;
          return true;
@@ -750,259 +494,132 @@ hypredrv_StrIntMapArrayLookup(const StrIntMapArray valid, const char *string, in
    return false;
 }
 
-/*--------------------------------------------------------------------------
- * StrBufferAppend
- *--------------------------------------------------------------------------*/
-
-static void StrBufferAppend(char **pos, size_t *remaining, const char *format, ...)
-   HYPREDRV_PRINTF_FORMAT(3, 4);
-
-static void
-StrBufferAppend(char **pos, size_t *remaining, const char *format, ...)
+typedef struct
 {
-   va_list args;
-   int     written = 0;
+   char  *data;
+   size_t len, cap;
+} StrBuf;
 
-   va_start(args, format);
-   written = vsnprintf(*pos, *remaining, format, args);
-   va_end(args);
-
-   /* GCOVR_EXCL_BR_START */
-   if (written < 0 || (size_t)written >= *remaining) /* GCOVR_EXCL_BR_STOP */
-   {
-      *remaining = 0; /* GCOVR_EXCL_LINE */
-      return;         /* GCOVR_EXCL_LINE */
-   }
-
-   *pos += written;
-   *remaining -= (size_t)written;
-}
-
-/*--------------------------------------------------------------------------
- * hypredrv_StrIntMapArrayDomainToString
- *
- * Builds a comma-separated list of the printable domain entries of a map,
- * grouping aliases that share the same numeric image with a slash, e.g.:
- * "none (-1), single/jacobi (7)". Returns a heap string owned by the
- * caller, or NULL when the map has no printable entry.
- *--------------------------------------------------------------------------*/
+static bool StrBufPrintf(StrBuf *, const char *, ...) HYPREDRV_PRINTF_FORMAT(2, 3);
 
 static bool
-StrIntMapHasEarlierAlias(const StrIntMapArray valid, size_t i)
+StrBufPrintf(StrBuf *sb, const char *fmt, ...)
 {
-   for (size_t j = 0; j < i; j++)
+   va_list ap;
+   va_start(ap, fmt);
+   int needed = vsnprintf(NULL, 0, fmt, ap);
+   va_end(ap);
+   if (needed < 0) return false;
+
+   size_t req = sb->len + (size_t)needed + 1;
+   if (req > sb->cap)
    {
-      if (valid.data[j].num == valid.data[i].num && valid.data[j].str &&
-          valid.data[j].str[0] != '\0')
+      size_t ncap = sb->cap ? sb->cap : 64;
+      while (ncap < req) ncap *= 2;
+      char *buf = (char *)realloc(sb->data, ncap);
+      if (!buf)
       {
-         return true;
+         free(sb->data);
+         sb->data = NULL;
+         return false;
       }
+      sb->data = buf;
+      sb->cap  = ncap;
    }
+   va_start(ap, fmt);
+   vsnprintf(sb->data + sb->len, sb->cap - sb->len, fmt, ap);
+   va_end(ap);
+   sb->len += (size_t)needed;
+   return true;
+}
+
+static bool
+MapNumSeenBefore(const StrIntMapArray valid, size_t limit, int num)
+{
+   for (size_t j = 0; j < limit; j++)
+      if (valid.data[j].num == num && valid.data[j].str && valid.data[j].str[0])
+         return true;
    return false;
 }
 
 char *
 hypredrv_StrIntMapArrayDomainToString(const StrIntMapArray valid)
 {
-   size_t length = 1;
-   size_t count  = 0;
-
-   for (size_t i = 0; i < valid.size; i++)
-   {
-      if (!valid.data[i].str || valid.data[i].str[0] == '\0')
-      {
-         continue;
-      }
-      length += strlen(valid.data[i].str) + 16; /* separators plus " (num)" */
-      count++;
-   }
-
-   if (count == 0)
-   {
-      return NULL;
-   }
-
-   char *buffer = (char *)malloc(length);
-   /* GCOVR_EXCL_BR_START */
-   if (!buffer) /* GCOVR_EXCL_BR_STOP */
-   {
-      return NULL; /* GCOVR_EXCL_LINE */
-   }
-
-   char  *pos       = buffer;
-   size_t remaining = length;
+   StrBuf sb = {0};
    for (size_t i = 0; i < valid.size; i++)
    {
       const char *str = valid.data[i].str;
       int         num = valid.data[i].num;
-
-      if (!str || str[0] == '\0')
-      {
-         continue;
-      }
-
-      if (StrIntMapHasEarlierAlias(valid, i))
-      {
-         continue;
-      }
-
-      StrBufferAppend(&pos, &remaining, "%s%s", (pos == buffer) ? "" : ", ", str);
-
-      /* Join the remaining aliases mapping to the same numeric image */
+      if (!str || !str[0] || MapNumSeenBefore(valid, i, num)) continue;
+      if (!StrBufPrintf(&sb, "%s%s", sb.len ? ", " : "", str)) return NULL;
       for (size_t j = i + 1; j < valid.size; j++)
-      {
-         if (valid.data[j].num == num && valid.data[j].str &&
-             valid.data[j].str[0] != '\0')
-         {
-            StrBufferAppend(&pos, &remaining, "/%s", valid.data[j].str);
-         }
-      }
-
-      StrBufferAppend(&pos, &remaining, " (%d)", num);
+         if (valid.data[j].num == num && valid.data[j].str && valid.data[j].str[0])
+            if (!StrBufPrintf(&sb, "/%s", valid.data[j].str)) return NULL;
+      if (!StrBufPrintf(&sb, " (%d)", num)) return NULL;
    }
-
-   return buffer;
+   return sb.data;
 }
-
-/*--------------------------------------------------------------------------
- * hypredrv_StrArrayToString
- *
- * Builds a comma-separated list of the entries of a string array, e.g.:
- * "max_iter, tolerance". Returns a heap string owned by the caller, or
- * NULL when the array has no printable entry.
- *--------------------------------------------------------------------------*/
 
 char *
 hypredrv_StrArrayToString(const StrArray valid)
 {
-   size_t length = 1;
-   size_t count  = 0;
-
+   StrBuf sb = {0};
    for (size_t i = 0; i < valid.size; i++)
-   {
-      if (!valid.data[i] || valid.data[i][0] == '\0')
-      {
-         continue;
-      }
-      length += strlen(valid.data[i]) + 2; /* ", " separator */
-      count++;
-   }
-
-   if (count == 0)
-   {
-      return NULL;
-   }
-
-   char *buffer = (char *)malloc(length);
-   /* GCOVR_EXCL_BR_START */
-   if (!buffer) /* GCOVR_EXCL_BR_STOP */
-   {
-      return NULL; /* GCOVR_EXCL_LINE */
-   }
-
-   char  *pos       = buffer;
-   size_t remaining = length;
-   for (size_t i = 0; i < valid.size; i++)
-   {
-      if (!valid.data[i] || valid.data[i][0] == '\0')
-      {
-         continue;
-      }
-      StrBufferAppend(&pos, &remaining, "%s%s", (pos == buffer) ? "" : ", ",
-                      valid.data[i]);
-   }
-
-   return buffer;
+      if (valid.data[i] && valid.data[i][0] &&
+          !StrBufPrintf(&sb, "%s%s", sb.len ? ", " : "", valid.data[i]))
+         return NULL;
+   return sb.data;
 }
-
-/*-----------------------------------------------------------------------------
- * hypredrv_DofLabelMapCreate
- *-----------------------------------------------------------------------------*/
 
 DofLabelMap *
 hypredrv_DofLabelMapCreate(void)
 {
-   DofLabelMap *map = (DofLabelMap *)malloc(sizeof(DofLabelMap));
-   if (!map)
-   {
-      return NULL;
-   }
-   map->capacity = 8;
-   map->size     = 0;
-   map->data     = (DofLabelEntry *)malloc(map->capacity * sizeof(DofLabelEntry));
-   if (!map->data)
+   DofLabelMap   *map  = (DofLabelMap *)malloc(sizeof(*map));
+   DofLabelEntry *data = map ? (DofLabelEntry *)malloc(8 * sizeof(*data)) : NULL;
+   if (!data)
    {
       free(map);
       return NULL;
    }
+   map->capacity = 8;
+   map->size     = 0;
+   map->data     = data;
    return map;
 }
-
-/*-----------------------------------------------------------------------------
- * hypredrv_DofLabelMapAdd
- *-----------------------------------------------------------------------------*/
 
 void
 hypredrv_DofLabelMapAdd(DofLabelMap *map, const char *name, int value)
 {
-   if (!map || !name)
-   {
-      return;
-   }
-
+   if (!map || !name) return;
    if (map->size >= map->capacity)
    {
-      size_t         new_capacity = map->capacity * 2;
-      DofLabelEntry *new_data =
-         (DofLabelEntry *)realloc(map->data, new_capacity * sizeof(DofLabelEntry));
-      if (!new_data)
+      size_t         ncap  = map->capacity * 2;
+      DofLabelEntry *ndata = (DofLabelEntry *)realloc(map->data, ncap * sizeof(*ndata));
+      if (!ndata)
       {
          hypredrv_AllocationFailure("Memory allocation failed");
          return;
       }
-      map->data     = new_data;
-      map->capacity = new_capacity;
+      map->data     = ndata;
+      map->capacity = ncap;
    }
-
-   strncpy(map->data[map->size].name, name, sizeof(map->data[map->size].name) - 1);
-   map->data[map->size].name[sizeof(map->data[map->size].name) - 1] = '\0';
-   map->data[map->size].value                                       = value;
-   map->size++;
+   snprintf(map->data[map->size].name, sizeof(map->data[map->size].name), "%s", name);
+   map->data[map->size++].value = value;
 }
-
-/*-----------------------------------------------------------------------------
- * hypredrv_DofLabelMapLookup
- *-----------------------------------------------------------------------------*/
 
 int
 hypredrv_DofLabelMapLookup(const DofLabelMap *map, const char *name)
 {
-   if (!map || !name)
-   {
-      return -1;
-   }
-
+   if (!map || !name) return -1;
    for (size_t i = 0; i < map->size; i++)
-   {
-      if (!strcmp(map->data[i].name, name))
-      {
-         return map->data[i].value;
-      }
-   }
+      if (!strcmp(map->data[i].name, name)) return map->data[i].value;
    return -1;
 }
-
-/*-----------------------------------------------------------------------------
- * hypredrv_DofLabelMapDestroy
- *-----------------------------------------------------------------------------*/
 
 void
 hypredrv_DofLabelMapDestroy(DofLabelMap **map_ptr)
 {
-   if (!map_ptr || !*map_ptr)
-   {
-      return;
-   }
+   if (!map_ptr || !*map_ptr) return;
    free((*map_ptr)->data);
    free(*map_ptr);
    *map_ptr = NULL;

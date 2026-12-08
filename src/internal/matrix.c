@@ -11,9 +11,38 @@
 #include "HYPRE_IJ_mv.h"
 #include "HYPRE_parcsr_mv.h"
 #include "_hypre_IJ_mv.h"
-#include "_hypre_utilities.h" // for hypre_TAlloc, hypre_TMemcpy, hypre_TFree
+#include "_hypre_utilities.h"
 #include "internal/linsys.h"
 #include "internal/utils.h"
+
+#define MAT_FAIL(...) \
+   (hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY, __VA_ARGS__), false)
+
+enum
+{
+   IJMATRIX_MAX_PART_NNZ   = 200u * 1000u * 1000u,
+   IJMATRIX_MAX_PART_NROWS = 200u * 1000u * 1000u
+};
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert((size_t)IJMATRIX_MAX_PART_NNZ <= SIZE_MAX / sizeof(HYPRE_BigInt), "nnz");
+_Static_assert((size_t)IJMATRIX_MAX_PART_NNZ <= SIZE_MAX / sizeof(HYPRE_Complex), "vals");
+_Static_assert((size_t)IJMATRIX_MAX_PART_NROWS <= SIZE_MAX / sizeof(HYPRE_Int), "nrows");
+_Static_assert((HYPRE_BigInt)-1 < 0, "signed HYPRE_BigInt");
+_Static_assert(sizeof(HYPRE_BigInt) == sizeof(uint32_t) ||
+                  sizeof(HYPRE_BigInt) == sizeof(uint64_t),
+               "HYPRE_BigInt width");
+#else
+typedef char hypredrv_matrix_signed_bigint[((HYPRE_BigInt)-1 < 0) ? 1 : -1];
+#endif
+
+HYPRE_ParCSRMatrix
+hypredrv_IJMatrixParCSR(HYPRE_IJMatrix mat)
+{
+   void *obj = NULL;
+   return (mat && HYPRE_IJMatrixGetObject(mat, &obj) == 0) ? (HYPRE_ParCSRMatrix)obj
+                                                           : NULL;
+}
 
 uint32_t
 hypredrv_IJMatrixValidate(HYPRE_IJMatrix matrix, const char *operation)
@@ -25,203 +54,56 @@ hypredrv_IJMatrixValidate(HYPRE_IJMatrix matrix, const char *operation)
       code = HYPRE_IJMatrixGetObjectType(matrix, &type);
       if (!code) code = HYPRE_IJMatrixGetObject(matrix, &object);
    }
-   if (code)
-   {
-      return hypredrv_RecordHypreError(operation, code);
-   }
+   if (code) return hypredrv_RecordHypreError(operation, code);
    if (!matrix || type != HYPRE_PARCSR || !object ||
        !hypre_IJMatrixAssembleFlag((hypre_IJMatrix *)matrix))
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("%s: matrix must be an assembled ParCSR IJMatrix", operation);
-      return ERROR_INVALID_VAL;
-   }
+      return hypredrv_ErrorFail(
+         ERROR_INVALID_VAL, "%s: matrix must be an assembled ParCSR IJMatrix", operation);
    return ERROR_NONE;
 }
 
-enum
+static bool
+IJMatrixValidateEntry(HYPRE_BigInt row, HYPRE_BigInt col, uint64_t n, const char *label)
 {
-   IJMATRIX_MAX_PART_NNZ   = 200u * 1000u * 1000u,
-   IJMATRIX_MAX_PART_NROWS = 200u * 1000u * 1000u,
-};
-
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert((size_t)IJMATRIX_MAX_PART_NNZ <= SIZE_MAX / sizeof(HYPRE_BigInt),
-               "IJ matrix part nnz fits HYPRE_BigInt allocation");
-_Static_assert((size_t)IJMATRIX_MAX_PART_NNZ <= SIZE_MAX / sizeof(HYPRE_Complex),
-               "IJ matrix part nnz fits HYPRE_Complex allocation");
-_Static_assert((size_t)IJMATRIX_MAX_PART_NROWS <= SIZE_MAX / sizeof(HYPRE_Int),
-               "IJ matrix part nrows fits HYPRE_Int allocation");
-_Static_assert((HYPRE_BigInt)-1 < 0,
-               "IJ matrix index validation requires signed HYPRE_BigInt");
-_Static_assert(sizeof(HYPRE_BigInt) == sizeof(uint32_t) ||
-                  sizeof(HYPRE_BigInt) == sizeof(uint64_t),
-               "IJ matrix index widths include HYPRE_BigInt");
-#else
-typedef char
-   hypredrv_matrix_requires_signed_hypre_bigint[((HYPRE_BigInt)-1 < 0) ? 1 : -1];
-#endif
-
-static int
-IJMatrixValidateHeader(const uint64_t *header, const char *filename)
-{
-   if (header[2] != sizeof(float) && header[2] != sizeof(double))
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid coefficient data type size %llu at %s",
-                           (unsigned long long)header[2], filename);
-      return 0;
-   }
-
-   if (header[8] < header[7])
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd(
-         "Invalid matrix row range in %s: row_upper (%llu) < row_lower (%llu)",
-         filename ? filename : "(unknown)", (unsigned long long)header[8],
-         (unsigned long long)header[7]);
-      return 0;
-   }
-
-   if (header[8] - header[7] >= (uint64_t)IJMATRIX_MAX_PART_NROWS)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Matrix row count exceeds per-part limit in %s", filename);
-      return 0;
-   }
-   if (header[6] > (uint64_t)IJMATRIX_MAX_PART_NNZ)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Matrix nnz exceeds per-part limit in %s (%llu entries)",
-                           filename ? filename : "(unknown)",
-                           (unsigned long long)header[6]);
-      return 0;
-   }
-
-   return 1;
+   if ((uint64_t)row < n && (uint64_t)col < n) return true;
+   bool      bad_row = (bool)(row < 0 || (uint64_t)row >= n);
+   long long idx     = bad_row ? (long long)row : (long long)col;
+   return MAT_FAIL("Detected %s matrix %s %lld while reading %s",
+                   idx < 0 ? "negative" : "out-of-bounds", bad_row ? "row" : "column",
+                   idx, label ? label : "(unknown)");
 }
 
-/* Reports why (row, col) is not an entry of an n x n matrix. */
-static void
-IJMatrixReportBadEntry(HYPRE_BigInt row, HYPRE_BigInt col, uint64_t n,
-                       const char *filename)
-{
-   const int       bad_row = (row < 0 || (uint64_t)row >= n);
-   const long long index   = bad_row ? (long long)row : (long long)col;
-
-   hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-   hypredrv_ErrorMsgAdd("Detected %s matrix %s %lld while reading %s",
-                        (index < 0) ? "negative" : "out-of-bounds",
-                        bad_row ? "row" : "column", index,
-                        filename ? filename : "(unknown)");
-}
-
-/* Checks that (row, col) indexes an n x n matrix. A negative index converts
- * to a value >= n, so one unsigned compare per index covers both bounds. */
-static inline int
-IJMatrixValidateEntry(HYPRE_BigInt row, HYPRE_BigInt col, uint64_t n,
-                      const char *filename)
-{
-   if ((uint64_t)row < n && (uint64_t)col < n)
-   {
-      return 1;
-   }
-   IJMatrixReportBadEntry(row, col, n, filename);
-   return 0;
-}
-
-/* Data-type widths accepted for on-disk row/column index arrays (HYPRE_BigInt
- * is one of them). */
-static int
-IJMatrixIndexDtypeIsValid(uint64_t isize)
-{
-   return (isize == sizeof(uint32_t) || isize == sizeof(uint64_t));
-}
-
-/* Tallies one part's entries into the per-local-row diagonal/off-diagonal counts. */
-static int
-IJMatrixCountPartSparsity(const HYPRE_BigInt *h_rows, const HYPRE_BigInt *h_cols,
-                          uint64_t nnz, uint64_t nrows, HYPRE_BigInt ilower,
-                          HYPRE_BigInt iupper, HYPRE_Int *dsizes, HYPRE_Int *osizes,
-                          const char *filename)
-{
-   /* TODO: add threading */
-   for (size_t i = 0; i < nnz; i++)
-   {
-      const HYPRE_BigInt row = h_rows[i];
-      const HYPRE_BigInt col = h_cols[i];
-
-      /* Multipart IJ matrices are created as square matrices in this reader. */
-      if (!IJMatrixValidateEntry(row, col, nrows, filename))
-      {
-         return 0;
-      }
-      if (row < ilower || row > iupper)
-      {
-         /* This row does not belong to the current rank. Skipping it... */
-         continue;
-      }
-
-      if (col >= ilower && col <= iupper)
-      {
-         dsizes[row - ilower]++;
-      }
-      else
-      {
-         osizes[row - ilower]++;
-      }
-   }
-
-   return 1;
-}
-
-/* Converts one index array of `nnz` entries stored with `isize` bytes to
- * HYPRE_BigInt, in place when narrowing or equal (each write lands at or
- * before its read), otherwise into a new array replacing *data. */
-static int
+static bool
 IJMatrixIndexArrayToBigInt(void **data, uint64_t nnz, uint64_t isize)
 {
-   if (isize == sizeof(HYPRE_BigInt) || nnz == 0 || !*data)
-   {
-      return 1;
-   }
-
+   if (isize == sizeof(HYPRE_BigInt) || !nnz || !*data) return true;
    HYPRE_BigInt *dst =
       (isize > sizeof(HYPRE_BigInt))
          ? (HYPRE_BigInt *)*data
          : (HYPRE_BigInt *)hypredrv_Calloc((size_t)nnz, sizeof(HYPRE_BigInt),
                                            "matrix index conversion");
-   if (!dst) /* GCOVR_EXCL_BR_LINE */
+   if (!dst) return false;
+   const uint8_t *src = (const uint8_t *)*data;
+   for (size_t i = 0; i < (size_t)nnz; i++)
    {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-   const unsigned char *src = (const unsigned char *)*data;
-   if (isize == sizeof(uint32_t))
-   {
-      for (size_t i = 0; i < (size_t)nnz; i++)
+      uint64_t v = 0;
+      if (isize == sizeof(uint32_t))
       {
-         uint32_t value = 0;
-         memcpy(&value, src + (i * sizeof(value)), sizeof(value));
-         dst[i] = (HYPRE_BigInt)value;
+         uint32_t v32 = 0;
+         memcpy(&v32, src + (i * sizeof(v32)), sizeof(v32));
+         v = v32;
       }
-   }
-   else
-   {
-      for (size_t i = 0; i < (size_t)nnz; i++)
+      else
       {
-         uint64_t value = 0;
-         memcpy(&value, src + (i * sizeof(value)), sizeof(value));
-         /* Narrowing to a smaller HYPRE_BigInt: reject values it cannot hold
-          * instead of letting them wrap into a valid-looking index. */
-         if ((uint64_t)(HYPRE_BigInt)value != value)
+         memcpy(&v, src + (i * sizeof(v)), sizeof(v));
+         if ((uint64_t)(HYPRE_BigInt)v != v)
          {
-            hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-            hypredrv_ErrorMsgAdd("Matrix index %llu does not fit HYPRE_BigInt",
-                                 (unsigned long long)value);
-            return 0;
+            if ((void *)dst != *data) free(dst);
+            return MAT_FAIL("Matrix index %llu does not fit HYPRE_BigInt",
+                            (unsigned long long)v);
          }
-         dst[i] = (HYPRE_BigInt)value;
       }
+      dst[i] = (HYPRE_BigInt)v;
    }
    if ((void *)dst != *data)
    {
@@ -230,37 +112,20 @@ IJMatrixIndexArrayToBigInt(void **data, uint64_t nnz, uint64_t isize)
    }
    else
    {
-      /* Narrowed in place: give back the unused tail of the buffer. */
       void *shrunk = realloc(*data, (size_t)nnz * sizeof(HYPRE_BigInt));
-      if (shrunk) /* GCOVR_EXCL_BR_LINE */
-      {
-         *data = shrunk;
-      }
+      if (shrunk) *data = shrunk;
    }
-   return 1;
+   return true;
 }
 
-/* Collapses runs of equal consecutive entries of rows[0..nnz) in place and
- * returns the run lengths (NULL on allocation failure), so a host
- * HYPRE_IJMatrixSetValues call gets one row per run instead of one per entry.
- * The latter makes hypre allocate and walk two nnz-long index arrays. */
 static HYPRE_Int *
 IJMatrixRowRuns(HYPRE_BigInt *rows, uint64_t nnz, HYPRE_Int *nruns_ptr)
 {
    size_t nruns = 1;
-
-   for (size_t k = 1; k < (size_t)nnz; k++)
-   {
-      nruns += (rows[k] != rows[k - 1]);
-   }
-
+   for (size_t k = 1; k < (size_t)nnz; k++) nruns += (rows[k] != rows[k - 1]);
    HYPRE_Int *ncols =
       (HYPRE_Int *)hypredrv_Calloc(nruns, sizeof(HYPRE_Int), "matrix row runs");
-   if (!ncols) /* GCOVR_EXCL_BR_LINE */
-   {
-      return NULL; /* GCOVR_EXCL_LINE */
-   }
-
+   if (!ncols) return NULL;
    size_t r = 0;
    ncols[0] = 1;
    for (size_t k = 1; k < (size_t)nnz; k++)
@@ -279,25 +144,6 @@ IJMatrixRowRuns(HYPRE_BigInt *rows, uint64_t nnz, HYPRE_Int *nruns_ptr)
    return ncols;
 }
 
-/* Makes part->rows/cols HYPRE_BigInt arrays (see IJMatrixIndexArrayToBigInt). */
-static int
-IJMatrixIndicesToBigInt(hypredrv_IJMatrixMemPart *part)
-{
-   return IJMatrixIndexArrayToBigInt(&part->rows, part->nnz, part->index_size) &&
-          IJMatrixIndexArrayToBigInt(&part->cols, part->nnz, part->index_size);
-}
-
-/*-----------------------------------------------------------------------------
- * Source-driven IJ matrix builder
- *
- * Parts come from a hypredrv_IJMatrixPartSource one at a time over three
- * passes: metadata (row range), indices (validation, plus host sparsity
- * pre-sizing), then values (inserted through device staging buffers for
- * device matrices). Converted indices are retained between the last two passes
- * within a bounded cache, including ranks that own several parts. Collective
- * over `comm`.
- *-----------------------------------------------------------------------------*/
-
 static void
 IJMatrixMemPartFree(hypredrv_IJMatrixMemPart *part)
 {
@@ -307,293 +153,204 @@ IJMatrixMemPartFree(hypredrv_IJMatrixMemPart *part)
    part->rows = part->cols = part->vals = NULL;
 }
 
-/* Calls the source, guaranteeing the error state is set when it fails (so the
- * collective status checks see every rank-local failure). */
-static int
-IJMatrixSourceLoad(const hypredrv_IJMatrixPartSource *src, uint32_t p, int want,
-                   hypredrv_IJMatrixMemPart *part)
+bool
+hypredrv_PartLoadCheck(int loaded, const char *what, uint32_t p)
 {
-   if (src->load(src->ctx, p, want, part))
-   {
-      return 1;
-   }
-   if (!hypredrv_ErrorCodeActive())
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Could not load matrix part %u", (unsigned)p);
-   }
-   return 0;
+   if (!loaded && !hypredrv_ErrorCodeActive())
+      hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY, "Could not load %s part %u", what,
+                         (unsigned)p);
+   return (bool)loaded;
 }
 
-/* Loads part p and checks it against the metadata from the first pass. */
-static int
+static bool
 IJMatrixLoadPart(const hypredrv_IJMatrixPartSource *src, uint32_t p, int want,
                  const hypredrv_IJMatrixMemPart *meta, hypredrv_IJMatrixMemPart *part)
 {
-   if (!IJMatrixSourceLoad(src, p, want, part))
-   {
-      return 0;
-   }
+   if (!hypredrv_PartLoadCheck(src->load(src->ctx, p, want, part), "matrix", p))
+      return false;
    if (part->nnz != meta->nnz || part->nrows != meta->nrows ||
        part->index_size != meta->index_size || part->value_size != meta->value_size)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Matrix part changed between read passes in %s",
-                           meta->label ? meta->label : "(unknown)");
-      return 0;
-   }
+      return MAT_FAIL("Matrix part changed between read passes in %s",
+                      meta->label ? meta->label : "(unknown)");
    if (part->nnz &&
        (!part->rows || !part->cols || ((want & HYPREDRV_PART_VALUES) && !part->vals)))
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Missing matrix part data at %s",
-                           part->label ? part->label : "(unknown)");
-      return 0;
-   }
-   return 1;
+      return MAT_FAIL("Missing matrix part data at %s",
+                      part->label ? part->label : "(unknown)");
+   return true;
 }
 
 typedef struct
 {
    hypredrv_IJMatrixMemPart *meta;
    size_t                    cached_index_bytes;
-   uint32_t                  nparts;
    uint64_t                  nrows_sum, nrows, nnz_max;
    HYPRE_BigInt              ilower, iupper;
    HYPRE_IJMatrix            mat;
-   HYPRE_Int                *dsizes, *osizes;
+   HYPRE_Int                *sizes;
    HYPRE_BigInt             *d_rows, *d_cols;
    HYPRE_Complex            *d_vals;
+   uint32_t                  nparts;
    HYPRE_MemoryLocation      memory_location;
-   int                       host;
+   bool                      host;
 } IJMatrixSourceBuild;
 
 static void
-IJMatrixSourceScanMetadata(const hypredrv_IJMatrixPartSource *src,
-                           IJMatrixSourceBuild               *build)
+IJMatrixSourceScanMetadata(const hypredrv_IJMatrixPartSource *src, IJMatrixSourceBuild *b)
 {
-   const uint32_t nparts = src->nparts;
-   for (uint32_t p = 0; build->meta && p < nparts && !hypredrv_ErrorCodeActive(); p++)
+   for (uint32_t p = 0; b->meta && p < src->nparts && !hypredrv_ErrorCodeActive(); p++)
    {
-      if (!IJMatrixSourceLoad(src, p, 0, &build->meta[p]))
+      hypredrv_IJMatrixMemPart *m = &b->meta[p];
+      if (!hypredrv_PartLoadCheck(src->load(src->ctx, p, 0, m), "matrix", p)) break;
+      if ((m->index_size != sizeof(uint32_t) && m->index_size != sizeof(uint64_t)) ||
+          (m->value_size != sizeof(float) && m->value_size != sizeof(double) &&
+           m->value_size != sizeof(HYPRE_Real)) ||
+          m->nnz > (uint64_t)IJMATRIX_MAX_PART_NNZ ||
+          m->nrows > (uint64_t)IJMATRIX_MAX_PART_NROWS)
       {
+         hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY,
+                            "Invalid matrix part metadata in %s",
+                            m->label ? m->label : "(unknown)");
          break;
       }
-      if (!IJMatrixIndexDtypeIsValid(build->meta[p].index_size) ||
-          (build->meta[p].value_size != sizeof(float) &&
-           build->meta[p].value_size != sizeof(double) &&
-           build->meta[p].value_size != sizeof(HYPRE_Real)) ||
-          build->meta[p].nnz > (uint64_t)IJMATRIX_MAX_PART_NNZ ||
-          build->meta[p].nrows > (uint64_t)IJMATRIX_MAX_PART_NROWS)
-      {
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd("Invalid matrix part metadata in %s",
-                              build->meta[p].label ? build->meta[p].label : "(unknown)");
-         break;
-      }
-      build->nrows_sum += build->meta[p].nrows;
-      build->nnz_max =
-         (build->meta[p].nnz > build->nnz_max) ? build->meta[p].nnz : build->nnz_max;
+      b->nrows_sum += m->nrows;
+      if (m->nnz > b->nnz_max) b->nnz_max = m->nnz;
    }
 }
 
 static void
-IJMatrixSourceReadIndices(const hypredrv_IJMatrixPartSource *src,
-                          IJMatrixSourceBuild               *build)
+IJMatrixSourceReadIndices(const hypredrv_IJMatrixPartSource *src, IJMatrixSourceBuild *b)
 {
-   const uint32_t nparts = src->nparts;
-   if (build->host)
-   {
-      build->dsizes = (HYPRE_Int *)hypredrv_Calloc(
-         (size_t)build->nrows_sum, sizeof(HYPRE_Int), "matrix sparsity buffers");
-      build->osizes = (HYPRE_Int *)hypredrv_Calloc(
-         (size_t)build->nrows_sum, sizeof(HYPRE_Int), "matrix sparsity buffers");
-   }
-   for (uint32_t p = 0; p < nparts && !hypredrv_ErrorCodeActive(); p++)
+   if (b->host)
+      b->sizes = (HYPRE_Int *)hypredrv_Calloc(
+         2u * (size_t)b->nrows_sum, sizeof(HYPRE_Int), "matrix sparsity buffers");
+   HYPRE_Int *dsizes = b->sizes;
+   HYPRE_Int *osizes = dsizes ? dsizes + (size_t)b->nrows_sum : NULL;
+
+   for (uint32_t p = 0; p < src->nparts && !hypredrv_ErrorCodeActive(); p++)
    {
       hypredrv_IJMatrixMemPart part = {0};
-
-      if (!IJMatrixLoadPart(src, p, HYPREDRV_PART_INDICES, &build->meta[p], &part) ||
-          !IJMatrixIndicesToBigInt(&part))
+      if (!IJMatrixLoadPart(src, p, HYPREDRV_PART_INDICES, &b->meta[p], &part) ||
+          !IJMatrixIndexArrayToBigInt(&part.rows, part.nnz, part.index_size) ||
+          !IJMatrixIndexArrayToBigInt(&part.cols, part.nnz, part.index_size))
       {
          IJMatrixMemPartFree(&part);
          break;
       }
       const HYPRE_BigInt *rows = (const HYPRE_BigInt *)part.rows;
       const HYPRE_BigInt *cols = (const HYPRE_BigInt *)part.cols;
-      if (build->host)
+      for (size_t k = 0; k < (size_t)part.nnz; k++)
       {
-         (void)IJMatrixCountPartSparsity(rows, cols, part.nnz, build->nrows,
-                                         build->ilower, build->iupper, build->dsizes,
-                                         build->osizes, part.label);
+         if (!IJMatrixValidateEntry(rows[k], cols[k], b->nrows, part.label)) break;
+         if (b->host && rows[k] >= b->ilower && rows[k] <= b->iupper)
+            ((cols[k] >= b->ilower && cols[k] <= b->iupper)
+                ? dsizes
+                : osizes)[rows[k] - b->ilower]++;
       }
-      else
+      size_t index_bytes = (size_t)part.nnz * 2u * sizeof(HYPRE_BigInt);
+      if (index_bytes <= ((size_t)64 * 1024u * 1024u) - b->cached_index_bytes)
       {
-         for (size_t k = 0; k < (size_t)part.nnz; k++)
-         {
-            if (!IJMatrixValidateEntry(rows[k], cols[k], build->nrows, part.label))
-            {
-               break;
-            }
-         }
-      }
-      /* Bound retained storage while avoiding repeated I/O and conversion for
-       * the common multi-part case. A part beyond the budget is read again. */
-      const size_t cache_limit = (size_t)64 * 1024u * 1024u;
-      size_t       index_bytes = (size_t)part.nnz * 2u * sizeof(HYPRE_BigInt);
-      if (index_bytes <= cache_limit - build->cached_index_bytes)
-      {
-         build->meta[p].rows = part.rows;
-         build->meta[p].cols = part.cols;
+         b->meta[p].rows = part.rows;
+         b->meta[p].cols = part.cols;
          part.rows = part.cols = NULL;
-         build->cached_index_bytes += index_bytes;
+         b->cached_index_bytes += index_bytes;
       }
       IJMatrixMemPartFree(&part);
    }
-   if (build->host && !hypredrv_ErrorCodeActive())
-   {
-      HYPRE_SAFE_CALL(
-         HYPRE_IJMatrixSetDiagOffdSizes(build->mat, build->dsizes, build->osizes));
-   }
+   if (b->host && !hypredrv_ErrorCodeActive())
+      HYPRE_SAFE_CALL(HYPRE_IJMatrixSetDiagOffdSizes(b->mat, dsizes, osizes));
 }
 
-/* Inserts a validated part through host row runs or reusable device buffers. */
 static void
-IJMatrixSourceInsertPart(IJMatrixSourceBuild *build, const hypredrv_IJMatrixMemPart *part,
+IJMatrixSourceInsertPart(IJMatrixSourceBuild *b, const hypredrv_IJMatrixMemPart *part,
                          HYPRE_Complex *vals)
 {
-   HYPRE_BigInt  *rows     = (HYPRE_BigInt *)part->rows;
-   HYPRE_BigInt  *cols     = (HYPRE_BigInt *)part->cols;
-   HYPRE_BigInt  *set_rows = rows, *set_cols = cols;
-   HYPRE_Complex *set_vals = vals;
-#ifdef HYPRE_USING_GPU
-   /* GCOVR_EXCL_START */
-   if (!build->host)
-   {
-      hypre_TMemcpy(build->d_rows, rows, HYPRE_BigInt, part->nnz, HYPRE_MEMORY_DEVICE,
-                    HYPRE_MEMORY_HOST);
-      hypre_TMemcpy(build->d_cols, cols, HYPRE_BigInt, part->nnz, HYPRE_MEMORY_DEVICE,
-                    HYPRE_MEMORY_HOST);
-      hypre_TMemcpy(build->d_vals, vals, HYPRE_Complex, part->nnz, HYPRE_MEMORY_DEVICE,
-                    HYPRE_MEMORY_HOST);
-      set_rows = build->d_rows;
-      set_cols = build->d_cols;
-      set_vals = build->d_vals;
-   }
-   /* GCOVR_EXCL_STOP */
-#endif
-   if (build->host)
+   HYPRE_BigInt *rows = (HYPRE_BigInt *)part->rows, *cols = (HYPRE_BigInt *)part->cols;
+   if (b->host)
    {
       HYPRE_Int  nruns = 0;
       HYPRE_Int *ncols = IJMatrixRowRuns(rows, part->nnz, &nruns);
-      if (ncols)
-      {
-         HYPRE_Int code =
-            HYPRE_IJMatrixSetValues(build->mat, nruns, ncols, rows, cols, vals);
-         free(ncols);
-         hypredrv_RecordHypreError("Set matrix part values", code);
-      }
+      if (!ncols) return;
+      HYPRE_Int code = HYPRE_IJMatrixSetValues(b->mat, nruns, ncols, rows, cols, vals);
+      free(ncols);
+      hypredrv_RecordHypreError("Set matrix part values", code);
+      return;
    }
-   else
-   {
-      HYPRE_SAFE_CALL(HYPRE_IJMatrixSetValues(build->mat, (HYPRE_Int)part->nnz, NULL,
-                                              set_rows, set_cols, set_vals));
-   }
-}
-
-/* Consume retained converted indices, or reload a part outside the cache budget. */
-static int
-IJMatrixSourceLoadValues(const hypredrv_IJMatrixPartSource *src,
-                         IJMatrixSourceBuild *build, uint32_t p, int cached,
-                         hypredrv_IJMatrixMemPart *part)
-{
-   if (cached)
-   {
-      *part               = build->meta[p];
-      build->meta[p].rows = build->meta[p].cols = NULL;
-      return IJMatrixLoadPart(src, p, HYPREDRV_PART_VALUES, &build->meta[p], part);
-   }
-   return IJMatrixLoadPart(src, p, HYPREDRV_PART_INDICES | HYPREDRV_PART_VALUES,
-                           &build->meta[p], part) &&
-          IJMatrixIndicesToBigInt(part);
-}
-
-static void
-IJMatrixSourceReadValues(const hypredrv_IJMatrixPartSource *src,
-                         IJMatrixSourceBuild               *build)
-{
-   const uint32_t nparts = src->nparts;
-   HYPRE_SAFE_CALL(HYPRE_IJMatrixInitialize_v2(build->mat, build->memory_location));
+   HYPRE_BigInt  *set_rows = rows, *set_cols = cols;
+   HYPRE_Complex *set_vals = vals;
 #ifdef HYPRE_USING_GPU
-   if (!build->host)
+   hypre_TMemcpy(b->d_rows, rows, HYPRE_BigInt, part->nnz, HYPRE_MEMORY_DEVICE,
+                 HYPRE_MEMORY_HOST);
+   hypre_TMemcpy(b->d_cols, cols, HYPRE_BigInt, part->nnz, HYPRE_MEMORY_DEVICE,
+                 HYPRE_MEMORY_HOST);
+   hypre_TMemcpy(b->d_vals, vals, HYPRE_Complex, part->nnz, HYPRE_MEMORY_DEVICE,
+                 HYPRE_MEMORY_HOST);
+   set_rows = b->d_rows;
+   set_cols = b->d_cols;
+   set_vals = b->d_vals;
+#endif
+   HYPRE_SAFE_CALL(HYPRE_IJMatrixSetValues(b->mat, (HYPRE_Int)part->nnz, NULL, set_rows,
+                                           set_cols, set_vals));
+}
+
+#ifdef HYPRE_USING_GPU
+static bool
+IJMatrixSourceAllocateDeviceBuffers(IJMatrixSourceBuild *b)
+{
+   if (!b->host)
    {
-      build->d_rows = hypre_TAlloc(HYPRE_BigInt, build->nnz_max, build->memory_location);
-      build->d_cols = hypre_TAlloc(HYPRE_BigInt, build->nnz_max, build->memory_location);
-      build->d_vals = hypre_TAlloc(HYPRE_Complex, build->nnz_max, build->memory_location);
-      if (build->nnz_max && (!build->d_rows || !build->d_cols || !build->d_vals))
+      b->d_rows = hypre_TAlloc(HYPRE_BigInt, b->nnz_max, b->memory_location);
+      b->d_cols = hypre_TAlloc(HYPRE_BigInt, b->nnz_max, b->memory_location);
+      b->d_vals = hypre_TAlloc(HYPRE_Complex, b->nnz_max, b->memory_location);
+      if (b->nnz_max && (!b->d_rows || !b->d_cols || !b->d_vals))
       {
          hypredrv_AllocationFailure("Could not allocate device matrix part buffers");
-         return;
+         return false;
       }
    }
-#endif
-   for (uint32_t p = 0; p < nparts && !hypredrv_ErrorCodeActive(); p++)
-   {
-      hypredrv_IJMatrixMemPart part = {0};
-      int                      ok   = 0;
-
-      int cached = build->meta[p].rows != NULL || build->meta[p].nnz == 0;
-      ok         = IJMatrixSourceLoadValues(src, build, p, cached, &part);
-      if (!ok)
-      {
-         IJMatrixMemPartFree(&part);
-         break;
-      }
-      if (part.nnz == 0)
-      {
-         IJMatrixMemPartFree(&part);
-         continue;
-      }
-
-      HYPRE_BigInt *rows = (HYPRE_BigInt *)part.rows;
-      HYPRE_BigInt *cols = (HYPRE_BigInt *)part.cols;
-      /* Only parts that exceeded the cache budget need validation again. */
-      for (size_t k = 0; !cached && k < (size_t)part.nnz; k++)
-      {
-         if (!IJMatrixValidateEntry(rows[k], cols[k], build->nrows, part.label))
-         {
-            break;
-         }
-      }
-      if (!hypredrv_ErrorCodeActive() &&
-          hypredrv_ConvertCoefficients(&part.vals, part.value_size, part.nnz, "matrix",
-                                       part.label))
-      {
-         IJMatrixSourceInsertPart(build, &part, part.vals);
-      }
-      IJMatrixMemPartFree(&part);
-   }
+   return true;
 }
+#endif
 
 static void
-IJMatrixSourceBuildFree(IJMatrixSourceBuild *build)
+IJMatrixSourceReadValues(const hypredrv_IJMatrixPartSource *src, IJMatrixSourceBuild *b)
 {
+   HYPRE_SAFE_CALL(HYPRE_IJMatrixInitialize_v2(b->mat, b->memory_location));
 #ifdef HYPRE_USING_GPU
-   hypre_TFree(build->d_rows, build->memory_location);
-   hypre_TFree(build->d_cols, build->memory_location);
-   hypre_TFree(build->d_vals, build->memory_location);
+   if (!IJMatrixSourceAllocateDeviceBuffers(b)) return;
 #endif
-   if (build->mat)
+   for (uint32_t p = 0; p < src->nparts && !hypredrv_ErrorCodeActive(); p++)
    {
-      HYPRE_IJMatrixDestroy(build->mat);
+      hypredrv_IJMatrixMemPart part   = {0};
+      bool                     cached = (bool)(b->meta[p].rows || !b->meta[p].nnz);
+      bool                     ok     = false;
+      if (cached)
+      {
+         part            = b->meta[p];
+         b->meta[p].rows = b->meta[p].cols = NULL;
+         ok = IJMatrixLoadPart(src, p, HYPREDRV_PART_VALUES, &b->meta[p], &part);
+      }
+      else
+      {
+         ok =
+            (bool)(IJMatrixLoadPart(src, p, HYPREDRV_PART_INDICES | HYPREDRV_PART_VALUES,
+                                    &b->meta[p], &part) &&
+                   IJMatrixIndexArrayToBigInt(&part.rows, part.nnz, part.index_size) &&
+                   IJMatrixIndexArrayToBigInt(&part.cols, part.nnz, part.index_size));
+      }
+      if (ok && part.nnz)
+      {
+         const HYPRE_BigInt *rows = (const HYPRE_BigInt *)part.rows;
+         const HYPRE_BigInt *cols = (const HYPRE_BigInt *)part.cols;
+         for (size_t k = 0; !cached && k < (size_t)part.nnz; k++)
+            if (!IJMatrixValidateEntry(rows[k], cols[k], b->nrows, part.label)) break;
+         if (!hypredrv_ErrorCodeActive() &&
+             hypredrv_ConvertCoefficients(&part.vals, part.value_size, part.nnz, "matrix",
+                                          part.label))
+            IJMatrixSourceInsertPart(b, &part, (HYPRE_Complex *)part.vals);
+      }
+      IJMatrixMemPartFree(&part);
+      if (!ok) break;
    }
-   for (uint32_t p = 0; build->meta && p < build->nparts; p++)
-   {
-      IJMatrixMemPartFree(&build->meta[p]);
-   }
-   free(build->meta);
-   free(build->dsizes);
-   free(build->osizes);
 }
 
 void
@@ -601,66 +358,70 @@ hypredrv_IJMatrixBuildFromSource(MPI_Comm comm, const hypredrv_IJMatrixPartSourc
                                  HYPRE_MemoryLocation memory_location,
                                  HYPRE_IJMatrix      *mat_ptr)
 {
-   IJMatrixSourceBuild build  = {0};
-   const uint32_t      nparts = src->nparts;
-
+   IJMatrixSourceBuild b = {.nparts          = src->nparts,
+                            .memory_location = memory_location,
+                            .host = (bool)(memory_location == HYPRE_MEMORY_HOST)};
    *mat_ptr              = NULL;
-   build.nparts          = nparts;
-   build.memory_location = memory_location;
-   build.host            = (memory_location == HYPRE_MEMORY_HOST);
+   b.meta = (hypredrv_IJMatrixMemPart *)hypredrv_Calloc(b.nparts, sizeof(*b.meta),
+                                                        "matrix part metadata");
+   IJMatrixSourceScanMetadata(src, &b);
+   if (!hypredrv_PartRowRange(comm, b.nrows_sum, &b.ilower, &b.iupper)) goto cleanup;
 
-   /* 1) Metadata: validate every part and size the local row range. */
-   build.meta = (hypredrv_IJMatrixMemPart *)hypredrv_Calloc(nparts, sizeof(*build.meta),
-                                                            "matrix part metadata");
-   IJMatrixSourceScanMetadata(src, &build);
-   if (!hypredrv_PartRowRange(comm, build.nrows_sum, &build.ilower, &build.iupper))
-   {
-      goto cleanup;
-   }
-
-   MPI_Allreduce(&build.nrows_sum, &build.nrows, 1, MPI_UINT64_T, MPI_SUM, comm);
-   HYPRE_Int code = HYPRE_IJMatrixCreate(comm, build.ilower, build.iupper, build.ilower,
-                                         build.iupper, &build.mat);
-   if (!code) code = HYPRE_IJMatrixSetObjectType(build.mat, HYPRE_PARCSR);
+   MPI_Allreduce(&b.nrows_sum, &b.nrows, 1, MPI_UINT64_T, MPI_SUM, comm);
+   HYPRE_Int code =
+      HYPRE_IJMatrixCreate(comm, b.ilower, b.iupper, b.ilower, b.iupper, &b.mat);
+   if (!code) code = HYPRE_IJMatrixSetObjectType(b.mat, HYPRE_PARCSR);
    hypredrv_RecordHypreError("Create multipart matrix", code);
 
-   /* 2) Indices: validate entries; host matrices are also pre-sized. */
-   if (!hypredrv_ErrorCodeActive()) IJMatrixSourceReadIndices(src, &build);
-   if (hypredrv_DistributedErrorStateSync(comm))
-   {
-      goto cleanup;
-   }
-
-   /* 3) Values: validate/widen (in place when widths match) and insert. */
-   IJMatrixSourceReadValues(src, &build);
-   if (hypredrv_DistributedErrorStateSync(comm))
-   {
-      goto cleanup;
-   }
-
-   hypredrv_RecordHypreError("Assemble multipart matrix",
-                             HYPRE_IJMatrixAssemble(build.mat));
+   if (!hypredrv_ErrorCodeActive()) IJMatrixSourceReadIndices(src, &b);
    if (hypredrv_DistributedErrorStateSync(comm)) goto cleanup;
-   *mat_ptr  = build.mat;
-   build.mat = NULL;
+
+   IJMatrixSourceReadValues(src, &b);
+   if (hypredrv_DistributedErrorStateSync(comm)) goto cleanup;
+
+   hypredrv_RecordHypreError("Assemble multipart matrix", HYPRE_IJMatrixAssemble(b.mat));
+   if (hypredrv_DistributedErrorStateSync(comm)) goto cleanup;
+   *mat_ptr = b.mat;
+   b.mat    = NULL;
 
 cleanup:
-   IJMatrixSourceBuildFree(&build);
+#ifdef HYPRE_USING_GPU
+   hypre_TFree(b.d_rows, b.memory_location);
+   hypre_TFree(b.d_cols, b.memory_location);
+   hypre_TFree(b.d_vals, b.memory_location);
+#endif
+   if (b.mat) HYPRE_IJMatrixDestroy(b.mat);
+   for (uint32_t p = 0; b.meta && p < b.nparts; p++) IJMatrixMemPartFree(&b.meta[p]);
+   free(b.meta);
+   free(b.sizes);
 }
 
-/*-----------------------------------------------------------------------------
- * Multipart binary files: one part file per stored part,
- * "<prefix>.<partid:05d>.bin" = 11-word header, rows, cols, values.
- *-----------------------------------------------------------------------------*/
+static bool
+IJMatrixValidateHeader(const uint64_t *h, const char *filename)
+{
+   const char *name = filename ? filename : "(unknown)";
+   if (h[2] != sizeof(float) && h[2] != sizeof(double))
+      return MAT_FAIL("Invalid coefficient data type size %llu at %s",
+                      (unsigned long long)h[2], name);
+   if (h[8] < h[7])
+      return MAT_FAIL(
+         "Invalid matrix row range in %s: row_upper (%llu) < row_lower (%llu)", name,
+         (unsigned long long)h[8], (unsigned long long)h[7]);
+   if (h[8] - h[7] >= (uint64_t)IJMATRIX_MAX_PART_NROWS)
+      return MAT_FAIL("Matrix row count exceeds per-part limit in %s", name);
+   if (h[6] > (uint64_t)IJMATRIX_MAX_PART_NNZ)
+      return MAT_FAIL("Matrix nnz exceeds per-part limit in %s (%llu entries)", name,
+                      (unsigned long long)h[6]);
+   return true;
+}
 
 static int
 IJMatrixFileLoad(void *ctx, uint32_t p, int want, hypredrv_IJMatrixMemPart *part)
 {
-   hypredrv_PartFiles *fs = ctx;
+   hypredrv_PartFiles *fs = (hypredrv_PartFiles *)ctx;
    uint64_t            header[11];
    FILE               *fp = hypredrv_PartFileOpen(fs, p, header, 11);
-   int                 ok = fp && IJMatrixValidateHeader(header, fs->filename);
-
+   bool                ok = (bool)(fp && IJMatrixValidateHeader(header, fs->filename));
    if (ok)
    {
       part->nrows      = header[8] - header[7] + 1u;
@@ -669,43 +430,31 @@ IJMatrixFileLoad(void *ctx, uint32_t p, int want, hypredrv_IJMatrixMemPart *part
       part->value_size = header[2];
       part->label      = fs->filename;
    }
-   if (ok && want && !IJMatrixIndexDtypeIsValid(part->index_size))
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid row/col data type size %lld at %s",
-                           (long long)part->index_size, fs->filename);
-      ok = 0;
-   }
+   if (ok && want && part->index_size != sizeof(uint32_t) &&
+       part->index_size != sizeof(uint64_t))
+      ok = MAT_FAIL("Invalid row/col data type size %lld at %s",
+                    (long long)part->index_size, fs->filename);
    if (ok && (want & HYPREDRV_PART_INDICES))
    {
-      /* GCOVR_EXCL_BR_START */
-      ok = hypredrv_PartFileRead(fp, part->nnz, part->index_size, &part->rows,
-                                 "row indices", fs->filename) &&
-           hypredrv_PartFileRead(fp, part->nnz, part->index_size, &part->cols,
-                                 "column indices", fs->filename);
-      /* GCOVR_EXCL_BR_STOP */
+      ok = (bool)(hypredrv_PartFileRead(fp, part->nnz, part->index_size, &part->rows,
+                                        "row indices", fs->filename) &&
+                  hypredrv_PartFileRead(fp, part->nnz, part->index_size, &part->cols,
+                                        "column indices", fs->filename));
    }
    else if (ok && (want & HYPREDRV_PART_VALUES))
    {
-      /* Indices are already in memory: skip them on disk. */
-      uint64_t remaining = 2u * part->nnz * part->index_size;
-      while (ok && remaining)
+      for (uint64_t rem = 2u * part->nnz * part->index_size; ok && rem;)
       {
-         long step = remaining > (uint64_t)LONG_MAX ? LONG_MAX : (long)remaining;
-         ok        = fseek(fp, step, SEEK_CUR) == 0;
-         remaining -= (uint64_t)step;
+         long step = rem > (uint64_t)LONG_MAX ? LONG_MAX : (long)rem;
+         ok        = (bool)(fseek(fp, step, SEEK_CUR) == 0);
+         rem -= (uint64_t)step;
       }
    }
    if (ok && (want & HYPREDRV_PART_VALUES))
-   {
-      ok = hypredrv_PartFileRead(fp, part->nnz, part->value_size, &part->vals,
-                                 "coefficients", fs->filename);
-   }
-   if (fp)
-   {
-      fclose(fp);
-   }
-   return ok;
+      ok = (bool)(hypredrv_PartFileRead(fp, part->nnz, part->value_size, &part->vals,
+                                        "coefficients", fs->filename) != 0);
+   if (fp) fclose(fp);
+   return (int)ok;
 }
 
 void

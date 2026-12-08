@@ -41,6 +41,25 @@ yaml_write_file(const char *dir, const char *name, const char *content)
    fclose(fp);
 }
 
+static YAMLnode *
+yaml_find_by_key(YAMLnode *node, const char *key)
+{
+   if (!strcmp(node->key, key)) return node;
+   YAML_NODE_ITERATE(node, child)
+   {
+      YAMLnode *found = yaml_find_by_key(child, key);
+      if (found) return found;
+   }
+   return NULL;
+}
+
+static char *
+yaml_child_val(YAMLnode *parent, const char *key)
+{
+   YAMLnode *child = hypredrv_YAMLnodeFindChildByKey(parent, key);
+   return child ? child->val : NULL;
+}
+
 static void
 test_YAML_node_and_tree_basics(void)
 {
@@ -72,12 +91,12 @@ test_YAML_node_and_tree_basics(void)
    hypredrv_YAMLnodeAddChild(tree->root, hypredrv_YAMLnodeCreate("child1", "value1", 1));
    hypredrv_YAMLnodeAddChild(tree->root, hypredrv_YAMLnodeCreate("child2", "value2", 1));
 
-   ASSERT_NOT_NULL(hypredrv_YAMLnodeFindByKey(tree->root, "child1"));
-   ASSERT_NULL(hypredrv_YAMLnodeFindByKey(tree->root, "nonexistent"));
+   ASSERT_NOT_NULL(yaml_find_by_key(tree->root, "child1"));
+   ASSERT_NULL(yaml_find_by_key(tree->root, "nonexistent"));
    ASSERT_STREQ(hypredrv_YAMLnodeFindChildByKey(tree->root, "child2")->key, "child2");
    ASSERT_NULL(hypredrv_YAMLnodeFindChildByKey(tree->root, "nonexistent"));
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(tree->root, "child1"), "value1");
-   ASSERT_NULL(hypredrv_YAMLnodeFindChildValueByKey(tree->root, "nonexistent"));
+   ASSERT_STREQ(yaml_child_val(tree->root, "child1"), "value1");
+   ASSERT_NULL(yaml_child_val(tree->root, "nonexistent"));
    hypredrv_YAMLtreeDestroy(&tree);
    ASSERT_NULL(tree);
 
@@ -113,8 +132,8 @@ test_YAMLtreeBuild_structures_and_indents(void)
    YAMLnode *ilu = hypredrv_YAMLnodeFindChildByKey(coarsest, "ilu");
    ASSERT_NOT_NULL(ilu);
    ASSERT_STREQ(ilu->val, "");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(ilu, "type"), "bj-ilut");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(ilu, "droptol"), "1e-4");
+   ASSERT_STREQ(yaml_child_val(ilu, "type"), "bj-ilut");
+   ASSERT_STREQ(yaml_child_val(ilu, "droptol"), "1e-4");
    YAMLnode *k1 = hypredrv_YAMLnodeFindChildByKey(tree->root, "key1");
    YAMLnode *k2 = hypredrv_YAMLnodeFindChildByKey(tree->root, "key2");
    YAMLnode *k3 = hypredrv_YAMLnodeFindChildByKey(tree->root, "key3");
@@ -135,7 +154,7 @@ test_YAMLtreeBuild_structures_and_indents(void)
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       YAMLnode *k = hypredrv_YAMLnodeFindChildByKey(tree->root, "key");
       ASSERT_NOT_NULL(k);
-      ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(k, "child"), "value");
+      ASSERT_STREQ(yaml_child_val(k, "child"), "value");
       hypredrv_YAMLtreeDestroy(&tree);
    }
 
@@ -173,10 +192,10 @@ test_YAMLtreeBuild_structures_and_indents(void)
       hypredrv_YAMLnodeFindChildByKey(tree->root, "preconditioner"), "amg");
    ASSERT_NOT_NULL(amg);
    ASSERT_STREQ(amg->children->key, "-");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(amg->children, "coarsening"), "type"),
                 "hmis");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(amg->children->next, "coarsening"),
                    "type"),
                 "pmis");
@@ -193,18 +212,18 @@ test_YAMLtreeBuild_structures_and_indents(void)
    hypredrv_YAMLtreeBuild(2, flow_yaml, &tree);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    YAMLnode *root = hypredrv_YAMLnodeFindChildByKey(tree->root, "root");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(root, "first"), "one");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(root, "values"), "[1, 2]");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(root, "quoted"), "comma,colon:value");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(root, "display_name"), "MixedCase");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(root, "first"), "one");
+   ASSERT_STREQ(yaml_child_val(root, "values"), "[1, 2]");
+   ASSERT_STREQ(yaml_child_val(root, "quoted"), "comma,colon:value");
+   ASSERT_STREQ(yaml_child_val(root, "display_name"), "MixedCase");
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(root, "nested"), "second"),
                 "two");
    YAMLnode *dash = hypredrv_YAMLnodeFindChildByKey(tree->root, "list")->children;
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(dash, "options"), "mode"),
                 "fast");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(dash->next, "wrapper"), "inner"),
                 "yes");
    hypredrv_YAMLtreeDestroy(&tree);
@@ -332,6 +351,20 @@ test_YAMLtextRead_parsing_and_error_guards(void)
    hypredrv_YAMLtextRead(tmpdir, "more.yml", 0, &base_indent, &len, &text);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_TRUE(len > prelen && strstr(text, "root: 1") != NULL);
+   free(text);
+
+   /* Space-only and indented comment lines are skipped before any indentation check */
+   yaml_write_file(tmpdir, "spaces.yml",
+                   "a:\n   \n  b: 1\n        # deep comment\n   \n  c: 2\n");
+   base_indent = -1;
+   len         = 0;
+   text        = NULL;
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtextRead(tmpdir, "spaces.yml", 0, &base_indent, &len, &text);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(base_indent, 2);
+   ASSERT_NOT_NULL(text);
+   ASSERT_NOT_NULL(strstr(text, "c: 2"));
    free(text);
 
    /* Reader-time indent & tab errors */
@@ -476,10 +509,10 @@ test_YAMLtreeExpandIncludes(void)
    YAMLnode *amg = hypredrv_YAMLnodeFindChildByKey(
       hypredrv_YAMLnodeFindChildByKey(tree->root, "preconditioner"), "amg");
    ASSERT_STREQ(amg->children->key, "-");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(amg->children, "coarsening"), "type"),
                 "hmis");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(amg->children->next, "coarsening"),
                    "type"),
                 "pmis");
@@ -587,13 +620,13 @@ test_YAMLtreeUpdate_overrides_and_errors(void)
    hypredrv_YAMLtreeUpdate(3, full2, tree);
    hypredrv_YAMLtreeUpdate(3, full3, tree);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(tree->root, "foo"), "bar"),
                 "baz");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(tree->root, "x"), "y"),
                 "1");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(
                       hypredrv_YAMLnodeFindChildByKey(tree->root, "block"), "inner"),
                    "leaf"),
@@ -618,7 +651,7 @@ test_YAMLtreeUpdate_overrides_and_errors(void)
    ASSERT_NULL(leaf->mapped_val);
    YAMLnode *foo = hypredrv_YAMLnodeFindChildByKey(tree->root, "foo");
    ASSERT_STREQ(foo->val, "");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(foo, "child"), "99");
+   ASSERT_STREQ(yaml_child_val(foo, "child"), "99");
    hypredrv_YAMLtreeDestroy(&tree);
 
    /* Duplicate leaves, duplicate intermediate sections, and sequence broadcasts */
@@ -668,11 +701,11 @@ test_YAMLtreeUpdate_overrides_and_errors(void)
    ASSERT_STREQ(it2->val, "9");
    ASSERT_STREQ(tk1->val, "new");
    ASSERT_STREQ(tk2->val, "new");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(
+   ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(d2, "foo"), "bar"),
                 "99");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(d1, "print_level"), "8");
-   ASSERT_STREQ(hypredrv_YAMLnodeFindChildValueByKey(d2, "print_level"), "8");
+   ASSERT_STREQ(yaml_child_val(d1, "print_level"), "8");
+   ASSERT_STREQ(yaml_child_val(d2, "print_level"), "8");
    hypredrv_YAMLtreeDestroy(&tree);
 }
 
@@ -699,13 +732,6 @@ stub_keys_without_type(void)
    return STR_ARRAY_CREATE(keys);
 }
 
-static StrArray
-stub_keys_only_type(void)
-{
-   static const char *keys[] = {"type"};
-   return STR_ARRAY_CREATE(keys);
-}
-
 static StrIntMapArray
 integer_limit_values(const char *key)
 {
@@ -714,22 +740,7 @@ integer_limit_values(const char *key)
 }
 
 static void
-stub_schema_count(void *args, YAMLnode *node)
-{
-   (void)node;
-   (*(int *)args)++;
-}
-
-static void
-inspect_borrowed_flat_key(void *args, YAMLnode *node)
-{
-   const char *borrowed = *(const char **)args;
-   ASSERT_STREQ(borrowed, "original-configuration-key");
-   ASSERT_STREQ(node->key, "type");
-}
-
-static void
-test_YAML_schema_validation_and_set_args_generic(void)
+test_YAML_schema_validation(void)
 {
    /* Integer limit mapping (INT_MIN / INT_MAX) */
    const char *names[]  = {"minimum", "maximum"};
@@ -745,9 +756,7 @@ test_YAML_schema_validation_and_set_args_generic(void)
          hypredrv_YAMLnodeValidateSchema(n, stub_schema_keys(), integer_limit_values);
          ASSERT_EQ(n->valid, YAML_NODE_VALID);
          ASSERT_STREQ(n->mapped_val, expected);
-         int out = 0;
-         hypredrv_FieldTypeIntSet(&out, n);
-         ASSERT_EQ(out, values[i]);
+         ASSERT_EQ(atoi(n->mapped_val), values[i]);
          hypredrv_YAMLnodeDestroy(n);
       }
    }
@@ -785,75 +794,6 @@ test_YAML_schema_validation_and_set_args_generic(void)
    ASSERT_EQ(n->valid, YAML_NODE_INVALID_KEY);
    ASSERT_EQ(n->avail_keys.size, 3);
    hypredrv_YAMLnodeDestroy(n);
-
-   /* YAMLSetArgsGeneric: NULL parent, borrowed flat key, invalid flat, matched fields */
-   static const FieldOffsetMap count_fields[] = {
-      {"solver", 0, sizeof(int), stub_schema_count},
-      {"k_empty", 0, sizeof(int), stub_schema_count},
-      {"type", 0, sizeof(int), stub_schema_count},
-   };
-   int calls = 0;
-   hypredrv_YAMLSetArgsGeneric(&calls, NULL, stub_schema_keys(), stub_schema_vals,
-                               count_fields, NULL);
-   ASSERT_EQ(calls, 0);
-
-   n                    = hypredrv_YAMLnodeCreate("original-configuration-key", "on", 0);
-   const char *borrowed = n->key;
-   const FieldOffsetMap bfield = {"type", 0, sizeof(borrowed), inspect_borrowed_flat_key};
-   ASSERT_TRUE(hypredrv_YAMLSetArgsGeneric(&borrowed, n, stub_keys_only_type(),
-                                           stub_schema_vals, &bfield, NULL));
-   ASSERT_PTR_EQ(n->key, borrowed);
-   hypredrv_YAMLnodeDestroy(n);
-
-   n     = hypredrv_YAMLnodeCreate("mypre", "bogus", 0);
-   calls = 0;
-   hypredrv_YAMLSetArgsGeneric(&calls, n, stub_keys_only_type(), stub_schema_vals,
-                               &count_fields[2], NULL);
-   ASSERT_EQ(n->valid, YAML_NODE_INVALID_VAL);
-   ASSERT_EQ(calls, 0);
-   ASSERT_EQ(n->avail_vals.size, 2);
-   ASSERT_STREQ(n->key, "mypre");
-   hypredrv_YAMLnodeDestroy(n);
-
-   typedef struct
-   {
-      int  solver;
-      char k_empty[MAX_FILENAME_LENGTH];
-      int  type;
-   } SchemaFixture;
-   const FieldOffsetMap fields[] = {
-      FIELD_OFFSET_MAP_ENTRY(SchemaFixture, solver, hypredrv_FieldTypeIntSet),
-      FIELD_OFFSET_MAP_ENTRY(SchemaFixture, k_empty, hypredrv_FieldTypeStringSet),
-      FIELD_OFFSET_MAP_ENTRY(SchemaFixture, type, hypredrv_FieldTypeIntSet),
-   };
-   SchemaFixture result     = {.solver = -1, .type = -1};
-   YAMLnode     *body       = hypredrv_YAMLnodeCreate("method", "", 0);
-   YAMLnode     *type       = hypredrv_YAMLnodeCreate("type", "off", 1);
-   YAMLnode     *ignored    = hypredrv_YAMLnodeCreate("type", "on", 1);
-   YAMLnode     *text       = hypredrv_YAMLnodeCreate("k_empty", "payload", 1);
-   YAMLnode     *solver     = hypredrv_YAMLnodeCreate("solver", "on", 1);
-   YAMLnode     *bad_value  = hypredrv_YAMLnodeCreate("solver", "bogus", 1);
-   YAMLnode     *bad_key    = hypredrv_YAMLnodeCreate("unknown", "on", 1);
-   YAMLnode     *sequence   = hypredrv_YAMLnodeCreate("-", "on", 1);
-   YAMLnode     *children[] = {type, ignored, text, solver, bad_value, bad_key, sequence};
-   for (size_t i = 0; i < sizeof(children) / sizeof(children[0]); i++)
-      hypredrv_YAMLnodeAddChild(body, children[i]);
-   int ignored_validity = ignored->valid;
-   hypredrv_ErrorStateReset();
-   hypredrv_ErrorCodeSet(ERROR_MISSING_SOLVER);
-   ASSERT_FALSE(hypredrv_YAMLSetArgsGeneric(&result, body, stub_schema_keys(),
-                                            stub_schema_vals, fields, ignored));
-   ASSERT_EQ(result.solver, 1);
-   ASSERT_STREQ(result.k_empty, "payload");
-   ASSERT_EQ(result.type, 0);
-   ASSERT_EQ(ignored->valid, ignored_validity);
-   ASSERT_NULL(ignored->mapped_val);
-   ASSERT_EQ(bad_value->valid, YAML_NODE_INVALID_VAL);
-   ASSERT_EQ(bad_key->valid, YAML_NODE_INVALID_KEY);
-   ASSERT_EQ(sequence->valid, YAML_NODE_VALID);
-   ASSERT_EQ(hypredrv_ErrorCodeGet(), ERROR_MISSING_SOLVER);
-   hypredrv_YAMLnodeDestroy(body);
-   hypredrv_ErrorStateReset();
 }
 
 int
@@ -865,6 +805,6 @@ main(void)
    RUN_TEST(test_YAMLtextRead_parsing_and_error_guards);
    RUN_TEST(test_YAMLtreeExpandIncludes);
    RUN_TEST(test_YAMLtreeUpdate_overrides_and_errors);
-   RUN_TEST(test_YAML_schema_validation_and_set_args_generic);
+   RUN_TEST(test_YAML_schema_validation);
    return 0;
 }

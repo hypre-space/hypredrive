@@ -127,7 +127,6 @@ if(HYPREDRV_ENABLE_ANALYSIS)
         endif()
 
         set(_src_files ${SOURCE_FILES} src/internal/main.c)
-        list(REMOVE_ITEM _src_files src/internal/info.c)
         list(TRANSFORM _src_files PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 
         # Prepare compile commands for clang-tidy
@@ -268,7 +267,6 @@ if(HYPREDRV_ENABLE_ANALYSIS)
         # Paths to ignore (only add _deps when it exists, e.g. when HYPRE was fetched)
         set(CPPCHECK_IGNORE_PATHS
             -i${CMAKE_INSTALL_PREFIX}/include
-            -i${CMAKE_SOURCE_DIR}/src/internal/info.c
         )
         if(EXISTS "${CMAKE_BINARY_DIR}/_deps/hypre-src/src")
             list(APPEND CPPCHECK_IGNORE_PATHS -i${CMAKE_BINARY_DIR}/_deps/hypre-src/src)

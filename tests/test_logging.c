@@ -81,6 +81,8 @@ test_LogRankFromComm_and_env_parsing(void)
       {"  2  ", "stderr", 2},
       {"-5", "stderr", HYPREDRV_LOG_LEVEL_OFF},
       {"99", "stderr", HYPREDRV_LOG_LEVEL_MAX},
+      {"99999999999999999999", "stderr", HYPREDRV_LOG_LEVEL_MAX},
+      {"-99999999999999999999", "stderr", HYPREDRV_LOG_LEVEL_OFF},
       {"1", "std", 1},
       {"1", "stdoutx", 1},
       {"1", "  StdOut  ", 1},
@@ -117,7 +119,7 @@ test_Log_disabled_early_returns_and_name_helpers(void)
    hypredrv_LogInitializeFromEnv();
 
    hypredrv_LogObjectf(3, NULL, "off");
-   hypredrv_LogCommf(2, MPI_COMM_SELF, "n", 0, "should not print");
+   hypredrv_Logf(2, hypredrv_LogRankFromComm(MPI_COMM_SELF), "n", 0, "should not print");
    hypredrv_Logf(2, 0, "n", 0, "should not print");
    reset_log_env();
 
@@ -147,7 +149,7 @@ run_log_emit(void *ctx)
 
    if (c->kind == 0)
    {
-      hypredrv_LogCommf(3, MPI_COMM_SELF, "commobj", 2, "ls branch");
+      HYPREDRV_LOG_COMMF(3, MPI_COMM_SELF, "commobj", 2, "ls branch");
    }
    else if (c->kind == 1)
    {

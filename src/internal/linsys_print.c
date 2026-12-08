@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,11 +18,9 @@
 #ifndef _MSC_VER
 #include <dirent.h>
 #include <strings.h>
-#endif
-#include <sys/stat.h>
-#ifndef _MSC_VER
 #include <unistd.h>
 #endif
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
 #define HYPREDRV_MKDIR(path, mode) _mkdir(path)
@@ -30,7 +29,6 @@
 #define HYPREDRV_MKDIR(path, mode) mkdir(path, mode)
 #define HYPREDRV_RMDIR(path) rmdir(path)
 #endif
-
 #ifdef _MSC_VER
 #define HYPREDRV_STAT_STRUCT struct _stat
 #define HYPREDRV_STAT(path, info) _stat((path), (info))
@@ -40,90 +38,160 @@
 #define HYPREDRV_STAT(path, info) stat((path), (info))
 #define HYPREDRV_STAT_IS_DIR(mode) S_ISDIR(mode)
 #endif
+
 #include "internal/error.h"
 #include "internal/linsys.h"
+#include "internal/utils.h"
 #include "logging.h"
 
-/* Which optional keys the YAML block actually carried; the cross-field rules at
- * the end of parsing depend on presence, not just on the parsed value. */
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define PS(x) PRINT_SYSTEM_##x
+#define PS_IS_THR(b) ((b) >= PS(BASIS_ITERATIONS) && (b) <= PS(BASIS_SOLVE_TIME))
+#define PS_STAGE_NAME(s) ((unsigned)(s) < 3u ? k_stages[s].str : "build")
+#define PS_BASIS_NAME(b) ((unsigned)(b) < 6u ? k_bases[b].str : "unknown")
+#define PS_FAIL(code, ...) (hypredrv_ErrorFail((code), __VA_ARGS__), false)
+#define PS_ALL_ART                                                                    \
+   (PS(ARTIFACT_MATRIX) | PS(ARTIFACT_PRECMAT) | PS(ARTIFACT_RHS) | PS(ARTIFACT_X0) | \
+    PS(ARTIFACT_XREF) | PS(ARTIFACT_SOLUTION) | PS(ARTIFACT_DOFMAP) |                 \
+    PS(ARTIFACT_METADATA))
+
+enum
+{
+   SEEN_EVERY     = 1u << 0,
+   SEEN_IDS       = 1u << 1,
+   SEEN_RANGES    = 1u << 2,
+   SEEN_THRESHOLD = 1u << 3,
+   SEEN_SELECTORS = 1u << 4
+};
+
 typedef struct
 {
-   int every;
-   int ids;
-   int ranges;
-   int threshold;
-   int selectors;
-} PrintSystemSeenKeys;
+   int     basis;
+   uint8_t req_seen, req_stages;
+   bool    is_threshold;
+} PrintTypeSpec;
 
-static const char *PrintSystemStageName(int stage);
-static int         PrintSystemFindMaxDumpIndex(const char *base_dir);
+static const PrintTypeSpec k_type_specs[] = {
+   [PS(TYPE_ALL)]               = {-1, 0, 0, false},
+   [PS(TYPE_EVERY_N_SYSTEMS)]   = {PS(BASIS_LINEAR_SYSTEM), 0, 0, false},
+   [PS(TYPE_EVERY_N_TIMESTEPS)] = {PS(BASIS_TIMESTEP), 0, 0, false},
+   [PS(TYPE_IDS)]               = {PS(BASIS_LINEAR_SYSTEM), SEEN_IDS, 0, false},
+   [PS(TYPE_RANGES)]            = {PS(BASIS_LINEAR_SYSTEM), SEEN_RANGES, 0, false},
+   [PS(TYPE_ITERATIONS_OVER)]   = {PS(BASIS_ITERATIONS), SEEN_THRESHOLD,
+                                   PS(STAGE_APPLY_BIT), true},
+   [PS(TYPE_SETUP_TIME_OVER)]   = {PS(BASIS_SETUP_TIME), SEEN_THRESHOLD,
+                                   PS(STAGE_SETUP_BIT) | PS(STAGE_APPLY_BIT), true},
+   [PS(TYPE_SOLVE_TIME_OVER)]   = {PS(BASIS_SOLVE_TIME), SEEN_THRESHOLD,
+                                   PS(STAGE_APPLY_BIT), true},
+   [PS(TYPE_SELECTORS)]         = {-1, SEEN_SELECTORS, 0, false}};
+
+#define M(s, v) {s, v}
+static const StrIntMap k_types[]  = {M("all", PS(TYPE_ALL)),
+                                     M("every_n_systems", PS(TYPE_EVERY_N_SYSTEMS)),
+                                     M("every_n_timesteps", PS(TYPE_EVERY_N_TIMESTEPS)),
+                                     M("ids", PS(TYPE_IDS)),
+                                     M("ranges", PS(TYPE_RANGES)),
+                                     M("iterations_over", PS(TYPE_ITERATIONS_OVER)),
+                                     M("setup_time_over", PS(TYPE_SETUP_TIME_OVER)),
+                                     M("solve_time_over", PS(TYPE_SOLVE_TIME_OVER)),
+                                     M("selectors", PS(TYPE_SELECTORS))};
+static const StrIntMap k_stages[] = {
+   M("build", PS(STAGE_BUILD_BIT)), M("setup", PS(STAGE_SETUP_BIT)),
+   M("apply", PS(STAGE_APPLY_BIT)),
+   M("all", PS(STAGE_BUILD_BIT) | PS(STAGE_SETUP_BIT) | PS(STAGE_APPLY_BIT))};
+static const StrIntMap k_artifacts[] = {M("matrix", PS(ARTIFACT_MATRIX)),
+                                        M("precmat", PS(ARTIFACT_PRECMAT)),
+                                        M("rhs", PS(ARTIFACT_RHS)),
+                                        M("x0", PS(ARTIFACT_X0)),
+                                        M("xref", PS(ARTIFACT_XREF)),
+                                        M("solution", PS(ARTIFACT_SOLUTION)),
+                                        M("dofmap", PS(ARTIFACT_DOFMAP)),
+                                        M("metadata", PS(ARTIFACT_METADATA)),
+                                        M("all", PS_ALL_ART)};
+static const StrIntMap k_bases[]     = {M("linear_system", PS(BASIS_LINEAR_SYSTEM)),
+                                        M("timestep", PS(BASIS_TIMESTEP)),
+                                        M("level", PS(BASIS_LEVEL)),
+                                        M("iterations", PS(BASIS_ITERATIONS)),
+                                        M("setup_time", PS(BASIS_SETUP_TIME)),
+                                        M("solve_time", PS(BASIS_SOLVE_TIME)),
+                                        M("ids", PS(BASIS_LINEAR_SYSTEM))};
+#undef M
+
+static const char *k_print_keys[] = {
+   "enabled", "overwrite", "type",   "stage",     "output_dir", "artifacts", "selectors",
+   "every",   "ids",       "ranges", "threshold", "basis",      "level"};
+
+typedef enum
+{
+   PK_ENABLED,
+   PK_OVERWRITE,
+   PK_TYPE,
+   PK_STAGE,
+   PK_OUTPUT_DIR,
+   PK_ARTIFACTS,
+   PK_SELECTORS,
+   PK_EVERY,
+   PK_IDS,
+   PK_RANGES,
+   PK_THRESHOLD,
+   PK_BASIS,
+   PK_LEVEL,
+   PK_UNKNOWN
+} PrintKey;
+
+// clang-format off
+StrArray hypredrv_PrintSystemGetValidKeys(void) { return (StrArray){k_print_keys, 11}; }
+StrArray hypredrv_PrintSystemSelectorGetValidKeys(void) { return (StrArray){k_print_keys + 7, 6}; }
+// clang-format on
+
+#define KM(k, a, n) {(k), (a), (n)}
+StrIntMapArray
+hypredrv_PrintSystemGetValidValues(const char *key)
+{
+   static const struct
+   {
+      const char      *key;
+      const StrIntMap *map;
+      size_t           size;
+   } k_maps[] = {KM("enabled", NULL, 0),
+                 KM("overwrite", NULL, 0),
+                 KM("type", k_types, ARRAY_SIZE(k_types)),
+                 KM("stage", k_stages, ARRAY_SIZE(k_stages)),
+                 KM("artifacts", k_artifacts, ARRAY_SIZE(k_artifacts)),
+                 KM("basis", k_bases, 6)};
+   for (size_t i = 0; key && i < ARRAY_SIZE(k_maps); i++)
+      if (!strcmp(key, k_maps[i].key))
+         return k_maps[i].map ? (StrIntMapArray){k_maps[i].map, k_maps[i].size}
+                              : STR_INT_MAP_ARRAY_CREATE_ON_OFF();
+   return STR_INT_MAP_ARRAY_VOID();
+}
+#undef KM
 
 void
 hypredrv_PrintSystemSetDefaultArgs(PrintSystem_args *args)
 {
-   if (!args)
-   {
-      return;
-   }
-
-   args->enabled    = 0;
-   args->type       = PRINT_SYSTEM_TYPE_ALL;
-   args->stage_mask = PRINT_SYSTEM_STAGE_BUILD_BIT;
-   args->artifacts  = PRINT_SYSTEM_ARTIFACT_MATRIX | PRINT_SYSTEM_ARTIFACT_RHS |
-                     PRINT_SYSTEM_ARTIFACT_DOFMAP;
+   if (!args) return;
+   *args = (PrintSystem_args){.type       = PS(TYPE_ALL),
+                              .stage_mask = PS(STAGE_BUILD_BIT),
+                              .artifacts  = PS(ARTIFACT_MATRIX) | PS(ARTIFACT_RHS) |
+                                           PS(ARTIFACT_DOFMAP),
+                              .selection = {.every = 1}};
    snprintf(args->output_dir, sizeof(args->output_dir), "%s", "hypredrive-data");
-   args->overwrite          = 0;
-   args->next_dump_index    = 0;
-   args->overwrite_prepared = 0;
-
-   args->every       = 1;
-   args->threshold   = 0.0;
-   args->ids         = NULL;
-   args->ranges.data = NULL;
-   args->ranges.size = 0;
-
-   args->selectors     = NULL;
-   args->num_selectors = 0;
 }
 
 static void
-PrintSystemRangeArrayDestroy(IntRangeArray *ranges)
+SelectionDestroy(PrintSystemSelection *sel)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (!ranges) /* GCOVR_EXCL_BR_STOP */
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-
-   free(ranges->data);
-   ranges->data = NULL;
-   ranges->size = 0;
+   hypredrv_IntArrayDestroy(&sel->ids);
+   free(sel->ranges.data);
+   sel->ranges = (IntRangeArray){0};
 }
 
 static void
-PrintSystemSelectorDestroy(DumpSelector_args *selector)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!selector) /* GCOVR_EXCL_BR_STOP */
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-
-   hypredrv_IntArrayDestroy(&selector->ids);
-   PrintSystemRangeArrayDestroy(&selector->ranges);
-   selector->every     = 0;
-   selector->threshold = 0.0;
-   selector->basis     = PRINT_SYSTEM_BASIS_LINEAR_SYSTEM;
-   selector->level     = 0;
-}
-
-static void
-PrintSystemSelectorsDestroy(PrintSystem_args *args)
+SelectorsDestroy(PrintSystem_args *args)
 {
    for (size_t i = 0; args->selectors && i < args->num_selectors; i++)
-   {
-      PrintSystemSelectorDestroy(&args->selectors[i]);
-   }
+      SelectionDestroy(&args->selectors[i].selection);
    free(args->selectors);
    args->selectors     = NULL;
    args->num_selectors = 0;
@@ -132,2451 +200,810 @@ PrintSystemSelectorsDestroy(PrintSystem_args *args)
 void
 hypredrv_PrintSystemDestroyArgs(PrintSystem_args *args)
 {
-   if (!args)
-   {
-      return;
-   }
-
-   hypredrv_IntArrayDestroy(&args->ids);
-   PrintSystemRangeArrayDestroy(&args->ranges);
-   PrintSystemSelectorsDestroy(args);
+   if (!args) return;
+   SelectionDestroy(&args->selection);
+   SelectorsDestroy(args);
 }
 
-typedef struct
+static bool
+LookupNameCI(const StrIntMap *table, size_t count, const char *name, int *out)
 {
-   const char *name;
-   int         value;
-} PrintSystemNameMap;
-
-static const PrintSystemNameMap kPrintSystemTypes[] = {
-   {"all", PRINT_SYSTEM_TYPE_ALL},
-   {"every_n_systems", PRINT_SYSTEM_TYPE_EVERY_N_SYSTEMS},
-   {"every_n_timesteps", PRINT_SYSTEM_TYPE_EVERY_N_TIMESTEPS},
-   {"ids", PRINT_SYSTEM_TYPE_IDS},
-   {"ranges", PRINT_SYSTEM_TYPE_RANGES},
-   {"iterations_over", PRINT_SYSTEM_TYPE_ITERATIONS_OVER},
-   {"setup_time_over", PRINT_SYSTEM_TYPE_SETUP_TIME_OVER},
-   {"solve_time_over", PRINT_SYSTEM_TYPE_SOLVE_TIME_OVER},
-   {"selectors", PRINT_SYSTEM_TYPE_SELECTORS},
-};
-
-static const PrintSystemNameMap kPrintSystemStages[] = {
-   {"build", PRINT_SYSTEM_STAGE_BUILD_BIT},
-   {"setup", PRINT_SYSTEM_STAGE_SETUP_BIT},
-   {"apply", PRINT_SYSTEM_STAGE_APPLY_BIT},
-   {"all", PRINT_SYSTEM_STAGE_BUILD_BIT | PRINT_SYSTEM_STAGE_SETUP_BIT |
-              PRINT_SYSTEM_STAGE_APPLY_BIT},
-};
-
-static const PrintSystemNameMap kPrintSystemArtifacts[] = {
-   {"matrix", PRINT_SYSTEM_ARTIFACT_MATRIX},
-   {"precmat", PRINT_SYSTEM_ARTIFACT_PRECMAT},
-   {"rhs", PRINT_SYSTEM_ARTIFACT_RHS},
-   {"x0", PRINT_SYSTEM_ARTIFACT_X0},
-   {"xref", PRINT_SYSTEM_ARTIFACT_XREF},
-   {"solution", PRINT_SYSTEM_ARTIFACT_SOLUTION},
-   {"dofmap", PRINT_SYSTEM_ARTIFACT_DOFMAP},
-   {"metadata", PRINT_SYSTEM_ARTIFACT_METADATA},
-   {"all", PRINT_SYSTEM_ARTIFACT_MATRIX | PRINT_SYSTEM_ARTIFACT_PRECMAT |
-              PRINT_SYSTEM_ARTIFACT_RHS | PRINT_SYSTEM_ARTIFACT_X0 |
-              PRINT_SYSTEM_ARTIFACT_XREF | PRINT_SYSTEM_ARTIFACT_SOLUTION |
-              PRINT_SYSTEM_ARTIFACT_DOFMAP | PRINT_SYSTEM_ARTIFACT_METADATA},
-};
-
-static const PrintSystemNameMap kPrintSystemBases[] = {
-   {"ids", PRINT_SYSTEM_BASIS_LINEAR_SYSTEM},
-   {"linear_system", PRINT_SYSTEM_BASIS_LINEAR_SYSTEM},
-   {"timestep", PRINT_SYSTEM_BASIS_TIMESTEP},
-   {"level", PRINT_SYSTEM_BASIS_LEVEL},
-   {"iterations", PRINT_SYSTEM_BASIS_ITERATIONS},
-   {"setup_time", PRINT_SYSTEM_BASIS_SETUP_TIME},
-   {"solve_time", PRINT_SYSTEM_BASIS_SOLVE_TIME},
-};
-
-/* Case-insensitive table lookup; returns nonzero and stores the mapped value. */
-static int
-PrintSystemLookupName(const PrintSystemNameMap *table, size_t count, const char *name,
-                      int *value_out)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!name || !value_out) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   for (size_t i = 0; i < count; i++)
-   {
-      if (!strcasecmp(name, table[i].name))
+   for (size_t i = 0; name && i < count; i++)
+      if (!strcasecmp(name, table[i].str))
       {
-         *value_out = table[i].value;
-         return 1;
+         *out = table[i].num;
+         return true;
       }
-   }
-
-   return 0;
+   return false;
 }
 
-static const char *
-PrintSystemLookupValueName(const PrintSystemNameMap *table, size_t count, int value)
+static bool
+ParseOnOff(const char *value, int *out)
 {
-   for (size_t i = 0; i < count; i++)
+   if (value && (value[0] == '0' || value[0] == '1') && !value[1])
    {
-      if (table[i].value == value)
-      {
-         return table[i].name;
-      }
+      *out = value[0] - '0';
+      return true;
    }
-
-   return "unknown";
+   return LookupNameCI(hypredrv_OnOffMapArray.data, hypredrv_OnOffMapArray.size, value,
+                       out);
 }
 
-/* Counts the "-" entries of a YAML sequence node. */
-static size_t
-PrintSystemCountSequenceItems(const YAMLnode *node)
+static bool
+RangeArrayAppend(IntRangeArray *ranges, int begin, int end)
 {
-   size_t count = 0;
-
-   for (const YAMLnode *item = node->children; item != NULL; item = item->next)
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (!strcmp(item->key, "-")) /* GCOVR_EXCL_BR_STOP */
-      {
-         count++;
-      }
-   }
-
-   return count;
+   IntRange *grown =
+      (IntRange *)realloc(ranges->data, (ranges->size + 1) * sizeof(*grown));
+   if (!grown) return PS_FAIL(ERROR_ALLOCATION, "Failed to allocate range list");
+   ranges->data = grown;
+   ranges->data[ranges->size++] =
+      begin <= end ? (IntRange){begin, end} : (IntRange){end, begin};
+   return true;
 }
 
-static int
-PrintSystemParseOnOff(const char *value, int *out)
+#define SKIP_SP(p) ((p) + strspn((p), " \t\r\n\f\v"))
+
+static bool
+ParseRangePair(const char *value, int *begin, int *end)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (!value || !out) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   if (!strcasecmp(value, "on") || !strcasecmp(value, "yes") ||
-       /* GCOVR_EXCL_BR_START */
-       !strcasecmp(value, "true") || !strcmp(value, "1"))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      *out = 1;
-      return 1;
-   }
-   /* GCOVR_EXCL_BR_START */
-   if (!strcasecmp(value, "off") || !strcasecmp(value, "no") ||
-       /* GCOVR_EXCL_BR_STOP */
-       /* GCOVR_EXCL_BR_START */
-       !strcasecmp(value, "false") || !strcmp(value, "0"))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      *out = 0;
-      return 1;
-   }
-
-   return 0;
+   if (!value) return false;
+   const char *p = SKIP_SP(value);
+   char       *e = NULL;
+   if (*p == '[') p++;
+   long a = strtol(p, &e, 10);
+   if (e == p) return false;
+   p = SKIP_SP(e);
+   if (*p != ',' && *p != '-' && *p != ':') return false;
+   p      = SKIP_SP(p + 1);
+   long b = strtol(p, &e, 10);
+   if (e == p) return false;
+   p = SKIP_SP(e);
+   if (*p == ']') p++;
+   if (*SKIP_SP(p) != '\0' || a < INT_MIN || a > INT_MAX || b < INT_MIN || b > INT_MAX)
+      return false;
+   *begin = (int)a;
+   *end   = (int)b;
+   return true;
 }
+#undef SKIP_SP
 
-static int
-PrintSystemRangeArrayAppend(IntRangeArray *ranges, int begin, int end)
+static bool
+ParseIntArrayNode(const YAMLnode *node, IntArray **out)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (!ranges) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   if (begin > end)
-   {
-      int tmp = begin;
-      begin   = end;
-      end     = tmp;
-   }
-
-   IntRange *new_data =
-      (IntRange *)realloc(ranges->data, (ranges->size + 1) * sizeof(IntRange));
-   /* GCOVR_EXCL_BR_START */
-   if (!new_data) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_AllocationFailure("Failed to allocate range list");
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   ranges->data                     = new_data;
-   ranges->data[ranges->size].begin = begin;
-   ranges->data[ranges->size].end   = end;
-   ranges->size++;
-   return 1;
-}
-
-/* Advances past any run of whitespace. */
-static void
-PrintSystemSkipSpaces(const char **p)
-{
-   /* GCOVR_EXCL_BR_START */
-   while (**p && isspace((unsigned char)**p)) /* GCOVR_EXCL_BR_STOP */
-   {
-      (*p)++; /* GCOVR_EXCL_LINE */
-   }
-}
-
-/* Accepts "[a,b]" plus the unbracketed and '-'/':'-separated spellings. The
- * input is only scanned, never modified, so no working copy is needed. */
-static int
-PrintSystemParseRangePair(const char *value, int *begin, int *end)
-{
-   const char *p      = value;
-   char       *endptr = NULL;
-   long        first  = 0;
-   long        second = 0;
-
-   /* GCOVR_EXCL_BR_START */
-   if (!value || !begin || !end) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   PrintSystemSkipSpaces(&p);
-   /* GCOVR_EXCL_BR_START */
-   if (*p == '[') /* GCOVR_EXCL_BR_STOP */
-   {
-      p++;
-   }
-
-   first = strtol(p, &endptr, 10);
-   if (endptr == p)
-   {
-      return 0;
-   }
-   p = endptr;
-   PrintSystemSkipSpaces(&p);
-
-   /* GCOVR_EXCL_BR_START */
-   if (*p != ',' && *p != '-' && *p != ':') /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-   p++;
-   PrintSystemSkipSpaces(&p);
-
-   second = strtol(p, &endptr, 10);
-   /* GCOVR_EXCL_BR_START */
-   if (endptr == p) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-   p = endptr;
-   PrintSystemSkipSpaces(&p);
-
-   if (*p == ']')
-   {
-      p++;
-   }
-   PrintSystemSkipSpaces(&p);
-   if (*p != '\0')
-   {
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (first < INT_MIN || first > INT_MAX || second < INT_MIN || second > INT_MAX)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   *begin = (int)first;
-   *end   = (int)second;
-
-   return 1;
-}
-
-static int
-PrintSystemParseIntArrayNode(const YAMLnode *node, IntArray **out)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!node || !out) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
    hypredrv_IntArrayDestroy(out);
-   if (node->children)
+   if (!node->children)
    {
-      size_t count = PrintSystemCountSequenceItems(node);
-
-      IntArray *ids = hypredrv_IntArrayCreate(count);
-      /* GCOVR_EXCL_BR_START */
-      if (!ids) /* GCOVR_EXCL_BR_STOP */
-      {
-         hypredrv_AllocationFailure("Failed to allocate id list");
-         return 0; /* GCOVR_EXCL_LINE */
-      }
-
-      size_t idx = 0;
-      for (const YAMLnode *item = node->children; item != NULL; item = item->next)
-      {
-         /* GCOVR_EXCL_BR_START */
-         if (strcmp(item->key, "-") != 0) /* GCOVR_EXCL_BR_STOP */
-         {
-            continue; /* GCOVR_EXCL_LINE */
-         }
-
-         int parsed = 0;
-         /* GCOVR_EXCL_BR_START */
-         const char *value = item->mapped_val ? item->mapped_val : item->val;
-         /* GCOVR_EXCL_BR_STOP */
-         if (!hypredrv_ParseInt(value, &parsed))
-         {
-            hypredrv_IntArrayDestroy(&ids);
-            return 0;
-         }
-         ids->data[idx++] = parsed;
-      }
-
-      *out = ids;
-      return 1;
+      const char *val = hypredrv_YAMLnodeValue(node);
+      if (val) hypredrv_StrToIntArray(val, out);
+      return (bool)(*out != NULL);
    }
-
-   /* GCOVR_EXCL_BR_START */
-   const char *value = node->mapped_val ? node->mapped_val : node->val;
-   /* GCOVR_EXCL_BR_STOP */
-   /* GCOVR_EXCL_BR_START */
-   if (!value) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   hypredrv_StrToIntArray(value, out);
-   return (*out != NULL);
+   IntArray *ids = hypredrv_IntArrayCreate(hypredrv_YAMLnodeSequenceSize(node));
+   if (!ids) return PS_FAIL(ERROR_ALLOCATION, "Failed to allocate id list");
+   size_t idx = 0;
+   for (const YAMLnode *it = node->children; it; it = it->next)
+      if (!strcmp(it->key, "-") &&
+          !hypredrv_ParseInt(hypredrv_YAMLnodeValue(it), &ids->data[idx++]))
+      {
+         hypredrv_IntArrayDestroy(&ids);
+         return false;
+      }
+   *out = ids;
+   return true;
 }
 
-static int
-PrintSystemParseRangesNode(const YAMLnode *node, IntRangeArray *ranges)
+static bool
+ParseRangesNode(const YAMLnode *node, IntRangeArray *ranges)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (!node || !ranges) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   PrintSystemRangeArrayDestroy(ranges);
-   if (node->children)
-   {
-      for (const YAMLnode *item = node->children; item != NULL; item = item->next)
-      {
-         /* GCOVR_EXCL_BR_START */
-         if (strcmp(item->key, "-") != 0) /* GCOVR_EXCL_BR_STOP */
-         {
-            continue; /* GCOVR_EXCL_LINE */
-         }
-         /* GCOVR_EXCL_BR_START */
-         const char *value = item->mapped_val ? item->mapped_val : item->val;
-         /* GCOVR_EXCL_BR_STOP */
-         int begin = 0;
-         int end   = 0;
-         if (!PrintSystemParseRangePair(value, &begin, &end))
-         {
-            return 0;
-         }
-         /* GCOVR_EXCL_BR_START */
-         if (!PrintSystemRangeArrayAppend(ranges, begin, end)) /* GCOVR_EXCL_BR_STOP */
-         {
-            return 0; /* GCOVR_EXCL_LINE */
-         }
-      }
-      return ranges->size > 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   const char *value = node->mapped_val ? node->mapped_val : node->val;
-   /* GCOVR_EXCL_BR_STOP */
-   int begin = 0;
-   int end   = 0;
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemParseRangePair(value, &begin, &end)) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   return PrintSystemRangeArrayAppend(ranges, begin, end);
+   free(ranges->data);
+   *ranges   = (IntRangeArray){0};
+   int begin = 0, end = 0;
+   if (!node->children)
+      return (bool)(ParseRangePair(hypredrv_YAMLnodeValue(node), &begin, &end) &&
+                    RangeArrayAppend(ranges, begin, end));
+   for (const YAMLnode *it = node->children; it; it = it->next)
+      if (!strcmp(it->key, "-") &&
+          (!ParseRangePair(hypredrv_YAMLnodeValue(it), &begin, &end) ||
+           !RangeArrayAppend(ranges, begin, end)))
+         return false;
+   return (bool)(ranges->size > 0);
 }
 
-static int
-PrintSystemArtifactBitFromName(const char *token, int *bit_out)
+static bool
+ParseArtifactsNode(const YAMLnode *node, int *out)
 {
-   return PrintSystemLookupName(
-      kPrintSystemArtifacts,
-      sizeof(kPrintSystemArtifacts) / sizeof(kPrintSystemArtifacts[0]), token, bit_out);
-}
-
-static int
-PrintSystemParseArtifactsNode(const YAMLnode *node, int *artifacts_out)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!node || !artifacts_out) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   int artifacts = 0;
+   int artifacts = 0, bit = 0;
    if (node->children)
    {
-      for (const YAMLnode *item = node->children; item != NULL; item = item->next)
+      for (const YAMLnode *it = node->children; it; it = it->next)
       {
-         if (strcmp(item->key, "-") != 0)
-         {
-            continue;
-         }
-         /* GCOVR_EXCL_BR_START */
-         const char *token = item->mapped_val ? item->mapped_val : item->val;
-         /* GCOVR_EXCL_BR_STOP */
-         int bit = 0;
-         /* GCOVR_EXCL_BR_START */
-         if (!PrintSystemArtifactBitFromName(token, &bit)) /* GCOVR_EXCL_BR_STOP */
-         {
-            return 0; /* GCOVR_EXCL_LINE */
-         }
+         if (strcmp(it->key, "-") != 0) continue;
+         if (!LookupNameCI(k_artifacts, ARRAY_SIZE(k_artifacts),
+                           hypredrv_YAMLnodeValue(it), &bit))
+            return false;
          artifacts |= bit;
       }
    }
    else
    {
-      /* GCOVR_EXCL_BR_START */
-      const char *value = node->mapped_val ? node->mapped_val : node->val;
-      /* GCOVR_EXCL_BR_STOP */
-      /* GCOVR_EXCL_BR_START */
-      if (!value) /* GCOVR_EXCL_BR_STOP */
+      const char *p = hypredrv_YAMLnodeValue(node);
+      if (!p) return false;
+      while (*(p += strspn(p, "[], \t")))
       {
-         return 0;
-      }
-
-      char *buffer = strdup(value);
-      /* GCOVR_EXCL_BR_START */
-      if (!buffer) /* GCOVR_EXCL_BR_STOP */
-      {
-         hypredrv_AllocationFailure("Failed to allocate artifact parser buffer");
-         return 0; /* GCOVR_EXCL_LINE */
-      }
-      char       *saveptr = NULL;
-      const char *token   = strtok_r(buffer, "[], ", &saveptr);
-      while (token)
-      {
-         int bit = 0;
-         if (!PrintSystemArtifactBitFromName(token, &bit))
-         {
-            free(buffer);
-            return 0;
-         }
+         size_t len = strcspn(p, "[], \t");
+         char   tok[32];
+         if (len >= sizeof(tok)) return false;
+         snprintf(tok, len + 1, "%s", p);
+         if (!LookupNameCI(k_artifacts, ARRAY_SIZE(k_artifacts), tok, &bit)) return false;
          artifacts |= bit;
-         token = strtok_r(NULL, "[], ", &saveptr);
+         p += len;
       }
-      free(buffer);
    }
-
-   if (!artifacts)
-   {
-      return 0;
-   }
-
-   *artifacts_out = artifacts;
-   return 1;
+   if (!artifacts) return false;
+   *out = artifacts;
+   return true;
 }
 
-static int
-PrintSystemParseBasis(const char *value, int *basis_out)
+static PrintKey
+LookupPrintKey(const char *name)
 {
-   return PrintSystemLookupName(kPrintSystemBases,
-                                sizeof(kPrintSystemBases) / sizeof(kPrintSystemBases[0]),
-                                value, basis_out);
+   for (int i = 0; i < PK_UNKNOWN; i++)
+      if (!strcmp(name, k_print_keys[i])) return (PrintKey)i;
+   return PK_UNKNOWN;
 }
 
-static int
-PrintSystemBasisUsesThreshold(int basis)
+static bool
+ParseSelectionField(PrintSystemSelection *sel, uint8_t *seen, const YAMLnode *node,
+                    PrintKey key)
 {
-   return basis == PRINT_SYSTEM_BASIS_ITERATIONS ||
-          basis == PRINT_SYSTEM_BASIS_SETUP_TIME ||
-          basis == PRINT_SYSTEM_BASIS_SOLVE_TIME;
+   const char *val = hypredrv_YAMLnodeValue(node);
+   bool        ok  = false;
+   if (key == PK_EVERY)
+      ok = (bool)(hypredrv_ParseInt(val, &sel->every) && sel->every > 0);
+   else if (key == PK_IDS)
+      ok = (bool)(ParseIntArrayNode(node, &sel->ids) && sel->ids && sel->ids->size);
+   else if (key == PK_RANGES)
+      ok = (bool)(ParseRangesNode(node, &sel->ranges) && sel->ranges.size);
+   else if (key == PK_THRESHOLD)
+      ok = (bool)(hypredrv_ParseDouble(val, &sel->threshold) && sel->threshold >= 0.0);
+   if (ok) *seen |= (uint8_t)(1u << (unsigned)(key - PK_EVERY));
+   return ok;
 }
 
-static int
-PrintSystemParseLevel(const char *value, int *level)
+static bool
+ParseSelectorNode(const YAMLnode *node, DumpSelector_args *out)
 {
-   /* GCOVR_EXCL_BR_START */
-   return (hypredrv_ParseInt(value, level) &&
-           /* GCOVR_EXCL_BR_STOP */
-           *level >= 0 && *level < STATS_MAX_LEVELS);
-}
-
-/* Applies one key of a selector mapping. Returns zero on an invalid key or
- * value; `seen` records which optional keys were present. */
-static int
-PrintSystemApplySelectorKey(DumpSelector_args *selector_out, const YAMLnode *child,
-                            PrintSystemSeenKeys *seen)
-{
-   /* GCOVR_EXCL_BR_START */
-   const char *value = child->mapped_val ? child->mapped_val : child->val;
-   /* GCOVR_EXCL_BR_STOP */
-
-   if (!strcmp(child->key, "basis"))
+   uint8_t seen = 0;
+   if (!node->children) return false;
+   *out = (DumpSelector_args){.basis = PS(BASIS_LINEAR_SYSTEM)};
+   for (const YAMLnode *c = node->children; c; c = c->next)
    {
-      /* GCOVR_EXCL_BR_START */
-      return PrintSystemParseBasis(value, &selector_out->basis); /* GCOVR_EXCL_BR_STOP */
+      const char *val = hypredrv_YAMLnodeValue(c);
+      PrintKey    key = LookupPrintKey(c->key);
+      bool        ok  = false;
+      if (key == PK_BASIS)
+         ok = LookupNameCI(k_bases, ARRAY_SIZE(k_bases), val, &out->basis);
+      else if (key == PK_LEVEL)
+         ok = (bool)(hypredrv_ParseInt(val, &out->level) &&
+                     (unsigned)out->level < (unsigned)STATS_MAX_LEVELS);
+      else ok = ParseSelectionField(&out->selection, &seen, c, key);
+      if (!ok) return false;
    }
-   if (!strcmp(child->key, "level"))
+   bool has_thr = (bool)((seen & SEEN_THRESHOLD) != 0);
+   bool has_idx = (bool)((seen & (SEEN_EVERY | SEEN_IDS | SEEN_RANGES)) != 0);
+   return (bool)(PS_IS_THR(out->basis) ? (has_thr && !has_idx) : (!has_thr && has_idx));
+}
+
+static bool
+ApplySelectors(PrintSystem_args *args, const YAMLnode *child)
+{
+   size_t count = child->children ? hypredrv_YAMLnodeSequenceSize(child) : 0;
+   if (!count)
+      return PS_FAIL(ERROR_INVALID_VAL,
+                     child->children
+                        ? "linear_system.print_system.selectors cannot be empty"
+                        : "linear_system.print_system.selectors must be a sequence");
+   DumpSelector_args *list =
+      (DumpSelector_args *)hypredrv_Calloc(count, sizeof(*list), "selector list");
+   if (!list) return false;
+   size_t idx = 0;
+   for (YAMLnode *it = child->children; it; it = it->next)
    {
-      return PrintSystemParseLevel(value, &selector_out->level);
-   }
-   if (!strcmp(child->key, "every"))
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (!hypredrv_ParseInt(value, &selector_out->every) ||
-          /* GCOVR_EXCL_BR_STOP */
-          selector_out->every <= 0)
+      if (strcmp(it->key, "-") != 0) continue;
+      if (!ParseSelectorNode(it, &list[idx]))
       {
-         return 0; /* GCOVR_EXCL_LINE */
+         for (size_t j = 0; j <= idx; j++) SelectionDestroy(&list[j].selection);
+         free(list);
+         return PS_FAIL(ERROR_INVALID_VAL,
+                        "Invalid linear_system.print_system.selectors entry at index %d",
+                        (int)idx);
       }
-      seen->every = 1;
-      return 1;
+      it->valid = YAML_NODE_VALID;
+      idx++;
    }
-   if (!strcmp(child->key, "ids"))
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (!PrintSystemParseIntArrayNode(child, &selector_out->ids) ||
-          /* GCOVR_EXCL_BR_STOP */
-          !selector_out->ids || selector_out->ids->size == 0)
-      {
-         return 0; /* GCOVR_EXCL_LINE */
-      }
-      seen->ids = 1;
-      return 1;
-   }
-   /* GCOVR_EXCL_BR_START */
-   if (!strcmp(child->key, "ranges")) /* GCOVR_EXCL_BR_STOP */
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (!PrintSystemParseRangesNode(child,
-                                      &selector_out->ranges) || /* GCOVR_EXCL_LINE */
-          selector_out->ranges.size == 0)                       /* GCOVR_EXCL_LINE */
-      /* GCOVR_EXCL_BR_STOP */
-      {
-         return 0; /* GCOVR_EXCL_LINE */
-      }
-      seen->ranges = 1; /* GCOVR_EXCL_LINE */
-      return 1;         /* GCOVR_EXCL_LINE */
-   }
-   if (!strcmp(child->key, "threshold"))
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (!hypredrv_ParseDouble(value, &selector_out->threshold) ||
-          /* GCOVR_EXCL_BR_STOP */
-          selector_out->threshold < 0.0)
-      {
-         return 0; /* GCOVR_EXCL_LINE */
-      }
-      seen->threshold = 1;
-      return 1;
-   }
-
-   return 0;
+   SelectorsDestroy(args);
+   args->selectors     = list;
+   args->num_selectors = count;
+   return true;
 }
 
-/* A threshold basis is driven purely by its threshold; every other basis needs
- * at least one index-based key and must not carry a threshold. */
-static int
-PrintSystemSelectorKeysConsistent(const DumpSelector_args   *selector_out,
-                                  const PrintSystemSeenKeys *seen)
+static bool
+ApplyChild(PrintSystem_args *args, YAMLnode *child, uint8_t *seen)
 {
-   if (PrintSystemBasisUsesThreshold(selector_out->basis))
+   static const struct
    {
-      /* GCOVR_EXCL_BR_START */
-      return seen->threshold && !seen->every && !seen->ids && !seen->ranges;
-      /* GCOVR_EXCL_BR_STOP */
-   }
-
-   if (seen->threshold)
+      const StrIntMap *map;
+      size_t           size, offset;
+   } k_enums[4] = {
+      {NULL, 0, offsetof(PrintSystem_args, enabled)},
+      {NULL, 0, offsetof(PrintSystem_args, overwrite)},
+      {k_types, ARRAY_SIZE(k_types), offsetof(PrintSystem_args, type)},
+      {k_stages, ARRAY_SIZE(k_stages), offsetof(PrintSystem_args, stage_mask)}};
+   const char *val   = hypredrv_YAMLnodeValue(child);
+   PrintKey    key   = LookupPrintKey(child->key);
+   bool        valid = false;
+   if (key <= PK_STAGE)
    {
-      return 0;
+      int iv = 0;
+      if (k_enums[key].map)
+         valid = LookupNameCI(k_enums[key].map, k_enums[key].size, val, &iv);
+      else valid = ParseOnOff(val, &iv);
+      if (valid) memcpy((char *)args + k_enums[key].offset, &iv, sizeof(iv));
    }
-
-   /* GCOVR_EXCL_BR_START */
-   return (seen->every || seen->ids || seen->ranges); /* GCOVR_EXCL_BR_STOP */
+   else if (key == PK_OUTPUT_DIR)
+   {
+      valid = (bool)(val != NULL);
+      if (valid) snprintf(args->output_dir, sizeof(args->output_dir), "%s", val);
+   }
+   else if (key == PK_ARTIFACTS)
+   {
+      valid = ParseArtifactsNode(child, &args->artifacts);
+   }
+   else if (key == PK_SELECTORS)
+   {
+      if (!ApplySelectors(args, child)) return false;
+      *seen |= SEEN_SELECTORS;
+      valid = true;
+   }
+   else if (key >= PK_EVERY && key <= PK_THRESHOLD)
+   {
+      valid = ParseSelectionField(&args->selection, seen, child, key);
+   }
+   else
+   {
+      return PS_FAIL(ERROR_INVALID_KEY,
+                     "Unknown key under linear_system.print_system: '%s'", child->key);
+   }
+   if (!valid)
+      return PS_FAIL(ERROR_INVALID_VAL, "Invalid linear_system.print_system.%s: '%s'",
+                     child->key, val ? val : "");
+   if (key == PK_IDS || key == PK_RANGES || key == PK_ARTIFACTS)
+      for (YAMLnode *it = child->children; it; it = it->next)
+         if (!strcmp(it->key, "-")) it->valid = YAML_NODE_VALID;
+   child->valid = YAML_NODE_VALID;
+   return true;
 }
 
-static int
-PrintSystemParseSelectorNode(const YAMLnode *node, DumpSelector_args *selector_out)
-{
-   PrintSystemSeenKeys seen = {0, 0, 0, 0, 0};
-
-   /* GCOVR_EXCL_BR_START */
-   if (!node || !selector_out || !node->children) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   selector_out->basis       = PRINT_SYSTEM_BASIS_LINEAR_SYSTEM;
-   selector_out->level       = 0;
-   selector_out->every       = 0;
-   selector_out->threshold   = 0.0;
-   selector_out->ids         = NULL;
-   selector_out->ranges.data = NULL;
-   selector_out->ranges.size = 0;
-
-   for (const YAMLnode *child = node->children; child != NULL; child = child->next)
-   {
-      if (!PrintSystemApplySelectorKey(selector_out, child, &seen))
-      {
-         return 0;
-      }
-   }
-
-   return PrintSystemSelectorKeysConsistent(selector_out, &seen);
-}
-
-/* Marks every "-" item of a sequence node as consumed. */
 static void
-PrintSystemMarkSequenceItemsValid(const YAMLnode *child)
+PrintSystemValidateSelection(PrintSystem_args *args, uint8_t seen)
 {
-   for (YAMLnode *item = child->children; item != NULL; item = item->next)
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (!strcmp(item->key, "-")) /* GCOVR_EXCL_BR_STOP */
-      {
-         item->valid = YAML_NODE_VALID;
-      }
-   }
-}
-
-/* Each key handler below returns nonzero on success, or zero with the error
- * state already populated. */
-
-static int
-PrintSystemApplyOnOffKey(const char *key_name, const char *value, int *field_out)
-{
-   if (!PrintSystemParseOnOff(value, field_out))
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      /* GCOVR_EXCL_BR_START */
-      hypredrv_ErrorMsgAdd("Invalid linear_system.print_system.%s: '%s'", key_name,
-                           /* GCOVR_EXCL_BR_STOP */
-                           value ? value : "");
-      return 0;
-   }
-
-   return 1;
-}
-
-static int
-PrintSystemApplyMappedKey(const char *key_name, const PrintSystemNameMap *table,
-                          size_t count, const char *value, int *field_out)
-{
-   int mapped = 0;
-
-   if (!value)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Missing linear_system.print_system.%s value", key_name);
-      return 0;
-   }
-   if (!PrintSystemLookupName(table, count, value, &mapped))
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Invalid linear_system.print_system.%s: '%s'", key_name,
-                           value);
-      return 0;
-   }
-   *field_out = mapped;
-
-   return 1;
-}
-
-static int
-PrintSystemApplyEnabled(PrintSystem_args *args, const YAMLnode *child, const char *value,
-                        PrintSystemSeenKeys *seen)
-{
-   (void)child;
-   (void)seen;
-   return PrintSystemApplyOnOffKey("enabled", value, &args->enabled);
-}
-
-static int
-PrintSystemApplyType(PrintSystem_args *args, const YAMLnode *child, const char *value,
-                     PrintSystemSeenKeys *seen)
-{
-   (void)child;
-   (void)seen;
-   return PrintSystemApplyMappedKey(
-      "type", kPrintSystemTypes, sizeof(kPrintSystemTypes) / sizeof(kPrintSystemTypes[0]),
-      value, &args->type);
-}
-
-static int
-PrintSystemApplyStage(PrintSystem_args *args, const YAMLnode *child, const char *value,
-                      PrintSystemSeenKeys *seen)
-{
-   (void)child;
-   (void)seen;
-   return PrintSystemApplyMappedKey("stage", kPrintSystemStages,
-                                    sizeof(kPrintSystemStages) /
-                                       sizeof(kPrintSystemStages[0]),
-                                    value, &args->stage_mask);
-}
-
-static int
-PrintSystemApplyArtifacts(PrintSystem_args *args, const YAMLnode *child,
-                          const char *value, PrintSystemSeenKeys *seen)
-{
-   (void)value;
-   (void)seen;
-   if (!PrintSystemParseArtifactsNode(child, &args->artifacts))
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Invalid linear_system.print_system.artifacts");
-      return 0;
-   }
-   PrintSystemMarkSequenceItemsValid(child);
-
-   return 1;
-}
-
-static int
-PrintSystemApplyOutputDir(PrintSystem_args *args, const YAMLnode *child,
-                          const char *value, PrintSystemSeenKeys *seen)
-{
-   (void)child;
-   (void)seen;
-   if (!value)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Missing linear_system.print_system.output_dir value");
-      return 0;
-   }
-   snprintf(args->output_dir, sizeof(args->output_dir), "%s", value);
-
-   return 1;
-}
-
-static int
-PrintSystemApplyOverwrite(PrintSystem_args *args, const YAMLnode *child,
-                          const char *value, PrintSystemSeenKeys *seen)
-{
-   (void)child;
-   (void)seen;
-   return PrintSystemApplyOnOffKey("overwrite", value, &args->overwrite);
-}
-
-static int
-PrintSystemApplyEvery(PrintSystem_args *args, const YAMLnode *child, const char *value,
-                      PrintSystemSeenKeys *seen)
-{
-   (void)child;
-   if (!hypredrv_ParseInt(value, &args->every) || args->every <= 0)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      /* GCOVR_EXCL_BR_START */
-      hypredrv_ErrorMsgAdd("Invalid linear_system.print_system.every: '%s'",
-                           /* GCOVR_EXCL_BR_STOP */
-                           value ? value : "");
-      return 0;
-   }
-   seen->every = 1;
-
-   return 1;
-}
-
-static int
-PrintSystemApplyIds(PrintSystem_args *args, const YAMLnode *child, const char *value,
-                    PrintSystemSeenKeys *seen)
-{
-   (void)value;
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemParseIntArrayNode(child, &args->ids) || !args->ids ||
-       /* GCOVR_EXCL_BR_STOP */
-       /* GCOVR_EXCL_BR_START */
-       args->ids->size == 0)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Invalid linear_system.print_system.ids");
-      return 0;
-   }
-   seen->ids = 1;
-   PrintSystemMarkSequenceItemsValid(child);
-
-   return 1;
-}
-
-static int
-PrintSystemApplyRanges(PrintSystem_args *args, const YAMLnode *child, const char *value,
-                       PrintSystemSeenKeys *seen)
-{
-   (void)value;
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemParseRangesNode(child, &args->ranges) || args->ranges.size == 0)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Invalid linear_system.print_system.ranges");
-      return 0;
-   }
-   seen->ranges = 1;
-   PrintSystemMarkSequenceItemsValid(child);
-
-   return 1;
-}
-
-static int
-PrintSystemApplyThreshold(PrintSystem_args *args, const YAMLnode *child,
-                          const char *value, PrintSystemSeenKeys *seen)
-{
-   (void)child;
-   /* GCOVR_EXCL_BR_START */
-   if (!hypredrv_ParseDouble(value, &args->threshold) || args->threshold < 0.0)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      /* GCOVR_EXCL_BR_START */
-      hypredrv_ErrorMsgAdd("Invalid linear_system.print_system.threshold: '%s'",
-                           /* GCOVR_EXCL_BR_STOP */
-                           value ? value : "");
-      return 0;
-   }
-   seen->threshold = 1;
-
-   return 1;
-}
-
-/* Parses each selector into `selectors`; on failure every entry built so far is
- * destroyed and the array freed. */
-static int
-PrintSystemParseSelectorList(const YAMLnode *child, DumpSelector_args *selectors)
-{
-   size_t selector_idx = 0;
-
-   for (YAMLnode *item = child->children; item != NULL; item = item->next)
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (strcmp(item->key, "-") != 0) /* GCOVR_EXCL_BR_STOP */
-      {
-         continue; /* GCOVR_EXCL_LINE */
-      }
-
-      if (!PrintSystemParseSelectorNode(item, &selectors[selector_idx]))
-      {
-         for (size_t cleanup_idx = 0; cleanup_idx <= selector_idx; cleanup_idx++)
-         {
-            PrintSystemSelectorDestroy(&selectors[cleanup_idx]);
-         }
-         free(selectors);
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-         hypredrv_ErrorMsgAdd(
-            "Invalid linear_system.print_system.selectors entry at index %d",
-            (int)selector_idx);
-         return 0;
-      }
-      item->valid = YAML_NODE_VALID;
-      selector_idx++;
-   }
-
-   return 1;
-}
-
-static int
-PrintSystemApplySelectors(PrintSystem_args *args, const YAMLnode *child,
-                          const char *value, PrintSystemSeenKeys *seen)
-{
-   DumpSelector_args *selectors      = NULL;
-   size_t             selector_count = 0;
-
-   (void)value;
-   if (!child->children)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("linear_system.print_system.selectors must be a sequence");
-      return 0;
-   }
-
-   selector_count = PrintSystemCountSequenceItems(child);
-   /* GCOVR_EXCL_BR_START */
-   if (selector_count == 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("linear_system.print_system.selectors cannot be empty");
-      return 0;
-   }
-
-   selectors = (DumpSelector_args *)calloc(selector_count, sizeof(DumpSelector_args));
-   /* GCOVR_EXCL_BR_START */
-   if (!selectors) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_AllocationFailure("Failed to allocate selector list");
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   if (!PrintSystemParseSelectorList(child, selectors))
-   {
-      return 0;
-   }
-
-   /* A repeated selectors key replaces the earlier list. */
-   PrintSystemSelectorsDestroy(args);
-   args->selectors     = selectors;
-   args->num_selectors = selector_count;
-   seen->selectors     = 1;
-
-   return 1;
-}
-
-typedef struct
-{
-   const char *key;
-   int (*apply)(PrintSystem_args *args, const YAMLnode *child, const char *value,
-                PrintSystemSeenKeys *seen);
-} PrintSystemKeyHandler;
-
-static const PrintSystemKeyHandler kPrintSystemKeys[] = {
-   {"enabled", PrintSystemApplyEnabled},      {"type", PrintSystemApplyType},
-   {"stage", PrintSystemApplyStage},          {"artifacts", PrintSystemApplyArtifacts},
-   {"output_dir", PrintSystemApplyOutputDir}, {"overwrite", PrintSystemApplyOverwrite},
-   {"every", PrintSystemApplyEvery},          {"ids", PrintSystemApplyIds},
-   {"ranges", PrintSystemApplyRanges},        {"threshold", PrintSystemApplyThreshold},
-   {"selectors", PrintSystemApplySelectors},
-};
-
-/* Applies one child node of the print_system mapping. */
-static int
-PrintSystemApplyChild(PrintSystem_args *args, YAMLnode *child, PrintSystemSeenKeys *seen)
-{
-   /* GCOVR_EXCL_BR_START */
-   const char *value = child->mapped_val ? child->mapped_val : child->val;
-   /* GCOVR_EXCL_BR_STOP */
-
-   for (size_t i = 0; i < sizeof(kPrintSystemKeys) / sizeof(kPrintSystemKeys[0]); i++)
-   {
-      if (strcmp(child->key, kPrintSystemKeys[i].key) != 0)
-      {
-         continue;
-      }
-      if (!kPrintSystemKeys[i].apply(args, child, value, seen))
-      {
-         return 0;
-      }
-      child->valid = YAML_NODE_VALID;
-      return 1;
-   }
-
-   hypredrv_ErrorCodeSet(ERROR_INVALID_KEY);
-   hypredrv_ErrorMsgAdd("Unknown key under linear_system.print_system: '%s'", child->key);
-
-   return 0;
-}
-
-/* Threshold-based selection only makes sense once the relevant stage has run. */
-static int
-PrintSystemTypeIsThresholdBased(int type)
-{
-   return (type == PRINT_SYSTEM_TYPE_ITERATIONS_OVER ||
-           type == PRINT_SYSTEM_TYPE_SETUP_TIME_OVER ||
-           type == PRINT_SYSTEM_TYPE_SOLVE_TIME_OVER);
-}
-
-/* Each selection type demands its companion key. `every` has a documented
- * default, so it is filled in rather than demanded. */
-static int
-PrintSystemValidateTypeRequirements(PrintSystem_args          *args,
-                                    const PrintSystemSeenKeys *seen)
-{
-   if (args->type == PRINT_SYSTEM_TYPE_ALL &&
-       /* GCOVR_EXCL_BR_START */
-       (seen->every || seen->ids || seen->ranges || seen->selectors))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd(
-         "linear_system.print_system.type=all cannot be combined with selectors");
-      return 0;
-   }
-   if ((args->type == PRINT_SYSTEM_TYPE_EVERY_N_SYSTEMS ||
-        args->type == PRINT_SYSTEM_TYPE_EVERY_N_TIMESTEPS) &&
-       !seen->every)
-   {
-      args->every = 1;
-   }
-   if (args->type == PRINT_SYSTEM_TYPE_IDS && !seen->ids)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("linear_system.print_system.type=ids requires ids");
-      return 0;
-   }
-   if (args->type == PRINT_SYSTEM_TYPE_RANGES && !seen->ranges)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("linear_system.print_system.type=ranges requires ranges");
-      return 0;
-   }
-   if (PrintSystemTypeIsThresholdBased(args->type) && !seen->threshold)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd(
-         "linear_system.print_system threshold type requires threshold");
-      return 0;
-   }
-   if (args->type == PRINT_SYSTEM_TYPE_SELECTORS && !seen->selectors)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd(
-         "linear_system.print_system.type=selectors requires selectors");
-      return 0;
-   }
-
-   return 1;
-}
-
-/* The mirror rules: a companion key that was supplied is only meaningful for
- * the types that consume it. */
-static int
-PrintSystemValidateKeyApplicability(const PrintSystem_args    *args,
-                                    const PrintSystemSeenKeys *seen)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (args->type != PRINT_SYSTEM_TYPE_SELECTORS && seen->selectors)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd(
-         "linear_system.print_system.selectors requires type=selectors");
-      return 0;
-   }
-   if (!PrintSystemTypeIsThresholdBased(args->type) && seen->threshold)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd(
-         "linear_system.print_system.threshold requires a threshold-based type");
-      return 0;
-   }
-   return 1;
-}
-
-/* Threshold types can only fire once the stage that produces their metric has
- * actually run. */
-static int
-PrintSystemValidateStageMask(const PrintSystem_args *args)
-{
-   if (args->type == PRINT_SYSTEM_TYPE_ITERATIONS_OVER &&
-       (args->stage_mask & PRINT_SYSTEM_STAGE_APPLY_BIT) == 0)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd(
-         "linear_system.print_system.type=iterations_over requires stage apply");
-      return 0;
-   }
-   if (args->type == PRINT_SYSTEM_TYPE_SOLVE_TIME_OVER &&
-       (args->stage_mask & PRINT_SYSTEM_STAGE_APPLY_BIT) == 0)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd(
-         "linear_system.print_system.type=solve_time_over requires stage apply");
-      return 0;
-   }
-   if (args->type == PRINT_SYSTEM_TYPE_SETUP_TIME_OVER &&
-       (args->stage_mask &
-        (PRINT_SYSTEM_STAGE_SETUP_BIT | PRINT_SYSTEM_STAGE_APPLY_BIT)) == 0)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd(
-         "linear_system.print_system.type=setup_time_over requires stage setup or apply");
-      return 0;
-   }
-
-   return 1;
-}
-
-/* Cross-field rules applied once every child key has been parsed. */
-static int
-PrintSystemValidateCombination(PrintSystem_args *args, const PrintSystemSeenKeys *seen)
-{
-   return (PrintSystemValidateTypeRequirements(args, seen) &&
-           PrintSystemValidateKeyApplicability(args, seen) &&
-           PrintSystemValidateStageMask(args));
-}
-
-/* A scalar print_system node is shorthand for the enabled flag alone. */
-static void
-PrintSystemSetArgsFromScalar(PrintSystem_args *args, const YAMLnode *node)
-{
-   /* GCOVR_EXCL_BR_START */
-   const char *value = node->mapped_val ? node->mapped_val : node->val;
-   /* GCOVR_EXCL_BR_STOP */
-
-   /* GCOVR_EXCL_BR_START */
-   if (value && value[0] != '\0') /* GCOVR_EXCL_BR_STOP */
-   {
-      if (!PrintSystemParseOnOff(value, &args->enabled))
-      {
-         hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-         hypredrv_ErrorMsgAdd("Invalid linear_system.print_system value: '%s'", value);
-      }
-   }
+   const PrintTypeSpec *spec = &k_type_specs[args->type];
+   if ((args->type == PS(TYPE_EVERY_N_SYSTEMS) ||
+        args->type == PS(TYPE_EVERY_N_TIMESTEPS)) &&
+       !(seen & SEEN_EVERY))
+      args->selection.every = 1;
+   const char *err = NULL;
+   if (args->type == PS(TYPE_ALL) &&
+       (seen & (SEEN_EVERY | SEEN_IDS | SEEN_RANGES | SEEN_SELECTORS)))
+      err = "type=all cannot be combined with selectors";
+   else if (spec->req_seen && !(seen & spec->req_seen))
+      err = "type requires its companion selection key";
+   else if (args->type != PS(TYPE_SELECTORS) && (seen & SEEN_SELECTORS))
+      err = "selectors requires type=selectors";
+   else if (!spec->is_threshold && (seen & SEEN_THRESHOLD))
+      err = "threshold requires a threshold-based type";
+   else if (spec->req_stages && !(args->stage_mask & spec->req_stages))
+      err = "type requires a compatible stage";
+   if (err) hypredrv_ErrorFail(ERROR_INVALID_VAL, "linear_system.print_system: %s", err);
 }
 
 void
 hypredrv_PrintSystemSetArgs(void *field, YAMLnode *node)
 {
-   PrintSystem_args   *args = (PrintSystem_args *)field;
-   PrintSystemSeenKeys seen = {0};
-
-   if (!args || !node)
-   {
-      return;
-   }
-
+   PrintSystem_args *args = (PrintSystem_args *)field;
+   if (!args || !node) return;
    hypredrv_PrintSystemDestroyArgs(args);
    hypredrv_PrintSystemSetDefaultArgs(args);
-
    if (!node->children)
    {
-      PrintSystemSetArgsFromScalar(args, node);
+      const char *val = hypredrv_YAMLnodeValue(node);
+      if (val && val[0] && !ParseOnOff(val, &args->enabled))
+         hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                            "Invalid linear_system.print_system value: '%s'", val);
       return;
    }
-
-   for (YAMLnode *child = node->children; child != NULL; child = child->next)
-   {
-      if (!PrintSystemApplyChild(args, child, &seen))
-      {
-         return;
-      }
-   }
-
-   (void)PrintSystemValidateCombination(args, &seen);
+   uint8_t seen = 0;
+   for (YAMLnode *c = node->children; c; c = c->next)
+      if (!ApplyChild(args, c, &seen)) return;
+   PrintSystemValidateSelection(args, seen);
 }
 
-/* Allocates the next hypre-data/ls_NNNNN directory by scanning for the highest
- * index already present, and reports its path. Rank 0 picks and creates it and
- * broadcasts the name: ranks scanning on their own could see a directory
- * another rank had just created and move on to the next index, splitting one
- * print across two directories. Collective over comm. */
-static void
-PrintDataNextSeriesDir(MPI_Comm comm, char *run_dir, size_t run_dir_size)
+static bool
+PathJoin(char *dst, size_t dst_size, const char *base, const char *leaf)
 {
-   int myid = 0;
-   MPI_Comm_rank(comm, &myid);
-   if (!myid)
-   {
-      const char          *root = "hypre-data";
-      HYPREDRV_STAT_STRUCT st;
-      if (HYPREDRV_STAT(root, &st) != 0)
-      {
-         (void)HYPREDRV_MKDIR(root, 0775);
-      }
-
-      int max_idx  = PrintSystemFindMaxDumpIndex(root);
-      int next_idx = max_idx + 1;
-      snprintf(run_dir, run_dir_size, "%s/ls_%05d", root, next_idx);
-      /* GCOVR_EXCL_BR_START */
-      if (HYPREDRV_STAT(run_dir, &st) != 0) /* GCOVR_EXCL_BR_STOP */
-      {
-         (void)HYPREDRV_MKDIR(run_dir, 0775);
-      }
-   }
-   MPI_Bcast(run_dir, (int)run_dir_size, MPI_CHAR, 0, comm);
+   size_t blen = strlen(base);
+   int    n    = snprintf(dst, dst_size, "%s%s%s", base,
+                    (blen > 0 && base[blen - 1] != '/') ? "/" : "", leaf);
+   return (bool)(n >= 0 && (size_t)n < dst_size);
 }
 
-/* Writes "<base>.out" into a MAX_FILENAME_LENGTH buffer, truncating `base` so
- * the suffix always fits. */
-static void
-PrintDataOutName(char name[MAX_FILENAME_LENGTH], const char *base)
+static bool
+PathExists(const char *path)
 {
-   (void)snprintf(name, MAX_FILENAME_LENGTH, "%.*s.out",
-                  (int)(MAX_FILENAME_LENGTH - 1 - strlen(".out")), base);
+   HYPREDRV_STAT_STRUCT st;
+   return (bool)(HYPREDRV_STAT(path, &st) == 0);
+}
+
+static bool
+EnsureDir(const char *path)
+{
+   if (!path || !path[0]) return false;
+   char cur[2 * MAX_FILENAME_LENGTH];
+   if (snprintf(cur, sizeof(cur), "%s", path) < 0) return false;
+   for (size_t i = 1, len = strlen(cur); i <= len; i++)
+   {
+      if (cur[i] != '/' && cur[i] != '\0') continue;
+      char saved = cur[i];
+      cur[i]     = '\0';
+      if (cur[0])
+      {
+         HYPREDRV_STAT_STRUCT st;
+         if (HYPREDRV_STAT(cur, &st) != 0)
+         {
+            if (HYPREDRV_MKDIR(cur, 0775) != 0 && errno != EEXIST) return false;
+         }
+         else if (!HYPREDRV_STAT_IS_DIR(st.st_mode))
+         {
+            return false;
+         }
+      }
+      cur[i] = saved;
+   }
+   return true;
+}
+
+typedef enum
+{
+   DIR_WALK_MAX_ID,
+   DIR_WALK_REMOVE
+} DirWalkKind;
+
+typedef struct
+{
+   DirWalkKind kind;
+   union
+   {
+      int         max_id;
+      const char *parent;
+   } u;
+} DirWalk;
+
+static bool RemoveTree(const char *path);
+
+static bool
+DirWalkStep(DirWalk *w, const char *name, bool is_dir)
+{
+   if (w->kind == DIR_WALK_REMOVE)
+   {
+      char child[2 * MAX_FILENAME_LENGTH];
+      return (bool)(PathJoin(child, sizeof(child), w->u.parent, name) &&
+                    RemoveTree(child));
+   }
+   if (is_dir && !strncmp(name, "ls_", 3) && isdigit((unsigned char)name[3]))
+   {
+      char *end = NULL;
+      long  val = strtol(name + 3, &end, 10);
+      if (*end == '\0' && val >= 0 && val <= INT_MAX && (int)val > w->u.max_id)
+         w->u.max_id = (int)val;
+   }
+   return true;
+}
+
+static int
+DirWalkRun(const char *path, DirWalk *w)
+{
+#ifdef _MSC_VER
+   char pattern[2 * MAX_FILENAME_LENGTH];
+   if (!PathJoin(pattern, sizeof(pattern), path, "*")) return -2;
+   struct _finddata_t ent;
+   intptr_t           h = _findfirst(pattern, &ent);
+   if (h == -1L) return -1;
+   bool ok = true;
+   do
+      if (strcmp(ent.name, ".") != 0 && strcmp(ent.name, "..") != 0)
+         ok = DirWalkStep(w, ent.name, (bool)((ent.attrib & _A_SUBDIR) != 0));
+   while (ok && _findnext(h, &ent) == 0);
+   _findclose(h);
+   return ok ? 0 : -2;
+#else
+   DIR *dir = NULL;
+#ifndef _WIN32
+   if (w->kind == DIR_WALK_REMOVE)
+   {
+      int dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      if (dfd < 0) return -1;
+      dir = fdopendir(dfd);
+      if (!dir)
+      {
+         close(dfd);
+         return -2;
+      }
+   }
+   else
+#endif
+   {
+      dir = opendir(path);
+      if (!dir) return -1;
+   }
+   const struct dirent *ent = NULL;
+   bool                 ok  = true;
+   while (ok && (ent = readdir(dir)) != NULL)
+      if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0)
+         ok = DirWalkStep(w, ent->d_name, true);
+   closedir(dir);
+   return ok ? 0 : -2;
+#endif
+}
+
+static int
+FindMaxDumpIndex(const char *base_dir)
+{
+   DirWalk w = {DIR_WALK_MAX_ID, {.max_id = -1}};
+   (void)DirWalkRun(base_dir, &w);
+   return w.u.max_id;
+}
+
+static bool
+RemoveTree(const char *path)
+{
+   if (!path || !path[0]) return false;
+#ifdef _MSC_VER
+   HYPREDRV_STAT_STRUCT st;
+   if (HYPREDRV_STAT(path, &st) != 0) return (bool)(errno == ENOENT);
+   if (!HYPREDRV_STAT_IS_DIR(st.st_mode))
+      return (bool)(remove(path) == 0 || errno == ENOENT);
+#endif
+   DirWalk w  = {DIR_WALK_REMOVE, {.parent = path}};
+   int     rc = DirWalkRun(path, &w);
+   if (rc == -2) return false;
+   if (rc == -1)
+   {
+      if (errno == ENOENT) return true;
+#ifdef _WIN32
+      return (bool)(remove(path) == 0 || errno == ENOENT);
+#else
+      return (bool)(unlink(path) == 0 || errno == ENOENT);
+#endif
+   }
+   return (bool)(HYPREDRV_RMDIR(path) == 0 || errno == ENOENT);
 }
 
 void
 hypredrv_LinearSystemPrintData(MPI_Comm comm, LS_args *args, HYPRE_IJMatrix mat_A,
                                HYPRE_IJVector vec_b, const IntArray *dofmap)
 {
-   const char *A_base =
-      (args && args->matrix_basename[0] != '\0') ? args->matrix_basename : "IJ.out.A";
-   const char *b_base =
-      (args && args->rhs_basename[0] != '\0') ? args->rhs_basename : "IJ.out.b";
-   const char *d_base =
-      (args && args->dofmap_basename[0] != '\0') ? args->dofmap_basename : "dofmap";
-
-   char A_name[MAX_FILENAME_LENGTH];
-   char b_name[MAX_FILENAME_LENGTH];
-   char d_name[MAX_FILENAME_LENGTH];
-
-   PrintDataOutName(A_name, A_base);
-   PrintDataOutName(b_name, b_base);
-   PrintDataOutName(d_name, d_base);
-
-   int use_series_dir = 1;
-   if (args)
+   const char *bases[3] = {
+      (args && args->matrix_basename[0]) ? args->matrix_basename : "IJ.out.A",
+      (args && args->rhs_basename[0]) ? args->rhs_basename : "IJ.out.b",
+      (args && args->dofmap_basename[0]) ? args->dofmap_basename : "dofmap"};
+   bool use_dir = (bool)(!args || (!args->matrix_basename[0] && !args->rhs_basename[0] &&
+                                   !args->dofmap_basename[0]));
+   char run_dir[256] = "";
+   if (use_dir)
    {
-      const int has_mat = args->matrix_basename[0] != '\0';
-      const int has_rhs = args->rhs_basename[0] != '\0';
-      const int has_dmf = args->dofmap_basename[0] != '\0';
-      /* GCOVR_EXCL_BR_START */
-      use_series_dir = !(has_mat || has_rhs || has_dmf);
-      /* GCOVR_EXCL_BR_STOP */
+      int myid = 0;
+      MPI_Comm_rank(comm, &myid);
+      if (!myid)
+      {
+         const char *root = "hypre-data";
+         if (!PathExists(root)) (void)HYPREDRV_MKDIR(root, 0775);
+         snprintf(run_dir, sizeof(run_dir), "%s/ls_%05d", root,
+                  FindMaxDumpIndex(root) + 1);
+         if (!PathExists(run_dir)) (void)HYPREDRV_MKDIR(run_dir, 0775);
+      }
+      MPI_Bcast(run_dir, (int)sizeof(run_dir), MPI_CHAR, 0, comm);
    }
-
-   char A_path[2 * MAX_FILENAME_LENGTH];
-   char b_path[2 * MAX_FILENAME_LENGTH];
-   char d_path[2 * MAX_FILENAME_LENGTH];
-
-   if (use_series_dir)
-   {
-      char run_dir[256];
-
-      PrintDataNextSeriesDir(comm, run_dir, sizeof(run_dir));
-      snprintf(A_path, sizeof(A_path), "%s/%s", run_dir, A_name);
-      snprintf(b_path, sizeof(b_path), "%s/%s", run_dir, b_name);
-      snprintf(d_path, sizeof(d_path), "%s/%s", run_dir, d_name);
-   }
+   const int max_base = (int)(MAX_FILENAME_LENGTH - 1 - strlen(".out"));
+   char      paths[3][2 * MAX_FILENAME_LENGTH];
+   for (int i = 0; i < 3; i++)
+      snprintf(paths[i], sizeof(paths[i]), "%s%s%.*s.out", run_dir, use_dir ? "/" : "",
+               max_base, bases[i]);
+   if (mat_A) HYPRE_IJMatrixPrint(mat_A, paths[0]);
    else
-   {
-      snprintf(A_path, sizeof(A_path), "%s", A_name);
-      snprintf(b_path, sizeof(b_path), "%s", b_name);
-      snprintf(d_path, sizeof(d_path), "%s", d_name);
-   }
-
-   if (mat_A)
-   {
-      HYPRE_IJMatrixPrint(mat_A, A_path);
-   }
-   else
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
-      hypredrv_ErrorMsgAdd("Matrix not set; skipping matrix print.");
-   }
-
-   if (vec_b)
-   {
-      HYPRE_IJVectorPrint(vec_b, b_path);
-   }
-   else
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
-      hypredrv_ErrorMsgAdd("RHS not set; skipping vector print.");
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (dofmap && dofmap->data) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_IntArrayWriteAsciiByRank(comm, dofmap, d_path);
-   }
+      hypredrv_ErrorFail(ERROR_FILE_NOT_FOUND, "Matrix not set; skipping matrix print.");
+   if (vec_b) HYPRE_IJVectorPrint(vec_b, paths[1]);
+   else hypredrv_ErrorFail(ERROR_FILE_NOT_FOUND, "RHS not set; skipping vector print.");
+   if (dofmap && dofmap->data) hypredrv_IntArrayWriteAsciiByRank(comm, dofmap, paths[2]);
 }
 
 static int
-PrintSystemContainsID(const IntArray *ids, int value)
+SelectorBasisValue(const DumpSelector_args *sel, const PrintSystemContext *ctx)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (!ids || !ids->data) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   for (size_t i = 0; i < ids->size; i++)
-   {
-      if (ids->data[i] == value)
-      {
-         return 1;
-      }
-   }
-
-   return 0;
-}
-
-static int
-PrintSystemContainsRange(const IntRangeArray *ranges, int value)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!ranges || !ranges->data) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   for (size_t i = 0; i < ranges->size; i++)
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (value >= ranges->data[i].begin && value <= ranges->data[i].end)
-      /* GCOVR_EXCL_BR_STOP */
-      {
-         return 1;
-      }
-   }
-
-   return 0;
-}
-
-static int
-PrintSystemSelectorBasisValueGet(const DumpSelector_args  *selector,
-                                 const PrintSystemContext *ctx)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!selector || !ctx) /* GCOVR_EXCL_BR_STOP */
-   {
-      return -1; /* GCOVR_EXCL_LINE */
-   }
-
-   if (selector->basis == PRINT_SYSTEM_BASIS_TIMESTEP)
-   {
-      return ctx->timestep_index;
-   }
-   if (selector->basis == PRINT_SYSTEM_BASIS_LEVEL)
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (selector->level < 0 || selector->level >= STATS_MAX_LEVELS)
-      /* GCOVR_EXCL_BR_STOP */
-      {
-         return -1;
-      }
-      return ctx->level_ids[selector->level];
-   }
-
+   if (sel->basis == PS(BASIS_TIMESTEP)) return ctx->timestep_index;
+   if (sel->basis == PS(BASIS_LEVEL))
+      return (unsigned)sel->level < (unsigned)STATS_MAX_LEVELS
+                ? ctx->level_ids[sel->level]
+                : -1;
    return ctx->system_index;
 }
 
 static double
-PrintSystemMetricValueGet(int basis, const PrintSystemContext *ctx)
+MetricValue(int basis, const PrintSystemContext *ctx)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (!ctx) /* GCOVR_EXCL_BR_STOP */
-   {
-      return -1.0; /* GCOVR_EXCL_LINE */
-   }
-
-   if (basis == PRINT_SYSTEM_BASIS_ITERATIONS)
-   {
-      /* GCOVR_EXCL_BR_START */
-      return (ctx->last_iter >= 0) ? (double)ctx->last_iter : -1.0;
-      /* GCOVR_EXCL_BR_STOP */
-   }
-   /* GCOVR_EXCL_BR_START */
-   if (basis == PRINT_SYSTEM_BASIS_SETUP_TIME) /* GCOVR_EXCL_BR_STOP */
-   {
-      return ctx->last_setup_time;
-   }
-   if (basis == PRINT_SYSTEM_BASIS_SOLVE_TIME)
-   {
-      return ctx->last_solve_time;
-   }
-
+   if (basis == PS(BASIS_ITERATIONS))
+      return ctx->last_iter >= 0 ? (double)ctx->last_iter : -1.0;
+   if (basis == PS(BASIS_SETUP_TIME)) return ctx->last_setup_time;
+   if (basis == PS(BASIS_SOLVE_TIME)) return ctx->last_solve_time;
    return -1.0;
 }
 
-static int
-PrintSystemSelectorMatches(const DumpSelector_args  *selector,
-                           const PrintSystemContext *ctx)
+static bool
+SelectorMatches(const DumpSelector_args *sel, const PrintSystemContext *ctx)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (!selector || !ctx) /* GCOVR_EXCL_BR_STOP */
+   if (PS_IS_THR(sel->basis))
    {
-      return 0; /* GCOVR_EXCL_LINE */
+      double m = MetricValue(sel->basis, ctx);
+      return (bool)(m >= 0.0 && m >= sel->selection.threshold);
    }
-
-   if (PrintSystemBasisUsesThreshold(selector->basis))
-   {
-      double metric_value = PrintSystemMetricValueGet(selector->basis, ctx);
-      /* GCOVR_EXCL_BR_START */
-      return metric_value >= 0.0 && metric_value >= selector->threshold;
-      /* GCOVR_EXCL_BR_STOP */
-   }
-
-   int basis_value = PrintSystemSelectorBasisValueGet(selector, ctx);
-   if (basis_value < 0)
-   {
-      return 0;
-   }
-
-   int matched = 0;
-   /* GCOVR_EXCL_BR_START */
-   if (selector->every > 0 && (basis_value % selector->every) == 0)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      matched = 1;
-   }
-   /* GCOVR_EXCL_BR_START */
-   if (!matched && selector->ids && selector->ids->size > 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      matched = PrintSystemContainsID(selector->ids, basis_value); /* GCOVR_EXCL_LINE */
-   }
-   /* GCOVR_EXCL_BR_START */
-   if (!matched && selector->ranges.size > 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      matched =
-         PrintSystemContainsRange(&selector->ranges, basis_value); /* GCOVR_EXCL_LINE */
-   }
-
-   return matched;
+   int val = SelectorBasisValue(sel, ctx);
+   if (val < 0) return false;
+   if ((sel->selection.every > 0 && (val % sel->selection.every) == 0) ||
+       hypredrv_IntArrayEntryExists(sel->selection.ids, val))
+      return true;
+   for (size_t i = 0; sel->selection.ranges.data && i < sel->selection.ranges.size; i++)
+      if (val >= sel->selection.ranges.data[i].begin &&
+          val <= sel->selection.ranges.data[i].end)
+         return true;
+   return false;
 }
 
-static const char *
-PrintSystemTypeName(int type)
+#define DUMP_RET(res, ...) \
+   (hypredrv_FormatReason(reason, reason_size, __VA_ARGS__), (res))
+
+static bool
+ShouldDumpDetailed(const PrintSystem_args *cfg, const PrintSystemContext *ctx,
+                   char *reason, size_t reason_size)
 {
-   return PrintSystemLookupValueName(
-      kPrintSystemTypes, sizeof(kPrintSystemTypes) / sizeof(kPrintSystemTypes[0]), type);
-}
-
-static const char *
-PrintSystemBasisName(int basis)
-{
-   return PrintSystemLookupValueName(
-      kPrintSystemBases, sizeof(kPrintSystemBases) / sizeof(kPrintSystemBases[0]), basis);
-}
-
-static int
-PrintSystemStageEnabled(const PrintSystem_args *cfg, int stage)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!cfg) /* GCOVR_EXCL_BR_STOP */
+   reason[0] = '\0';
+   if (!cfg->enabled) return DUMP_RET(false, "%s", "print_system disabled");
+   if ((unsigned)ctx->stage > (unsigned)PS(STAGE_APPLY) ||
+       !(cfg->stage_mask & (1 << ctx->stage)))
+      return DUMP_RET(false, "stage '%s' not selected", PS_STAGE_NAME(ctx->stage));
+   if ((unsigned)cfg->type > (unsigned)PS(TYPE_SELECTORS))
+      return DUMP_RET(false, "unknown type=%d", cfg->type);
+   if (cfg->type == PS(TYPE_ALL)) return DUMP_RET(true, "%s", "type=all");
+   if (cfg->type == PS(TYPE_SELECTORS))
    {
-      return 0; /* GCOVR_EXCL_LINE */
+      for (size_t i = 0; cfg->selectors && i < cfg->num_selectors; i++)
+      {
+         const DumpSelector_args *sel = &cfg->selectors[i];
+         if (!SelectorMatches(sel, ctx)) continue;
+         if (PS_IS_THR(sel->basis))
+            return DUMP_RET(true,
+                            "selector[%zu] basis=%s metric_value=%.2e threshold=%.2e", i,
+                            PS_BASIS_NAME(sel->basis), MetricValue(sel->basis, ctx),
+                            sel->selection.threshold);
+         return DUMP_RET(true, "selector[%zu] basis=%s level=%d basis_value=%d", i,
+                         PS_BASIS_NAME(sel->basis), sel->level,
+                         SelectorBasisValue(sel, ctx));
+      }
+      return DUMP_RET(false,
+                      cfg->num_selectors ? "no selector matched (count=%zu)"
+                                         : "selectors list is empty",
+                      cfg->num_selectors);
    }
-
-   int stage_bit = 0;
-   if (stage == PRINT_SYSTEM_STAGE_BUILD)
+   const PrintTypeSpec *spec = &k_type_specs[cfg->type];
+   DumpSelector_args    sel  = {.basis = spec->basis};
+   if (spec->is_threshold)
    {
-      stage_bit = PRINT_SYSTEM_STAGE_BUILD_BIT;
+      sel.selection.threshold = cfg->selection.threshold;
+      hypredrv_FormatReason(reason, reason_size, "%s=%.3e threshold=%.3e",
+                            k_types[cfg->type].str, MetricValue(spec->basis, ctx),
+                            cfg->selection.threshold);
    }
-   else if (stage == PRINT_SYSTEM_STAGE_SETUP)
+   else if (cfg->type == PS(TYPE_IDS))
    {
-      stage_bit = PRINT_SYSTEM_STAGE_SETUP_BIT;
+      sel.selection.ids = cfg->selection.ids;
+      hypredrv_FormatReason(reason, reason_size, "system_index=%d ids_size=%zu",
+                            ctx->system_index,
+                            cfg->selection.ids ? cfg->selection.ids->size : 0);
    }
-   /* GCOVR_EXCL_BR_START */
-   else if (stage == PRINT_SYSTEM_STAGE_APPLY) /* GCOVR_EXCL_BR_STOP */
+   else if (cfg->type == PS(TYPE_RANGES))
    {
-      stage_bit = PRINT_SYSTEM_STAGE_APPLY_BIT;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   return (stage_bit != 0) && ((cfg->stage_mask & stage_bit) != 0);
-   /* GCOVR_EXCL_BR_STOP */
-}
-
-/* Preconditions common to every selection type: a usable config and context,
- * with the current stage enabled. */
-static int
-PrintSystemDumpGateOpen(const PrintSystem_args *cfg, const PrintSystemContext *ctx,
-                        char *reason, size_t reason_size)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!cfg) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_FormatReason(reason, reason_size, "%s",
-                            "missing configuration"); /* GCOVR_EXCL_LINE */
-      return 0;                                       /* GCOVR_EXCL_LINE */
-   }
-   if (!cfg->enabled)
-   {
-      hypredrv_FormatReason(reason, reason_size, "%s", "print_system disabled");
-      return 0;
-   }
-   /* GCOVR_EXCL_BR_START */
-   if (!ctx) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_FormatReason(reason, reason_size, "%s",
-                            "missing context"); /* GCOVR_EXCL_LINE */
-      return 0;                                 /* GCOVR_EXCL_LINE */
-   }
-   if (!PrintSystemStageEnabled(cfg, ctx->stage))
-   {
-      hypredrv_FormatReason(reason, reason_size, "stage '%s' not selected",
-                            PrintSystemStageName(ctx->stage));
-      return 0;
-   }
-
-   return 1;
-}
-
-/* Describes the selector that matched, using the wording appropriate to its
- * basis (a metric threshold or a per-level value). */
-static void
-PrintSystemDescribeMatchedSelector(const DumpSelector_args *selector, size_t index,
-                                   int basis_value, double metric_value, char *reason,
-                                   size_t reason_size)
-{
-   if (PrintSystemBasisUsesThreshold(selector->basis))
-   {
-      hypredrv_FormatReason(
-         reason, reason_size, "selector[%zu] basis=%s metric_value=%.2e threshold=%.2e",
-         index, PrintSystemBasisName(selector->basis), metric_value, selector->threshold);
+      sel.selection.ranges = cfg->selection.ranges;
+      hypredrv_FormatReason(reason, reason_size, "system_index=%d ranges_size=%zu",
+                            ctx->system_index, cfg->selection.ranges.size);
    }
    else
    {
-      hypredrv_FormatReason(
-         reason, reason_size, "selector[%zu] basis=%s level=%d basis_value=%d", index,
-         PrintSystemBasisName(selector->basis), selector->level, basis_value);
+      sel.selection.every = cfg->selection.every;
+      hypredrv_FormatReason(reason, reason_size, "%s=%d every=%d",
+                            cfg->type == PS(TYPE_EVERY_N_TIMESTEPS) ? "timestep_index"
+                                                                    : "system_index",
+                            SelectorBasisValue(&sel, ctx), cfg->selection.every);
    }
+   return SelectorMatches(&sel, ctx);
 }
-
-/* Selector lists match on the first entry that accepts the context. */
-static int
-PrintSystemAnySelectorMatches(const PrintSystem_args *cfg, const PrintSystemContext *ctx,
-                              char *reason, size_t reason_size)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!cfg->selectors || cfg->num_selectors == 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_FormatReason(reason, reason_size, "%s", "selectors list is empty");
-      return 0;
-   }
-
-   for (size_t i = 0; i < cfg->num_selectors; i++)
-   {
-      const DumpSelector_args *selector = &cfg->selectors[i];
-      int    basis_value                = PrintSystemSelectorBasisValueGet(selector, ctx);
-      double metric_value               = PrintSystemMetricValueGet(selector->basis, ctx);
-
-      if (PrintSystemSelectorMatches(selector, ctx))
-      {
-         PrintSystemDescribeMatchedSelector(selector, i, basis_value, metric_value,
-                                            reason, reason_size);
-         return 1;
-      }
-   }
-
-   hypredrv_FormatReason(reason, reason_size, "no selector matched (count=%zu)",
-                         cfg->num_selectors);
-
-   return 0;
-}
-
-/* Threshold-based selection: the recorded metric for this stage is compared
- * against the configured threshold. Only the three threshold types reach here;
- * PrintSystemTypeIsThresholdBased() gates the matching validation rules. */
-static int
-PrintSystemThresholdMatches(const PrintSystem_args *cfg, const PrintSystemContext *ctx,
-                            char *reason, size_t reason_size)
-{
-   switch (cfg->type)
-   {
-      case PRINT_SYSTEM_TYPE_ITERATIONS_OVER:
-      {
-         /* GCOVR_EXCL_BR_START */
-         int matched =
-            (ctx->last_iter >= 0) && ((double)ctx->last_iter >= cfg->threshold);
-         /* GCOVR_EXCL_BR_STOP */
-
-         hypredrv_FormatReason(reason, reason_size, "last_iter=%d threshold=%.3e",
-                               ctx->last_iter, cfg->threshold);
-         return matched;
-      }
-
-      case PRINT_SYSTEM_TYPE_SETUP_TIME_OVER:
-      {
-         /* GCOVR_EXCL_BR_START */
-         int matched =
-            (ctx->last_setup_time >= 0.0) && (ctx->last_setup_time >= cfg->threshold);
-         /* GCOVR_EXCL_BR_STOP */
-
-         hypredrv_FormatReason(reason, reason_size, "last_setup_time=%.3e threshold=%.3e",
-                               ctx->last_setup_time, cfg->threshold);
-         return matched;
-      }
-
-      case PRINT_SYSTEM_TYPE_SOLVE_TIME_OVER:
-      {
-         /* GCOVR_EXCL_BR_START */
-         int matched =
-            (ctx->last_solve_time >= 0.0) && (ctx->last_solve_time >= cfg->threshold);
-         /* GCOVR_EXCL_BR_STOP */
-
-         hypredrv_FormatReason(reason, reason_size, "last_solve_time=%.3e threshold=%.3e",
-                               ctx->last_solve_time, cfg->threshold);
-         return matched;
-      }
-      default:
-         break;
-   }
-
-   return 0;
-}
-
-static int
-PrintSystemShouldDumpDetailed(const PrintSystem_args *cfg, const PrintSystemContext *ctx,
-                              char *reason, size_t reason_size)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (reason && reason_size > 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      reason[0] = '\0';
-   }
-
-   if (!PrintSystemDumpGateOpen(cfg, ctx, reason, reason_size))
-   {
-      return 0;
-   }
-
-   switch (cfg->type)
-   {
-      case PRINT_SYSTEM_TYPE_ALL:
-         hypredrv_FormatReason(reason, reason_size, "%s", "type=all");
-         return 1;
-
-      case PRINT_SYSTEM_TYPE_EVERY_N_SYSTEMS:
-      {
-         /* GCOVR_EXCL_BR_START */
-         int matched = (ctx->system_index >= 0) && (cfg->every > 0) &&
-                       /* GCOVR_EXCL_BR_STOP */
-                       ((ctx->system_index % cfg->every) == 0);
-
-         hypredrv_FormatReason(reason, reason_size, "system_index=%d every=%d",
-                               ctx->system_index, cfg->every);
-         return matched;
-      }
-
-      case PRINT_SYSTEM_TYPE_EVERY_N_TIMESTEPS:
-      {
-         /* GCOVR_EXCL_BR_START */
-         int matched = (ctx->timestep_index >= 0) && (cfg->every > 0) &&
-                       /* GCOVR_EXCL_BR_STOP */
-                       ((ctx->timestep_index % cfg->every) == 0);
-
-         hypredrv_FormatReason(reason, reason_size, "timestep_index=%d every=%d",
-                               ctx->timestep_index, cfg->every);
-         return matched;
-      }
-
-      case PRINT_SYSTEM_TYPE_IDS:
-      {
-         int matched = PrintSystemContainsID(cfg->ids, ctx->system_index);
-
-         hypredrv_FormatReason(reason, reason_size, "system_index=%d ids_size=%zu",
-                               ctx->system_index,
-                               /* GCOVR_EXCL_BR_START */
-                               cfg->ids ? cfg->ids->size : 0);
-         /* GCOVR_EXCL_BR_STOP */
-         return matched;
-      }
-
-      case PRINT_SYSTEM_TYPE_RANGES:
-      {
-         int matched = PrintSystemContainsRange(&cfg->ranges, ctx->system_index);
-
-         hypredrv_FormatReason(reason, reason_size, "system_index=%d ranges_size=%zu",
-                               ctx->system_index, cfg->ranges.size);
-         return matched;
-      }
-
-      case PRINT_SYSTEM_TYPE_ITERATIONS_OVER:
-      case PRINT_SYSTEM_TYPE_SETUP_TIME_OVER:
-      case PRINT_SYSTEM_TYPE_SOLVE_TIME_OVER:
-         return PrintSystemThresholdMatches(cfg, ctx, reason, reason_size);
-
-      case PRINT_SYSTEM_TYPE_SELECTORS:
-         return PrintSystemAnySelectorMatches(cfg, ctx, reason, reason_size);
-
-      default:
-         break;
-   }
-
-   hypredrv_FormatReason(reason, reason_size, "unknown type=%d", cfg->type);
-
-   return 0;
-}
-
-static const char *
-PrintSystemStageName(int stage)
-{
-   if (stage == PRINT_SYSTEM_STAGE_SETUP)
-   {
-      return "setup";
-   }
-   if (stage == PRINT_SYSTEM_STAGE_APPLY)
-   {
-      return "apply";
-   }
-   return "build";
-}
+#undef DUMP_RET
 
 static void
-PrintSystemSanitizeToken(const char *src, char *dst, size_t dst_size)
+DumpDirObjectToken(const char *object_name, char *token, size_t size)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (!dst || dst_size == 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-
    size_t di = 0;
-   if (src)
+   for (size_t si = 0; object_name && object_name[si] && di + 1 < size; si++)
    {
-      /* GCOVR_EXCL_BR_START */
-      for (size_t si = 0; src[si] != '\0' && di + 1 < dst_size; si++)
-      /* GCOVR_EXCL_BR_STOP */
-      {
-         unsigned char ch = (unsigned char)src[si];
-         /* GCOVR_EXCL_BR_START */
-         if (isalnum(ch) || ch == '_' || ch == '-') /* GCOVR_EXCL_BR_STOP */
-         {
-            dst[di++] = (char)ch;
-         }
-         else
-         {
-            dst[di++] = '_';
-         }
-      }
+      unsigned char ch = (unsigned char)object_name[si];
+      token[di++]      = (isalnum(ch) || ch == '_' || ch == '-') ? (char)ch : '_';
    }
-
-   if (di == 0)
-   {
-      snprintf(dst, dst_size, "%s", "unnamed");
-      return;
-   }
-   dst[di] = '\0';
+   if (!di) snprintf(token, size, "%s", "unnamed");
+   else token[di] = '\0';
 }
 
-static int
-PrintSystemEnsureDir(const char *path)
+static bool
+ChooseDumpDirLocal(PrintSystem_args *cfg, const char *object_name, char *dump_dir,
+                   size_t dump_dir_size)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (!path || path[0] == '\0') /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   char current[2 * MAX_FILENAME_LENGTH];
-   snprintf(current, sizeof(current), "%s", path);
-
-   size_t len = strlen(current);
-   /* GCOVR_EXCL_BR_START */
-   if (len == 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   for (size_t i = 1; i <= len; i++)
-   {
-      if (current[i] == '/' || current[i] == '\0')
-      {
-         char saved = current[i];
-         current[i] = '\0';
-
-         /* GCOVR_EXCL_BR_START */
-         if (current[0] != '\0') /* GCOVR_EXCL_BR_STOP */
-         {
-            HYPREDRV_STAT_STRUCT st;
-            if (HYPREDRV_STAT(current, &st) != 0)
-            {
-               /* GCOVR_EXCL_BR_START */
-               if (HYPREDRV_MKDIR(current, 0775) != 0 &&
-                   errno != EEXIST) /* GCOVR_EXCL_BR_STOP */
-               {
-                  return 0;
-               }
-            }
-            else if (!HYPREDRV_STAT_IS_DIR(st.st_mode))
-            {
-               return 0;
-            }
-         }
-
-         current[i] = saved;
-      }
-   }
-
-   return 1;
-}
-
-static int
-PrintSystemPathExists(const char *path)
-{
-   HYPREDRV_STAT_STRUCT st;
-   /* GCOVR_EXCL_BR_START */
-   return (path && HYPREDRV_STAT(path, &st) == 0);
-   /* GCOVR_EXCL_BR_STOP */
-}
-
-static int
-PrintSystemPathCopy(char *dst, size_t dst_size, const char *src)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!dst || dst_size == 0 || !src) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   size_t src_len = strlen(src);
-   /* GCOVR_EXCL_BR_START */
-   if (src_len + 1 > dst_size) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   memcpy(dst, src, src_len + 1);
-   return 1;
-}
-
-static int
-PrintSystemPathJoin(char *dst, size_t dst_size, const char *base_path,
-                    const char *path_component)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!dst || dst_size == 0 || !base_path || !path_component) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   size_t base_len      = strlen(base_path);
-   size_t component_len = strlen(path_component);
-   /* GCOVR_EXCL_BR_START */
-   int add_sep = (base_len > 0 && base_path[base_len - 1] != '/');
-   /* GCOVR_EXCL_BR_STOP */
-   size_t total_len = base_len + (size_t)add_sep + component_len + 1;
-
-   /* GCOVR_EXCL_BR_START */
-   if (total_len > dst_size) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   memcpy(dst, base_path, base_len);
-   size_t pos = base_len;
-   /* GCOVR_EXCL_BR_START */
-   if (add_sep) /* GCOVR_EXCL_BR_STOP */
-   {
-      dst[pos++] = '/';
-   }
-   memcpy(dst + pos, path_component, component_len);
-   dst[pos + component_len] = '\0';
-   return 1;
-}
-
-static int
-PrintSystemArtifactPathBuild(const char *dump_dir, const char *artifact_name,
-                             char *artifact_path, size_t artifact_path_size)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!dump_dir || !artifact_name || !artifact_path || artifact_path_size == 0)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   return PrintSystemPathJoin(artifact_path, artifact_path_size, dump_dir, artifact_name);
-}
-
-static int
-PrintSystemDumpIndexParse(const char *entry_name, bool entry_is_dir)
-{
-   if (!entry_is_dir || strncmp(entry_name, "ls_", 3) != 0)
-   {
-      return -1;
-   }
-
-   const char *digits = entry_name + 3;
-   /* GCOVR_EXCL_BR_START */
-   if (*digits == '\0') /* GCOVR_EXCL_BR_STOP */
-   {
-      return -1;
-   }
-
-   for (const char *p = digits; *p != '\0'; p++)
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (!isdigit((unsigned char)*p)) /* GCOVR_EXCL_BR_STOP */
-      {
-         return -1;
-      }
-   }
-
-   long idx_long = strtol(digits, NULL, 10);
-   /* GCOVR_EXCL_BR_START */
-   if (idx_long < 0 || idx_long > INT_MAX) /* GCOVR_EXCL_BR_STOP */
-   {
-      return -1;
-   }
-   return (int)idx_long;
-}
-
-static int
-PrintSystemFindMaxDumpIndex(const char *base_dir)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!base_dir) /* GCOVR_EXCL_BR_STOP */
-   {
-      return -1; /* GCOVR_EXCL_LINE */
-   }
-
-#ifdef _MSC_VER
-   char               pattern[2 * MAX_FILENAME_LENGTH];
-   struct _finddata_t entry;
-   intptr_t           handle;
-   int                written = snprintf(pattern, sizeof(pattern), "%s/*", base_dir);
-   if (written < 0 || (size_t)written >= sizeof(pattern))
-   {
-      return -1; /* GCOVR_EXCL_LINE */
-   }
-
-   handle = _findfirst(pattern, &entry);
-   /* GCOVR_EXCL_BR_START */
-   if (handle == -1L) /* GCOVR_EXCL_BR_STOP */
-   {
-      return -1; /* GCOVR_EXCL_LINE */
-   }
-#else
-   DIR *dir = opendir(base_dir);
-   /* GCOVR_EXCL_BR_START */
-   if (!dir) /* GCOVR_EXCL_BR_STOP */
-   {
-      return -1; /* GCOVR_EXCL_LINE */
-   }
-
-   const struct dirent *entry = NULL;
-   entry                      = readdir(dir);
-#endif
-
-   int max_idx = -1;
-   do
-   {
-#ifdef _MSC_VER
-      const char *entry_name   = entry.name;
-      bool        entry_is_dir = (entry.attrib & _A_SUBDIR) != 0;
-#else
-      const char *entry_name   = entry->d_name;
-      bool        entry_is_dir = true;
-#endif
-      int idx = PrintSystemDumpIndexParse(entry_name, entry_is_dir);
-      /* GCOVR_EXCL_BR_START */
-      if (idx > max_idx) /* GCOVR_EXCL_BR_STOP */
-      {
-         max_idx = idx;
-      }
-   }
-#ifdef _MSC_VER
-   while (_findnext(handle, &entry) == 0);
-   _findclose(handle);
-#else
-   while ((entry = readdir(dir)) != NULL);
-   closedir(dir);
-#endif
-   return max_idx;
-}
-
-static int PrintSystemRemoveTree(const char *path);
-
-#ifndef _MSC_VER
-/* Removes every entry of `dir`, the open listing of `path`, recursing into
- * subdirectories, then closes it. Returns 0 if an entry could not be removed. */
-static int
-PrintSystemRemoveEntries(DIR *dir, const char *path)
-{
-   int                  ok    = 1;
-   const struct dirent *entry = NULL;
-   /* GCOVR_EXCL_BR_START */
-   while (ok && (entry = readdir(dir)) != NULL) /* GCOVR_EXCL_BR_STOP */
-   {
-      if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
-      {
-         continue;
-      }
-
-      char child[2 * MAX_FILENAME_LENGTH];
-      /* GCOVR_EXCL_BR_START */
-      if (!PrintSystemPathJoin(child, sizeof(child), path, entry->d_name))
-      /* GCOVR_EXCL_BR_STOP */
-      {
-         ok = 0; /* GCOVR_EXCL_LINE */
-         break;  /* GCOVR_EXCL_LINE */
-      }
-      ok = PrintSystemRemoveTree(child);
-   }
-   closedir(dir);
-   return ok;
-}
-#endif
-
-#ifdef _WIN32
-#ifdef _MSC_VER
-static int
-PrintSystemRemoveTreeWindows(const char *path)
-{
-   HYPREDRV_STAT_STRUCT st;
-   if (HYPREDRV_STAT(path, &st) != 0)
-   {
-      return errno == ENOENT;
-   }
-   if (!HYPREDRV_STAT_IS_DIR(st.st_mode))
-   {
-      return (remove(path) == 0) || (errno == ENOENT);
-   }
-
-   char               pattern[2 * MAX_FILENAME_LENGTH];
-   struct _finddata_t entry;
-   intptr_t           handle;
-   int                written = snprintf(pattern, sizeof(pattern), "%s/*", path);
-   if (written < 0 || (size_t)written >= sizeof(pattern))
-   {
-      return 0;
-   }
-
-   handle = _findfirst(pattern, &entry);
-   if (handle == -1L)
-   {
-      return errno == ENOENT ? 1 : 0;
-   }
-
-   int ok = 1;
-   do
-   {
-      if (!strcmp(entry.name, ".") || !strcmp(entry.name, ".."))
-      {
-         continue;
-      }
-
-      char child[2 * MAX_FILENAME_LENGTH];
-      if (!PrintSystemPathJoin(child, sizeof(child), path, entry.name))
-      {
-         ok = 0;
-         break;
-      }
-      if (entry.attrib & _A_SUBDIR)
-      {
-         ok = PrintSystemRemoveTree(child);
-      }
-      else
-      {
-         ok = (remove(child) == 0) || (errno == ENOENT);
-      }
-   } while (ok && _findnext(handle, &entry) == 0);
-
-   _findclose(handle);
-   if (!ok)
-   {
-      return 0;
-   }
-   return (HYPREDRV_RMDIR(path) == 0) || (errno == ENOENT);
-}
-#else
-static int
-PrintSystemRemoveTreeWindows(const char *path)
-{
-   DIR *dir = opendir(path);
-   /* Windows does not provide the POSIX open-directory flags or fdopendir. */
-   if (!dir)
-   {
-      if (errno == ENOENT)
-      {
-         return 1; /* GCOVR_EXCL_LINE */
-      }
-      return (remove(path) == 0) || (errno == ENOENT);
-   }
-
-   if (!PrintSystemRemoveEntries(dir, path))
-   {
-      return 0;
-   }
-   return (HYPREDRV_RMDIR(path) == 0) || (errno == ENOENT);
-}
-#endif
-#endif
-
-static int
-PrintSystemRemoveTree(const char *path)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!path || path[0] == '\0') /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-#ifdef _WIN32
-   return PrintSystemRemoveTreeWindows(path);
-#else
-   /* Open directory without following symlinks (avoids lstat+unlink TOCTOU). */
-   int dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-   /* GCOVR_EXCL_BR_START */
-   if (dfd < 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      if (errno == ENOENT)
-      {
-         return 1; /* GCOVR_EXCL_LINE */
-      }
-      /* Not a directory, or symlink: remove by path (unlink removes symlinks). */
-      return (unlink(path) == 0) || (errno == ENOENT);
-   }
-
-   DIR *dir = fdopendir(dfd);
-   /* GCOVR_EXCL_BR_START */
-   if (!dir) /* GCOVR_EXCL_BR_STOP */
-   {
-      close(dfd);
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemRemoveEntries(dir, path)) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   return (rmdir(path) == 0) || (errno == ENOENT);
-   /* GCOVR_EXCL_BR_STOP */
-#endif
-}
-
-/* Chooses the ls_NNNNN leaf beneath `base_dir`. In overwrite mode the index
- * advances monotonically and any directory already there is cleared; otherwise
- * the first unused index is taken. Returns zero on failure. */
-static int
-PrintSystemChooseDumpLeaf(PrintSystem_args *cfg, const char *base_dir, char *candidate,
-                          size_t candidate_size)
-{
-   char leaf[32];
-
-   if (cfg->overwrite)
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (cfg->next_dump_index < 0) /* GCOVR_EXCL_BR_STOP */
-      {
-         return 0; /* GCOVR_EXCL_LINE */
-      }
-
-      snprintf(leaf, sizeof(leaf), "ls_%05d", cfg->next_dump_index);
-      /* GCOVR_EXCL_BR_START */
-      if (!PrintSystemPathJoin(candidate, candidate_size, base_dir, leaf))
-      /* GCOVR_EXCL_BR_STOP */
-      {
-         return 0; /* GCOVR_EXCL_LINE */
-      }
-      cfg->next_dump_index++;
-
-      /* GCOVR_EXCL_BR_START */
-      if (PrintSystemPathExists(candidate) && !PrintSystemRemoveTree(candidate))
-      /* GCOVR_EXCL_BR_STOP */
-      {
-         return 0; /* GCOVR_EXCL_LINE */
-      }
-   }
-   else
-   {
-      int next_idx = PrintSystemFindMaxDumpIndex(base_dir) + 1;
-      /* GCOVR_EXCL_BR_START */
-      if (next_idx < 0) /* GCOVR_EXCL_BR_STOP */
-      {
-         return 0; /* GCOVR_EXCL_LINE */
-      }
-
-      do
-      {
-         snprintf(leaf, sizeof(leaf), "ls_%05d", next_idx);
-         /* GCOVR_EXCL_BR_START */
-         if (!PrintSystemPathJoin(candidate, candidate_size, base_dir, leaf))
-         /* GCOVR_EXCL_BR_STOP */
-         {
-            return 0; /* GCOVR_EXCL_LINE */
-         }
-         next_idx++;
-         /* GCOVR_EXCL_BR_START */
-      } while (PrintSystemPathExists(candidate));
-      /* GCOVR_EXCL_BR_STOP */
-   }
-
-   return 1;
-}
-
-static int
-PrintSystemChooseDumpDirLocal(PrintSystem_args *cfg, const char *object_name,
-                              char *dump_dir, size_t dump_dir_size)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!cfg || !dump_dir || dump_dir_size == 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
-   char object_token[MAX_FILENAME_LENGTH];
-   PrintSystemSanitizeToken(object_name, object_token, sizeof(object_token));
-
-   /* GCOVR_EXCL_BR_START */
-   const char *root = (cfg->output_dir[0] != '\0') ? cfg->output_dir : "hypre-dumps";
-   /* GCOVR_EXCL_BR_STOP */
-   char base_dir[2 * MAX_FILENAME_LENGTH];
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemPathJoin(base_dir, sizeof(base_dir), root, object_token))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
+   char token[MAX_FILENAME_LENGTH], base_dir[2 * MAX_FILENAME_LENGTH];
+   DumpDirObjectToken(object_name, token, sizeof(token));
+   const char *root = cfg->output_dir[0] ? cfg->output_dir : "hypre-dumps";
+   if (!PathJoin(base_dir, sizeof(base_dir), root, token)) return false;
    if (cfg->overwrite && !cfg->overwrite_prepared)
    {
-      /* GCOVR_EXCL_BR_START */
-      if (PrintSystemPathExists(base_dir) && !PrintSystemRemoveTree(base_dir))
-      /* GCOVR_EXCL_BR_STOP */
-      {
-         return 0; /* GCOVR_EXCL_LINE */
-      }
+      if (PathExists(base_dir) && !RemoveTree(base_dir)) return false;
       cfg->next_dump_index    = 0;
       cfg->overwrite_prepared = 1;
    }
-
-   if (!PrintSystemEnsureDir(base_dir))
+   if (!EnsureDir(base_dir)) return false;
+   char leaf[32];
+   int  idx = cfg->overwrite ? cfg->next_dump_index++ : FindMaxDumpIndex(base_dir) + 1;
+   if (idx < 0) return false;
+   do
    {
-      return 0;
-   }
-
-   char candidate[2 * MAX_FILENAME_LENGTH];
-   if (!PrintSystemChooseDumpLeaf(cfg, base_dir, candidate, sizeof(candidate)))
-   {
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemPathCopy(dump_dir, dump_dir_size, candidate)) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-   return PrintSystemEnsureDir(dump_dir);
+      snprintf(leaf, sizeof(leaf), "ls_%05d", idx++);
+      if (!PathJoin(dump_dir, dump_dir_size, base_dir, leaf)) return false;
+      if (cfg->overwrite)
+         return (bool)((!PathExists(dump_dir) || RemoveTree(dump_dir)) &&
+                       EnsureDir(dump_dir));
+   } while (PathExists(dump_dir));
+   return EnsureDir(dump_dir);
 }
 
-static int
-PrintSystemChooseDumpDir(MPI_Comm comm, PrintSystem_args *cfg, const char *object_name,
-                         char *dump_dir, size_t dump_dir_size)
+static bool
+ChooseDumpDir(MPI_Comm comm, PrintSystem_args *cfg, const char *object_name,
+              char *dump_dir, size_t dump_dir_size)
 {
-   int mypid = 0;
-   int ok    = 0;
-
-   /* GCOVR_EXCL_BR_START */
-   if (!cfg || !dump_dir || dump_dir_size == 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-
+   int mypid = 0, ok = 0;
    MPI_Comm_rank(comm, &mypid);
-
-   if (mypid == 0)
-   {
-      ok = PrintSystemChooseDumpDirLocal(cfg, object_name, dump_dir, dump_dir_size);
-   }
-
+   if (!mypid) ok = (int)ChooseDumpDirLocal(cfg, object_name, dump_dir, dump_dir_size);
    MPI_Bcast(&ok, 1, MPI_INT, 0, comm);
    if (!ok)
    {
       dump_dir[0] = '\0';
-      return 0;
+      return false;
    }
-
    MPI_Bcast(dump_dir, (int)dump_dir_size, MPI_CHAR, 0, comm);
-
-   return PrintSystemEnsureDir(dump_dir);
+   return EnsureDir(dump_dir);
 }
 
 static void
-PrintSystemWriteMetadata(const char *dump_dir, const PrintSystemContext *ctx,
-                         const char *object_name, int artifacts)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!dump_dir || !ctx) /* GCOVR_EXCL_BR_STOP */
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-
-   char metadata_path[2 * MAX_FILENAME_LENGTH];
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemPathJoin(metadata_path, sizeof(metadata_path), dump_dir,
-                            /* GCOVR_EXCL_BR_STOP */
-                            "metadata.txt"))
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-   int fd = open(metadata_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-   /* GCOVR_EXCL_BR_START */
-   if (fd < 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-   FILE *fp = fdopen(fd, "w");
-   /* GCOVR_EXCL_BR_START */
-   if (!fp) /* GCOVR_EXCL_BR_STOP */
-   {
-      close(fd);
-      return; /* GCOVR_EXCL_LINE */
-   }
-
-   fprintf(fp, "object_name=%s\n", object_name ? object_name : "unnamed");
-   fprintf(fp, "stage=%s\n", PrintSystemStageName(ctx->stage));
-   fprintf(fp, "system_index=%d\n", ctx->system_index);
-   fprintf(fp, "stats_ls_id=%d\n", ctx->stats_ls_id);
-   fprintf(fp, "timestep_index=%d\n", ctx->timestep_index);
-   fprintf(fp, "last_iter=%d\n", ctx->last_iter);
-   fprintf(fp, "last_setup_time=%.17g\n", ctx->last_setup_time);
-   fprintf(fp, "last_solve_time=%.17g\n", ctx->last_solve_time);
-   fprintf(fp, "variant_index=%d\n", ctx->variant_index);
-   fprintf(fp, "repetition_index=%d\n", ctx->repetition_index);
-   fprintf(fp, "artifacts_mask=%d\n", artifacts);
-   for (int level = 0; level < STATS_MAX_LEVELS; level++)
-   {
-      fprintf(fp, "level_%d_id=%d\n", level, ctx->level_ids[level]);
-   }
-
-   fclose(fp);
-}
-
-static void
-PrintSystemAppendStageIndex(const char *dump_dir, const PrintSystemContext *ctx,
-                            const char *object_name)
-{
-   /* GCOVR_EXCL_BR_START */
-   if (!dump_dir || !ctx) /* GCOVR_EXCL_BR_STOP */
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-
-   char path_buf[2 * MAX_FILENAME_LENGTH];
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemPathCopy(path_buf, sizeof(path_buf), dump_dir))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-
-   char *ls_name = strrchr(path_buf, '/');
-   /* GCOVR_EXCL_BR_START */
-   if (!ls_name || ls_name == path_buf) /* GCOVR_EXCL_BR_STOP */
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-   *ls_name = '\0';
-   ls_name++;
-
-   char index_path[2 * MAX_FILENAME_LENGTH];
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemPathJoin(index_path, sizeof(index_path), path_buf,
-                            /* GCOVR_EXCL_BR_STOP */
-                            "systems_index.txt"))
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-
-   int fd = open(index_path, O_WRONLY | O_APPEND | O_CREAT, 0600);
-   /* GCOVR_EXCL_BR_START */
-   if (fd < 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      return; /* GCOVR_EXCL_LINE */
-   }
-   FILE *fp = fdopen(fd, "a");
-   /* GCOVR_EXCL_BR_START */
-   if (!fp) /* GCOVR_EXCL_BR_STOP */
-   {
-      close(fd);
-      return; /* GCOVR_EXCL_LINE */
-   }
-
-   fprintf(fp,
-           "%s (object=%s stage=%s system=%d stats_ls=%d timestep=%d last_iter=%d "
-           "last_setup=%.2e last_solve=%.2e variant=%d repetition=%d)\n",
-           ls_name, object_name ? object_name : "unnamed",
-           PrintSystemStageName(ctx->stage), ctx->system_index, ctx->stats_ls_id,
-           ctx->timestep_index, ctx->last_iter, ctx->last_setup_time,
-           ctx->last_solve_time, ctx->variant_index, ctx->repetition_index);
-   fclose(fp);
-}
-
-/* One schedulable artifact. Exactly one of the object handles is set; a null
- * handle means the artifact was requested but the object does not exist. */
-typedef struct
-{
-   int             bit;
-   const char     *filename;
-   const char     *label;
-   const char     *null_note;
-   HYPRE_IJMatrix  matrix;
-   HYPRE_IJVector  vector;
-   const IntArray *dofmap;
-} PrintSystemArtifact;
-
-/* Writes one artifact when it is both selected and available, logging why it
- * was skipped otherwise. Returns zero only when the output path could not be
- * built, which is a hard failure for the whole dump. */
-static uint32_t
-PrintSystemWriteArtifact(MPI_Comm comm, const PrintSystemArtifact *artifact,
-                         int artifacts, const char *dump_dir, const char *object_name,
-                         int ls_id_for_log)
-{
-   char path[2 * MAX_FILENAME_LENGTH];
-
-   if ((artifacts & artifact->bit) == 0)
-   {
-      return ERROR_NONE;
-   }
-
-   if (!artifact->matrix && !artifact->vector && !artifact->dofmap)
-   {
-      /* GCOVR_EXCL_BR_START */
-      HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id_for_log,
-                         /* GCOVR_EXCL_BR_STOP */
-                         "print_system skip %s: %s", artifact->label,
-                         artifact->null_note);
-      return ERROR_NONE;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (!PrintSystemArtifactPathBuild(dump_dir, artifact->filename, path, sizeof(path)))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND); /* GCOVR_EXCL_LINE */
-      hypredrv_ErrorMsgAdd("print_system path too long for %s artifact",
-                           artifact->label); /* GCOVR_EXCL_LINE */
-      return ERROR_FILE_NOT_FOUND;           /* GCOVR_EXCL_LINE */
-   }
-
-   HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id_for_log, "print_system write %s: %s",
-                      artifact->label, path);
-
-   HYPRE_Int ierr = 0;
-   if (artifact->matrix)
-   {
-      ierr = HYPRE_IJMatrixPrint(artifact->matrix, path);
-   }
-   else if (artifact->vector)
-   {
-      ierr = HYPRE_IJVectorPrint(artifact->vector, path);
-   }
-   else
-   {
-      return hypredrv_IntArrayWriteAsciiByRank(comm, artifact->dofmap, path);
-   }
-
-   if (ierr)
-   {
-      hypredrv_ErrorCodeSet(ERROR_HYPRE_INTERNAL);
-      hypredrv_ErrorMsgAdd("Could not write %s artifact to %s", artifact->label, path);
-      return ERROR_HYPRE_INTERNAL;
-   }
-   return ERROR_NONE;
-}
-
-/* Rank 0 owns the per-dump metadata file and the cumulative stage index. */
-static void
-PrintSystemWriteDumpIndex(MPI_Comm comm, const PrintSystem_args *cfg,
-                          const PrintSystemContext *ctx, const char *dump_dir,
-                          const char *object_name, int ls_id_for_log)
+WriteMetadataAndIndex(MPI_Comm comm, const PrintSystem_args *cfg,
+                      const PrintSystemContext *ctx, const char *dump_dir,
+                      const char *object_name, int ls_id)
 {
    int mypid = 0;
-
    MPI_Comm_rank(comm, &mypid);
-   if (mypid != 0)
+   if (mypid) return;
+   const char *obj   = object_name ? object_name : "unnamed";
+   const char *stage = PS_STAGE_NAME(ctx->stage);
+   char        path[2 * MAX_FILENAME_LENGTH], parent[2 * MAX_FILENAME_LENGTH];
+   if ((cfg->artifacts & PS(ARTIFACT_METADATA)) &&
+       PathJoin(path, sizeof(path), dump_dir, "metadata.txt"))
    {
-      return;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (cfg->artifacts & PRINT_SYSTEM_ARTIFACT_METADATA) /* GCOVR_EXCL_BR_STOP */
-   {
-      PrintSystemWriteMetadata(dump_dir, ctx, object_name, cfg->artifacts);
-      HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id_for_log,
+      FILE *fp = hypredrv_FopenCreateRestricted(path, 0, 0);
+      if (fp)
+      {
+         fprintf(fp,
+                 "object_name=%s\nstage=%s\nsystem_index=%d\nstats_ls_id=%d\n"
+                 "timestep_index=%d\nlast_iter=%d\nlast_setup_time=%.17g\n"
+                 "last_solve_time=%.17g\nvariant_index=%d\nrepetition_index=%d\n"
+                 "artifacts_mask=%d\n",
+                 obj, stage, ctx->system_index, ctx->stats_ls_id, ctx->timestep_index,
+                 ctx->last_iter, ctx->last_setup_time, ctx->last_solve_time,
+                 ctx->variant_index, ctx->repetition_index, cfg->artifacts);
+         for (int lvl = 0; lvl < STATS_MAX_LEVELS; lvl++)
+            fprintf(fp, "level_%d_id=%d\n", lvl, ctx->level_ids[lvl]);
+         fclose(fp);
+      }
+      HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id,
                          "print_system write metadata: %s/metadata.txt", dump_dir);
    }
-
-   PrintSystemAppendStageIndex(dump_dir, ctx, object_name);
-   HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id_for_log,
+   if (snprintf(parent, sizeof(parent), "%s", dump_dir) < (int)sizeof(parent))
+   {
+      char *slash = strrchr(parent, '/');
+      if (slash && slash != parent)
+      {
+         *slash   = '\0';
+         FILE *fp = PathJoin(path, sizeof(path), parent, "systems_index.txt")
+                       ? hypredrv_FopenCreateRestricted(path, 1, 0)
+                       : NULL;
+         if (fp)
+         {
+            fprintf(fp,
+                    "%s (object=%s stage=%s system=%d stats_ls=%d timestep=%d "
+                    "last_iter=%d last_setup=%.2e last_solve=%.2e variant=%d "
+                    "repetition=%d)\n",
+                    slash + 1, obj, stage, ctx->system_index, ctx->stats_ls_id,
+                    ctx->timestep_index, ctx->last_iter, ctx->last_setup_time,
+                    ctx->last_solve_time, ctx->variant_index, ctx->repetition_index);
+            fclose(fp);
+         }
+      }
+   }
+   HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id,
                       "print_system append systems index: %s", dump_dir);
 }
+
+typedef enum
+{
+   ART_MATRIX,
+   ART_VECTOR,
+   ART_DOFMAP
+} ArtifactKind;
+
+typedef struct
+{
+   const char *filename, *label, *null_note;
+   union
+   {
+      HYPRE_IJMatrix  matrix;
+      HYPRE_IJVector  vector;
+      const IntArray *dofmap;
+   } u;
+   int          bit;
+   ArtifactKind kind;
+} PrintSystemArtifact;
+
+static uint32_t
+WriteArtifact(MPI_Comm comm, const PrintSystemArtifact *art, int mask,
+              const char *dump_dir, const char *object_name, int ls_id)
+{
+   if (!(mask & art->bit)) return ERROR_NONE;
+   bool missing = false;
+   if (art->kind == ART_MATRIX) missing = (bool)!art->u.matrix;
+   else if (art->kind == ART_VECTOR) missing = (bool)!art->u.vector;
+   else missing = (bool)(!art->u.dofmap || !art->u.dofmap->data);
+   if (missing)
+   {
+      HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id, "print_system skip %s: %s",
+                         art->label, art->null_note);
+      return ERROR_NONE;
+   }
+   char path[2 * MAX_FILENAME_LENGTH];
+   if (!PathJoin(path, sizeof(path), dump_dir, art->filename))
+      return hypredrv_ErrorFail(ERROR_FILE_NOT_FOUND,
+                                "print_system path too long for %s artifact", art->label);
+   HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id, "print_system write %s: %s",
+                      art->label, path);
+   if (art->kind == ART_DOFMAP)
+      return hypredrv_IntArrayWriteAsciiByRank(comm, art->u.dofmap, path);
+   HYPRE_Int ierr = art->kind == ART_MATRIX ? HYPRE_IJMatrixPrint(art->u.matrix, path)
+                                            : HYPRE_IJVectorPrint(art->u.vector, path);
+   return ierr ? hypredrv_ErrorFail(ERROR_HYPRE_INTERNAL,
+                                    "Could not write %s artifact to %s", art->label, path)
+               : ERROR_NONE;
+}
+
+#define PRINT_ART(lbl, note, fld, ptr, bit, k) \
+   {lbl ".out", (lbl), (note), {.fld = (ptr)}, PS(ARTIFACT_##bit), ART_##k}
 
 uint32_t
 hypredrv_LinearSystemDumpScheduled(MPI_Comm comm, LS_args *args, HYPRE_IJMatrix mat_A,
@@ -2585,114 +1012,63 @@ hypredrv_LinearSystemDumpScheduled(MPI_Comm comm, LS_args *args, HYPRE_IJMatrix 
                                    HYPRE_IJVector vec_x, const IntArray *dofmap,
                                    const PrintSystemContext *ctx, const char *object_name)
 {
-   PrintSystem_args *cfg = NULL;
-   char              decision_reason[160];
-   char              dump_dir[2 * MAX_FILENAME_LENGTH];
-   int               ls_id_for_log = 0;
-
-   if (!args || !ctx)
-   {
-      return ERROR_NONE;
-   }
-
-   cfg           = &args->print_system;
-   ls_id_for_log = (ctx->stats_ls_id >= 0) ? ctx->stats_ls_id : ctx->system_index;
-
-   int should_dump =
-      PrintSystemShouldDumpDetailed(cfg, ctx, decision_reason, sizeof(decision_reason));
-   HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id_for_log,
+   if (!args || !ctx) return ERROR_NONE;
+   PrintSystem_args *cfg   = &args->print_system;
+   int               ls_id = ctx->stats_ls_id >= 0 ? ctx->stats_ls_id : ctx->system_index;
+   const char       *type_name = (unsigned)cfg->type <= (unsigned)PS(TYPE_SELECTORS)
+                                    ? k_types[cfg->type].str
+                                    : "unknown";
+   char              reason[160];
+   bool              should = ShouldDumpDetailed(cfg, ctx, reason, sizeof(reason));
+   HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id,
                       "print_system evaluate: stage=%s type=%s artifacts=0x%x "
                       "system_index=%d timestep_index=%d variant=%d repetition=%d (%s)",
-                      PrintSystemStageName(ctx->stage), PrintSystemTypeName(cfg->type),
-                      cfg->artifacts, ctx->system_index, ctx->timestep_index,
-                      ctx->variant_index, ctx->repetition_index, decision_reason);
-   if (!should_dump)
+                      PS_STAGE_NAME(ctx->stage), type_name, cfg->artifacts,
+                      ctx->system_index, ctx->timestep_index, ctx->variant_index,
+                      ctx->repetition_index, reason);
+   if (!should)
    {
-      HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id_for_log,
+      HYPREDRV_LOG_COMMF(3, comm, object_name, ls_id,
                          "print_system skip: selection did not match");
       return ERROR_NONE;
    }
-
-   if (!PrintSystemChooseDumpDir(comm, cfg, object_name, dump_dir, sizeof(dump_dir)))
+   char dump_dir[2 * MAX_FILENAME_LENGTH];
+   if (!ChooseDumpDir(comm, cfg, object_name, dump_dir, sizeof(dump_dir)))
    {
-      hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
-      hypredrv_ErrorMsgAdd(
-         "Failed to create dump directory for linear_system.print_system");
-      /* GCOVR_EXCL_BR_START */
-      HYPREDRV_LOG_COMMF(2, comm, object_name, ls_id_for_log,
-                         /* GCOVR_EXCL_BR_STOP */
+      HYPREDRV_LOG_COMMF(2, comm, object_name, ls_id,
                          "print_system failed: cannot create dump directory");
-      return ERROR_FILE_NOT_FOUND;
+      return hypredrv_ErrorFail(
+         ERROR_FILE_NOT_FOUND,
+         "Failed to create dump directory for linear_system.print_system");
    }
-   HYPREDRV_LOG_COMMF(2, comm, object_name, ls_id_for_log, "print_system dump dir: %s",
-                      dump_dir);
-
+   HYPREDRV_LOG_COMMF(2, comm, object_name, ls_id, "print_system dump dir: %s", dump_dir);
+   const PrintSystemArtifact artifacts[] = {
+      PRINT_ART("matrix", "matrix object is NULL", matrix, mat_A, MATRIX, MATRIX),
+      PRINT_ART("precmat", "preconditioner matrix is NULL", matrix, mat_M, PRECMAT,
+                MATRIX),
+      PRINT_ART("rhs", "rhs vector is NULL", vector, vec_b, RHS, VECTOR),
+      PRINT_ART("x0", "initial guess vector is NULL", vector, vec_x0, X0, VECTOR),
+      PRINT_ART("xref", "reference solution is NULL", vector, vec_xref, XREF, VECTOR),
+      PRINT_ART("solution", "solution vector is NULL", vector, vec_x, SOLUTION, VECTOR),
+      PRINT_ART("dofmap", "dofmap is NULL", dofmap, dofmap, DOFMAP, DOFMAP)};
+   for (size_t i = 0; i < ARRAY_SIZE(artifacts); i++)
    {
-      const PrintSystemArtifact artifacts[] = {
-         {PRINT_SYSTEM_ARTIFACT_MATRIX, "matrix.out", "matrix", "matrix object is NULL",
-          mat_A, NULL, NULL},
-         {PRINT_SYSTEM_ARTIFACT_PRECMAT, "precmat.out", "precmat",
-          "preconditioner matrix is NULL", mat_M, NULL, NULL},
-         {PRINT_SYSTEM_ARTIFACT_RHS, "rhs.out", "rhs", "rhs vector is NULL", NULL, vec_b,
-          NULL},
-         {PRINT_SYSTEM_ARTIFACT_X0, "x0.out", "x0", "initial guess vector is NULL", NULL,
-          vec_x0, NULL},
-         {PRINT_SYSTEM_ARTIFACT_XREF, "xref.out", "xref", "reference solution is NULL",
-          NULL, vec_xref, NULL},
-         {PRINT_SYSTEM_ARTIFACT_SOLUTION, "solution.out", "solution",
-          "solution vector is NULL", NULL, vec_x, NULL},
-         {PRINT_SYSTEM_ARTIFACT_DOFMAP, "dofmap.out", "dofmap", "dofmap is NULL", NULL,
-          NULL, (dofmap && dofmap->data) ? dofmap : NULL},
-      };
-
-      for (size_t i = 0; i < sizeof(artifacts) / sizeof(artifacts[0]); i++)
-      {
-         uint32_t status = PrintSystemWriteArtifact(comm, &artifacts[i], cfg->artifacts,
-                                                    dump_dir, object_name, ls_id_for_log);
-         if (status)
-         {
-            return status;
-         }
-      }
+      uint32_t st =
+         WriteArtifact(comm, &artifacts[i], cfg->artifacts, dump_dir, object_name, ls_id);
+      if (st) return st;
    }
-
-   PrintSystemWriteDumpIndex(comm, cfg, ctx, dump_dir, object_name, ls_id_for_log);
-
-   HYPREDRV_LOG_COMMF(2, comm, object_name, ls_id_for_log, "print_system dump complete");
-
+   WriteMetadataAndIndex(comm, cfg, ctx, dump_dir, object_name, ls_id);
+   HYPREDRV_LOG_COMMF(2, comm, object_name, ls_id, "print_system dump complete");
    return ERROR_NONE;
 }
-
-/*-----------------------------------------------------------------------------
- * Report whether the print-system config requires a timestep schedule
- *-----------------------------------------------------------------------------*/
 
 int
 hypredrv_PrintSystemNeedsTimestepSchedule(const PrintSystem_args *cfg)
 {
-   if (!cfg || !cfg->enabled)
-   {
-      return 0;
-   }
-
-   if (cfg->type == PRINT_SYSTEM_TYPE_EVERY_N_TIMESTEPS)
-   {
-      return 1;
-   }
-
-   if (cfg->type != PRINT_SYSTEM_TYPE_SELECTORS ||
-       !cfg->selectors) /* GCOVR_EXCL_BR_LINE */
-   {
-      return 0;
-   }
-
+   if (!cfg || !cfg->enabled) return 0;
+   if (cfg->type == PS(TYPE_EVERY_N_TIMESTEPS)) return 1;
+   if (cfg->type != PS(TYPE_SELECTORS) || !cfg->selectors) return 0;
    for (size_t i = 0; i < cfg->num_selectors; i++)
-   {
-      if (cfg->selectors[i].basis == PRINT_SYSTEM_BASIS_TIMESTEP)
-      {
-         return 1;
-      }
-   }
-
+      if (cfg->selectors[i].basis == PS(BASIS_TIMESTEP)) return 1;
    return 0;
 }

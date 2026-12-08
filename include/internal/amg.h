@@ -15,131 +15,57 @@
 #include "internal/fsai.h"
 #include "internal/ilu.h"
 
-struct YAMLnode_struct;
-
-/*--------------------------------------------------------------------------
- * AMG complex smoother arguments struct
- *--------------------------------------------------------------------------*/
-
 typedef struct AMGsmt_args_struct
 {
-   HYPRE_Int type;
-   HYPRE_Int num_levels;
-   HYPRE_Int num_sweeps;
+   HYPRE_Int type, num_levels, num_sweeps;
    FSAI_args fsai;
    ILU_args  ilu;
 } AMGsmt_args;
 
-/*--------------------------------------------------------------------------
- * AMG relaxation arguments struct
- *--------------------------------------------------------------------------*/
-
 typedef struct AMGrlx_args_struct
 {
-   HYPRE_Int  type;
-   HYPRE_Int  down_type;
-   HYPRE_Int  up_type;
-   HYPRE_Int  coarse_type;
-   HYPRE_Int  down_sweeps;
-   HYPRE_Int  up_sweeps;
-   HYPRE_Int  coarse_sweeps;
-   HYPRE_Int  num_sweeps;
-   HYPRE_Int  order;
-   HYPRE_Int  points;
-   HYPRE_Real weight;
-   HYPRE_Real outer_weight;
+   HYPRE_Int  type, down_type, up_type, coarse_type;
+   HYPRE_Int  down_sweeps, up_sweeps, coarse_sweeps, num_sweeps, order, points;
+   HYPRE_Real weight, outer_weight;
    Cheby_args chebyshev;
 } AMGrlx_args;
 
-/*--------------------------------------------------------------------------
- * AMG aggressive coarsening arguments struct
- *--------------------------------------------------------------------------*/
-
 typedef struct AMGagg_args_struct
 {
-   HYPRE_Int  num_levels;
-   HYPRE_Int  num_paths;
-   HYPRE_Int  prolongation_type;
-   HYPRE_Int  max_nnz_row;
-   HYPRE_Int  P12_max_elements;
-   HYPRE_Real P12_trunc_factor;
-   HYPRE_Real trunc_factor;
+   HYPRE_Int  num_levels, num_paths, prolongation_type, max_nnz_row, P12_max_elements;
+   HYPRE_Real P12_trunc_factor, trunc_factor;
 } AMGagg_args;
-
-/*--------------------------------------------------------------------------
- * AMG coarsening arguments struct
- *--------------------------------------------------------------------------*/
 
 typedef struct AMGcsn_args_struct
 {
-   HYPRE_Int  type;
-   HYPRE_Int  rap2;
-   HYPRE_Int  mod_rap2;
-   HYPRE_Int  keep_transpose;
-   HYPRE_Int  sabs;
-   HYPRE_Int  num_functions;
-   HYPRE_Int  filter_functions;
-   HYPRE_Int  nodal;
-   HYPRE_Int  nodal_type;         /* HYPRE_BoomerAMGSetNodal mode for GM/LN interp */
-   HYPRE_Int  interp_vec_variant; /* -1 = auto, 1 = GM1, 2 = GM2, 3+ = LN interp */
-   HYPRE_Int  smooth_interp_vecs; /* -1 = auto; smooth the interp (rigid-body) vectors */
-   HYPRE_Int  interp_vec_qmax; /* -1 = auto; max nnz per row added by GM/LN expansion */
-   HYPRE_Real interp_vec_abs_q_trunc; /* drop GM/LN Q entries below this magnitude */
-   HYPRE_Int  seq_amg_th;
-   HYPRE_Int  min_coarse_size;
-   HYPRE_Int  max_coarse_size;
-   HYPRE_Int  max_levels;
-   HYPRE_Real max_row_sum;
-   HYPRE_Real strong_th;
+   HYPRE_Int  type, rap2, mod_rap2, keep_transpose, sabs;
+   HYPRE_Int  num_functions, filter_functions, nodal, nodal_type;
+   HYPRE_Int  interp_vec_variant, smooth_interp_vecs, interp_vec_qmax;
+   HYPRE_Real interp_vec_abs_q_trunc;
+   HYPRE_Int  seq_amg_th, min_coarse_size, max_coarse_size, max_levels;
+   HYPRE_Real max_row_sum, strong_th;
 } AMGcsn_args;
-
-/*--------------------------------------------------------------------------
- * AMG interpolation arguments struct
- *--------------------------------------------------------------------------*/
 
 typedef struct AMGint_args_struct
 {
-   HYPRE_Int  prolongation_type;
-   HYPRE_Int  restriction_type;
-   HYPRE_Int  max_nnz_row;
-   HYPRE_Real trunc_factor;
-   HYPRE_Real restrict_strong_th;
-   HYPRE_Real restrict_filter_th;
+   HYPRE_Int  prolongation_type, restriction_type, max_nnz_row;
+   HYPRE_Real trunc_factor, restrict_strong_th, restrict_filter_th;
 } AMGint_args;
-
-/*--------------------------------------------------------------------------
- * AMG preconditioner arguments struct
- *--------------------------------------------------------------------------*/
 
 typedef struct AMG_args_struct
 {
-   AMGint_args interpolation;
-   AMGagg_args aggressive;
-   AMGcsn_args coarsening;
-   AMGrlx_args relaxation;
-   AMGsmt_args smoother;
-
-   HYPRE_Int  max_iter;
-   HYPRE_Int  print_level;
-   HYPRE_Real tolerance;
-
-   /* GM/LN interpolation variant implied by how the near-null space was built
-      (full system vs. projected onto an MGR subblock). Used when the YAML knob
-      coarsening.interp_vec_variant is left on "auto". */
-   HYPRE_Int       interp_vec_variant;
-   HYPRE_Int       num_rbms;
+   AMGint_args     interpolation;
+   AMGagg_args     aggressive;
+   AMGcsn_args     coarsening;
+   AMGrlx_args     relaxation;
+   AMGsmt_args     smoother;
+   HYPRE_Int       max_iter, print_level, interp_vec_variant, num_rbms;
+   HYPRE_Real      tolerance;
    HYPRE_ParVector rbms[3];
-   uint64_t        rbm_source_generation;
+   uint64_t        rbm_source_generation, rbm_source_labels_hash;
    size_t          rbm_source_labels_size;
-   uint64_t        rbm_source_labels_hash;
 } AMG_args;
 
-/*--------------------------------------------------------------------------
- * Public prototypes
- *--------------------------------------------------------------------------*/
-
-void      hypredrv_AMGSetDefaultArgs(AMG_args *);
-void      hypredrv_AMGSetArgs(void *, struct YAMLnode_struct *);
 void      hypredrv_AMGCreate(AMG_args *, HYPRE_Solver *);
 HYPRE_Int hypredrv_AMGDestroy(HYPRE_Solver);
 void      hypredrv_AMGSetRBMs(AMG_args *, HYPRE_IJVector);

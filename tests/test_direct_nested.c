@@ -740,16 +740,15 @@ run_mgr_direct_hierarchy(const char *method, bool active_levels)
       ASSERT_EQ(HYPRE_IJVectorSetValues(x, 6, indices, zero), 0);
       ASSERT_EQ(HYPRE_IJVectorAssemble(x), 0);
       HYPRE_Precon precon = NULL;
-      hypredrv_PreconCreate(comm, PRECON_MGR, &args, dofmap, NULL, &precon, NULL, cycle,
-                            NULL);
+      hypredrv_PreconCreate(comm, &args, dofmap, NULL, &precon, NULL, cycle, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       ASSERT_NOT_NULL(precon);
       solver_args outer_args;
       hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_FGMRES, &outer_args);
-      outer_args.fgmres.relative_tol = 1.0e-10;
-      outer_args.fgmres.print_level  = 0;
-      hypredrv_Solver *outer         = NULL;
-      hypredrv_SolverCreate(comm, SOLVER_FGMRES, &outer_args, &outer);
+      outer_args.relative_tol = 1.0e-10;
+      outer_args.print_level  = 0;
+      hypredrv_Solver *outer  = NULL;
+      hypredrv_SolverCreate(comm, &outer_args, &outer);
       hypredrv_SolverSetupWithReuse(outer, precon, A, b, x, NULL, NULL, 0);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       ASSERT_EQ(args.mgr.num_active_levels, active_levels ? 2 : 0);
@@ -774,7 +773,7 @@ run_mgr_direct_hierarchy(const char *method, bool active_levels)
       ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
       ASSERT_EQ(HYPRE_IJMatrixDestroy(A), 0);
    }
-   hypredrv_PreconArgsDestroyOwnedConfig(PRECON_MGR, &args);
+   hypredrv_PreconArgsDestroyOwnedConfig(&args);
    hypredrv_IntArrayDestroy(&dofmap);
 }
 #endif
@@ -809,7 +808,7 @@ test_direct_disabled_backend_and_tolerance(void)
       solver_t method = methods[i].method;
       solver_args args;
       hypredrv_SolverArgsSetDefaultsForMethod(method, &args);
-      hypredrv_SolverArgsSetRelativeTol(method, &args, 0.25);
+      *hypredrv_SolverArgsRelativeTol(&args) = 0.25;
       const DirectOptions *options =
          (method == SOLVER_DSUPERLU) ? &args.dsuperlu.common : &args.mumps.common;
       ASSERT_EQ_DOUBLE(options->relative_tol, 0.25, 0.0);
@@ -834,23 +833,23 @@ test_direct_collective_options(void)
    MPI_Comm_size(comm, &size);
    solver_args args;
    hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_DSUPERLU, &args);
-   ASSERT_TRUE(hypredrv_SolverOptionsAgree(comm, SOLVER_DSUPERLU, &args));
+   ASSERT_TRUE(hypredrv_SolverOptionsAgree(comm, &args));
    hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_MUMPS, &args);
-   ASSERT_TRUE(hypredrv_SolverOptionsAgree(comm, SOLVER_MUMPS, &args));
+   ASSERT_TRUE(hypredrv_SolverOptionsAgree(comm, &args));
    if (size == 1) return;
 
    if (rank == 1) args.mumps.matrix_type = 1;
-   ASSERT_FALSE(hypredrv_SolverOptionsAgree(comm, SOLVER_MUMPS, &args));
+   ASSERT_FALSE(hypredrv_SolverOptionsAgree(comm, &args));
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
    hypredrv_ErrorStateReset();
 
    hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_DSUPERLU, &args);
    if (rank == 1) args.dsuperlu.nprow = 1;
-   ASSERT_FALSE(hypredrv_SolverOptionsAgree(comm, SOLVER_DSUPERLU, &args));
+   ASSERT_FALSE(hypredrv_SolverOptionsAgree(comm, &args));
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
    hypredrv_ErrorStateReset();
-   solver_t method = (rank == 1) ? SOLVER_PCG : SOLVER_DSUPERLU;
-   ASSERT_FALSE(hypredrv_SolverOptionsAgree(comm, method, &args));
+   args.method = (rank == 1) ? SOLVER_PCG : SOLVER_DSUPERLU;
+   ASSERT_FALSE(hypredrv_SolverOptionsAgree(comm, &args));
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
    hypredrv_ErrorStateReset();
 }
