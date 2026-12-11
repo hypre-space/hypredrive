@@ -137,6 +137,7 @@ int DestroyDistMesh(DistMesh **);
 int ParseArguments(int, char **, ProblemParams *, int, int);
 static void BuildLaplacianSystem(DistMesh *, const ProblemParams *, HYPRE_IJMatrix *,
                                  HYPRE_IJVector *);
+static int  BoundaryNode(HYPRE_BigInt, HYPRE_BigInt, HYPRE_BigInt, const HYPRE_Int[3]);
 int         WriteVTKsolution(DistMesh *, ProblemParams *, HYPRE_Real *);
 
 /*--------------------------------------------------------------------------
@@ -467,6 +468,7 @@ enum
 typedef struct
 {
    int       nparts;
+   HYPRE_Int n[3];                                                     /* global grid */
    HYPRE_Int lo[LAPLACIAN_MAX_PARTS][3], hi[LAPLACIAN_MAX_PARTS][3];   /* part */
    HYPRE_Int rlo[LAPLACIAN_MAX_PARTS][3], rhi[LAPLACIAN_MAX_PARTS][3]; /* covered */
    HYPRE_Int llo[LAPLACIAN_MAX_PARTS][3], lhi[LAPLACIAN_MAX_PARTS][3]; /* this rank */
@@ -522,6 +524,7 @@ CreatePartLayout(const DistMesh *mesh, HYPRE_Int amr_levels, PartLayout *layout)
    layout->nparts = (int)amr_levels + 1;
    for (int d = 0; d < 3; d++)
    {
+      layout->n[d]     = mesh->gdims[d];
       layout->lo[0][d] = 0;
       layout->hi[0][d] = mesh->gdims[d] - 1;
    }
@@ -558,8 +561,18 @@ CreatePartLayout(const DistMesh *mesh, HYPRE_Int amr_levels, PartLayout *layout)
    return 0;
 }
 
-/* Finite-volume row of cell `idx` on `part`. Dirichlet boundaries: u = 1 on
- * y = 0 and u = 0 elsewhere, exactly as in the IJ 7-point system. */
+/* A node of the part-0 grid on the domain boundary: a Dirichlet value, u = 1 on y = 0
+ * and u = 0 elsewhere, as in the IJ 7-point system. */
+static int
+DirichletCell(const PartLayout *layout, int part, const HYPRE_Int idx[3])
+{
+   return part == 0 && BoundaryNode(idx[0], idx[1], idx[2], layout->n);
+}
+
+/* Row of cell `idx` on `part`. On part 0 it is the row of the IJ 7-point system:
+ * weights c[d] (N[d] - 1)^2, Dirichlet rows, and Dirichlet neighbors lifted to the
+ * right-hand side. Refined parts are finite volumes with the same weights scaled by
+ * their spacing, coupled to the coarser part across their boundary. */
 static void
 LaplacianCellRow(const PartLayout *layout, const HYPRE_Real *c, int part,
                  const HYPRE_Int idx[3], CellRow *row)
@@ -567,9 +580,11 @@ LaplacianCellRow(const PartLayout *layout, const HYPRE_Real *c, int part,
    HYPRE_Real h        = ldexp(1.0, -part);
    int        has_fine = part + 1 < layout->nparts;
    memset(row, 0, sizeof(*row));
-   if (has_fine && InBox(idx, layout->rlo[part], layout->rhi[part]))
+   if ((has_fine && InBox(idx, layout->rlo[part], layout->rhi[part])) ||
+       DirichletCell(layout, part, idx))
    {
-      row->stencil[0] = 1.0; /* covered by the next level */
+      row->stencil[0] = 1.0; /* covered by the next level, or a Dirichlet value */
+      row->rhs        = part == 0 && idx[1] == 0 ? 1.0 : 0.0;
       return;
    }
    for (int d = 0; d < 3; d++)
@@ -577,25 +592,26 @@ LaplacianCellRow(const PartLayout *layout, const HYPRE_Real *c, int part,
       for (int side = -1; side <= 1; side += 2)
       {
          int        entry  = 1 + 2 * d + (side > 0);
-         HYPRE_Real coef   = c[d] * h;
+         HYPRE_Real inv_h  = layout->n[d] - 1;
+         HYPRE_Real coef   = c[d] * inv_h * inv_h * h;
          HYPRE_Int  nbr[3] = {idx[0], idx[1], idx[2]};
          nbr[d] += side;
          if (!InBox(nbr, layout->lo[part], layout->hi[part]))
          {
-            if (part == 0)
+            /* The coarse cell across the boundary of this refined part */
+            HYPRE_Int coarse[3];
+            for (int t = 0; t < 3; t++) coarse[t] = idx[t] / 2;
+            coarse[d] = side < 0 ? idx[d] / 2 - 1 : (idx[d] + 1) / 2;
+            row->stencil[0] += (2.0 / 3.0) * coef;
+            if (DirichletCell(layout, part - 1, coarse))
             {
-               /* Domain boundary */
-               row->stencil[0] += coef;
-               if (d == 1 && side < 0) row->rhs += h;
+               if (coarse[1] == 0) row->rhs += (2.0 / 3.0) * coef;
                continue;
             }
-            /* The coarse cell across the boundary of this refined part */
             int k           = row->nlinks++;
             row->to_part[k] = part - 1;
-            for (int t = 0; t < 3; t++) row->to_index[k][t] = idx[t] / 2;
-            row->to_index[k][d] = side < 0 ? idx[d] / 2 - 1 : (idx[d] + 1) / 2;
-            row->value[k]       = -(2.0 / 3.0) * coef;
-            row->stencil[0] += (2.0 / 3.0) * coef;
+            memcpy(row->to_index[k], coarse, sizeof(coarse));
+            row->value[k] = -(2.0 / 3.0) * coef;
          }
          else if (has_fine && InBox(nbr, layout->rlo[part], layout->rhi[part]))
          {
@@ -618,8 +634,9 @@ LaplacianCellRow(const PartLayout *layout, const HYPRE_Real *c, int part,
          }
          else
          {
-            row->stencil[entry] = -coef;
             row->stencil[0] += coef;
+            if (!DirichletCell(layout, part, nbr)) row->stencil[entry] = -coef;
+            else if (nbr[1] == 0) row->rhs += coef;
          }
       }
    }
