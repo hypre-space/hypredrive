@@ -71,24 +71,16 @@ static bool
 StructGridsEqual(hypre_StructGrid *a, hypre_StructGrid *b)
 {
    if (a == b) return true;
-   if (!a || !b || hypre_StructGridNDim(a) != hypre_StructGridNDim(b) ||
-       hypre_StructGridGlobalSize(a) != hypre_StructGridGlobalSize(b))
-      return false;
-   HYPRE_Int             ndim = hypre_StructGridNDim(a);
-   const hypre_BoxArray *ba = hypre_StructGridBoxes(a), *bb = hypre_StructGridBoxes(b);
-   if (!ba || !bb || hypre_BoxArraySize(ba) != hypre_BoxArraySize(bb)) return ba == bb;
-   for (HYPRE_Int d = 0; d < ndim; d++)
-      if (hypre_IndexD(hypre_StructGridPeriodic(a), d) !=
-          hypre_IndexD(hypre_StructGridPeriodic(b), d))
-         return false;
-   for (HYPRE_Int i = 0; i < hypre_BoxArraySize(ba); i++)
-      for (HYPRE_Int d = 0; d < ndim; d++)
-         if (hypre_BoxIMinD(hypre_BoxArrayBox(ba, i), d) !=
-                hypre_BoxIMinD(hypre_BoxArrayBox(bb, i), d) ||
-             hypre_BoxIMaxD(hypre_BoxArrayBox(ba, i), d) !=
-                hypre_BoxIMaxD(hypre_BoxArrayBox(bb, i), d))
-            return false;
-   return true;
+   if (!a || !b) return false;
+   hypre_BoxArray *ba = hypre_StructGridBoxes(a), *bb = hypre_StructGridBoxes(b);
+   /* hypre_BoxArraysEqual compares the size of its first array with itself. */
+   bool boxes =
+      ba == bb || (ba && bb && hypre_BoxArraySize(ba) == hypre_BoxArraySize(bb) &&
+                   hypre_BoxArraysEqual(ba, bb));
+   return boxes && hypre_StructGridNDim(a) == hypre_StructGridNDim(b) &&
+          hypre_StructGridGlobalSize(a) == hypre_StructGridGlobalSize(b) &&
+          hypre_IndexesEqual(hypre_StructGridPeriodic(a), hypre_StructGridPeriodic(b),
+                             hypre_StructGridNDim(a));
 }
 
 static bool
