@@ -13,7 +13,8 @@ file. Application code can pass a YAML string to ``HYPREDRV_InputArgsParse``. Bo
 use the same YAML structure.
 
 Most keywords are optional and have default values. In a file-based driver workflow,
-iterative solvers require a ``preconditioner`` section. The ``solver`` defaults to ``pcg`` and
+iterative solvers require a ``preconditioner`` section unless the solver is itself a
+ParCSR method (see :ref:`ParCSRSolvers`). The ``solver`` defaults to ``pcg`` and
 ``linear_system`` must provide a file-backed system. Library callers can omit the
 ``linear_system`` section when they attach in-memory matrices and vectors through the
 C API. The reference marks conditionally required keywords as `possibly required`.
@@ -136,6 +137,10 @@ caller may instead attach the matrix and vectors programmatically.
 - ``type`` - The format of the linear system matrix. Available options are ``online``,
   ``ij``, ``parcsr``, and ``mtx``. The default value is ``ij``. The file reader supports
   ``ij`` and ``mtx``; ``online`` and ``parcsr`` are for programmatic/in-memory workflows.
+
+- ``interface`` - The kind of matrix and vector handles that a library caller attaches.
+  Available options are ``ij``, ``struct``, and ``sstruct``. The default value is
+  ``ij``. See :ref:`StructuredInterfaces`. The file-based driver always uses ``ij``.
 
 - ``matrix_filename`` - (Possibly required) Filename of the linear system matrix. A
   file-based run can use this, ``matrix_basename``, or ``sequence_filename`` as its
@@ -519,6 +524,109 @@ uncompressed manifest contains provenance and debug information. This includes t
 range, input paths, codec, and build metadata. The manifest does not affect run-time
 reconstruction. See :ref:`utilities` for the container structure.
 
+.. _StructuredInterfaces:
+
+Struct and SStruct interfaces
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``interface: struct`` or ``interface: sstruct``, hypredrive solves systems whose
+matrix and vectors are hypre Struct or SStruct objects. This requires hypre 3.0.0 or
+newer; older builds reject both values when the input is parsed.
+
+The application builds and assembles the objects with hypre's own construction
+routines and attaches them with the usual calls:
+``HYPREDRV_LinearSystemSetMatrix``, ``HYPREDRV_LinearSystemSetRHS`` and, optionally,
+``HYPREDRV_LinearSystemSetPrecMatrix``, ``HYPREDRV_LinearSystemSetSolution``,
+``HYPREDRV_LinearSystemSetInitialGuess`` and
+``HYPREDRV_LinearSystemSetReferenceSolution``. The same create, setup, apply and
+query calls then run the solver. ``HYPREDRV_LinearSystemGetMatrix``, ``GetRHS`` and
+``GetSolution`` return the Struct/SStruct handles.
+
+.. code-block:: yaml
+
+    linear_system:
+      interface: struct
+    solver:
+      pfmg:
+        relative_tol: 1.0e-8
+        max_iter: 100
+
+Rules for the Struct/SStruct interfaces:
+
+- **Select the interface before attaching objects.** Parse the configuration first.
+  An omitted ``interface`` key inherits the interface already bound to the object, and
+  an explicit change is rejected while matrices, vectors or solvers are attached.
+- **The interface is a contract.** A ``HYPRE_Matrix`` or ``HYPRE_Vector`` handle does
+  not identify its type, so hypredrive cannot detect a handle of the wrong kind:
+  attaching one is undefined behavior. Set the interface in the application (an inline
+  YAML string or an override argument) and not in a file that users edit.
+- **Objects must be assembled and compatible.** The matrix must be square. All
+  attached objects must share one grid, ghost layout and memory location. SStruct
+  objects must use ``HYPRE_SSTRUCT`` storage; ``HYPRE_PARCSR`` and ``HYPRE_STRUCT``
+  storage are rejected. hypredrive checks compatibility on all ranks before setup.
+- **Objects must live where the solve runs.** hypredrive does not migrate Struct/SStruct
+  objects and does not change hypre's global memory location under these interfaces.
+  With GPU support, hypre creates new objects in device memory, which matches the
+  default ``general.exec_policy: device``. For a host run on a GPU-enabled build, call
+  ``HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST)`` and
+  ``HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST)`` before creating the objects and set
+  ``general.exec_policy: host``. A mismatch is reported as an error before setup.
+- **Assembly values on GPUs.** hypre reads the values passed to
+  ``HYPRE_StructMatrixSetBoxValues``, ``HYPRE_SStructMatrixSetBoxValues`` and the
+  vector equivalents in the memory location of the object, so pass device memory
+  for device objects (see ``StructuredValuesStage`` in ``examples/src/C_laplacian``).
+- **Device limits (observed with hypre 3.2.1 and CUDA 13.3).** ``ssamg`` with
+  ``interp_type: unstructured`` crashes in hypre's setup on device objects, so it is
+  rejected under ``general.exec_policy: device``. SSAMG setup on multi-part grids
+  fails in cuSPARSE SpGEMM, so these interfaces always use hypre's own SpGEMM:
+  ``general.use_vendor_spgemm`` is ignored.
+- **Do not change hypre's global memory location after building Struct/SStruct objects.**
+  hypre's structured solvers require it to match the location their operands were
+  created with, even on CPU-only builds. An ``ij`` object in the same process sets it
+  from its own ``general.exec_policy`` when its solver is created
+  (``HYPRE_SetMemoryLocation``). If an application mixes ``ij`` and Struct/SStruct objects, it
+  should use the same ``general.exec_policy`` for both and build the Struct/SStruct objects
+  after the first ``ij`` solver is created.
+- **Valid solvers and preconditioners:**
+
+  .. list-table::
+     :header-rows: 1
+     :widths: 14 30 28 28
+
+     * - Interface
+       - Standalone ``solver``
+       - Krylov ``solver``
+       - ``preconditioner``
+     * - ``ij``
+       - ``amg``, ``mgr``, ``ilu``, ``fsai``, ``ams``, ``ads``, ``schwarz``
+         (:ref:`ParCSRSolvers`)
+       - ``pcg``, ``gmres``, ``fgmres``, ``bicgstab``
+       - the ParCSR methods, ``none``
+     * - ``struct``
+       - ``pfmg``, ``smg``
+       - the same four
+       - ``pfmg``, ``smg``, ``none``
+     * - ``sstruct``
+       - ``syspfmg``, ``split``, ``ssamg``
+       - the same four
+       - ``syspfmg``, ``split``, ``ssamg``, ``none``
+
+- **An omitted** ``preconditioner`` **section means** ``none``. hypredrive never
+  selects a Struct/SStruct multigrid method implicitly. A standalone solver takes no
+  preconditioner, and it rejects a preconditioning matrix that differs from the
+  system matrix.
+- **These features are IJ-only** and return an error under a Struct/SStruct interface when
+  requested: reading or generating systems (``LinearSystemBuild``, file inputs,
+  ``SetRHS(NULL)``), CSR and array input, ``file`` and ``random`` initial guesses,
+  flat value and length getters, norms other than L2, linear-system dumps and
+  printing, scaling, dofmaps and dof labels, null-space modes, state vectors, the
+  eigenspectrum, adaptive preconditioner reuse, and the MGR/AMS/ADS auxiliary
+  operators.
+
+Read the solution through hypre after ``HYPREDRV_LinearSystemGetSolution``. For an
+SStruct vector, call ``HYPRE_SStructVectorGather`` before ``GetValues`` or
+``GetBoxValues``; hypredrive does not gather for you.
+
 Solver
 ------
 
@@ -532,7 +640,190 @@ omitted, hypredrive uses ``pcg``. These solver types are available:
 - ``dsuperlu`` - Distributed sparse LU with SuperLU_DIST.
 - ``mumps`` - Distributed sparse direct solve with MUMPS.
 
+These Struct/SStruct multigrid methods run as standalone solvers, without a Krylov solver or a
+preconditioner (see :ref:`StructuredSolvers`):
+
+- ``pfmg``, ``smg`` - Struct multigrid (``interface: struct``).
+- ``syspfmg``, ``split``, ``ssamg`` - SStruct solvers (``interface: sstruct``).
+
+The ParCSR preconditioner methods also run as standalone solvers (see
+:ref:`ParCSRSolvers`):
+
+- ``amg``, ``mgr``, ``ilu``, ``fsai``, ``ams``, ``ads``, ``schwarz`` (``interface: ij``),
+  and the scalar relaxation solvers ``jacobi`` and ``gauss-seidel``.
+
 Put the solver type on a new indentation level under ``solver``.
+
+.. _ParCSRSolvers:
+
+ParCSR methods as solvers
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Any method of the ``preconditioner`` section can be the solver itself: it iterates
+until the residual is small instead of applying one cycle per Krylov iteration. Write
+the method under ``solver`` with the keys of its preconditioner section, and omit the
+``preconditioner`` section (an explicit one is rejected):
+
+.. code-block:: yaml
+
+   solver:
+     amg:
+       tolerance: 1.0e-8
+       max_iter: 50
+       coarsening:
+         type: pmis
+
+The scalar form (``solver: amg``) uses the method defaults. ``solver: jacobi`` and
+``solver: gauss-seidel`` are single-level relaxation solvers.
+
+The method's own ``max_iter`` and ``tolerance`` keys are the stopping options. Their
+defaults depend on the role:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Behavior
+     - Solver
+     - Preconditioner
+   * - Stopping defaults
+     - ``tolerance: 1.0e-6``, ``max_iter: 100``
+     - ``tolerance: 0``, ``max_iter: 1`` (one application)
+   * - Initial guess
+     - uses the current solution
+     - starts from zero on each application
+   * - Operator
+     - sets up and solves with the system matrix
+     - sets up and applies with the preconditioning matrix
+
+As for the Struct/SStruct solvers, convergence is the verified relative residual
+:math:`\|b - Ax\|_2 / \|b\|_2`, computed once after each solve and compared with
+``tolerance`` (``HYPREDRV_LinearSolverSetRelativeTol`` changes it). A solve that stops at
+``max_iter`` above the tolerance is *not converged*, and the call still returns success.
+``HYPREDRV_LinearSolverGetNumIter`` returns the number of iterations hypre ran, and
+``HYPREDRV_LinearSolverGetSetupTime`` the time of ``HYPREDRV_LinearSolverSetup``.
+
+Differences between the methods:
+
+- ``fsai`` always runs ``max_iter`` iterations: hypre's tolerance test for FSAI is not a
+  relative residual test. ``tolerance`` still defines convergence.
+- ``ilu`` is a Richardson iteration on a one-level factorization and needs many
+  iterations on large systems.
+- ``schwarz`` iterates only for the overlapping variants (``ras-*`` and ``as-*``). The
+  domain-based variants (``mp``, ``ad``, ``par-ad``, ``par-mp`` and ``mp-fw``) apply one
+  sweep per solve in hypre: ``max_iter`` and ``tolerance`` do not drive them, the reported
+  iteration count is 1, and convergence is whatever the verified residual says.
+- ``mgr`` needs a dofmap, and ``ams`` and ``ads`` need their discrete operators and
+  coordinates, exactly as preconditioners. A missing input is reported at setup. An ``mgr``
+  without reduction levels and with a coarsest-level solver other than ``amg`` (or with a
+  nested Krylov solver) applies that solver once per solve, so ``max_iter`` does not
+  drive it and the reported iteration count is 1.
+- ``schwarz`` is not available on GPUs.
+
+Examples: ``examples/ex1-amg-solver.yml``, ``examples/ex1-ilu-solver.yml``,
+``examples/ex5-mgr-solver.yml`` (with ``ex5-solver.yml``),
+``examples/src/C_maxwell/ams-solver.yml`` and ``examples/src/C_graddiv/ads-solver.yml``.
+
+A standalone ParCSR method rejects a preconditioning matrix that differs from the system
+matrix and a ``struct`` or ``sstruct`` interface. It works with ``solver.scaling``.
+Preconditioner reuse and variants apply to preconditioners only.
+
+.. _StructuredSolvers:
+
+Struct and SStruct solvers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Each Struct/SStruct method accepts the scalar form (``solver: pfmg``) and the mapped form. The
+same keys configure the method as a ``preconditioner``. The two roles differ only in
+their defaults:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Behavior
+     - Standalone solver
+     - Preconditioner
+   * - Stopping defaults
+     - ``relative_tol: 1.0e-6``, ``max_iter: 100``
+     - ``relative_tol: 0``, ``max_iter: 1`` (one cycle)
+   * - Initial guess
+     - uses the current solution
+     - starts from zero on each application
+   * - Operator
+     - sets up and solves with the system matrix
+     - sets up and applies with the preconditioning matrix
+
+All five methods accept ``relative_tol``, ``max_iter``, ``print_level`` and
+``logging``. The remaining keys are:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 84
+
+   * - Method
+     - Additional keys
+   * - ``pfmg``
+     - ``rel_change``, ``max_levels``, ``relax_type`` (``jacobi``, ``weighted-jacobi``,
+       ``rb-gs``, ``rb-gs-nonsym``), ``jacobi_weight``, ``rap_type`` (``galerkin``,
+       ``non-galerkin``, ``general``), ``num_pre_relax``, ``num_post_relax``,
+       ``skip_relax``
+   * - ``smg``
+     - ``rel_change``, ``memory_use``, ``num_pre_relax``, ``num_post_relax``
+   * - ``syspfmg``
+     - ``rel_change``, ``relax_type`` (``jacobi``, ``weighted-jacobi``, ``rb-gs``),
+       ``jacobi_weight``, ``num_pre_relax``, ``num_post_relax``, ``skip_relax``
+   * - ``split``
+     - ``struct_solver`` (``smg``, ``pfmg``, ``jacobi``; default ``smg``)
+   * - ``ssamg``
+     - ``rel_change``, ``max_levels``, ``interp_type`` (``structured``,
+       ``unstructured``), ``relax_type`` (``jacobi``, ``weighted-jacobi``,
+       ``l1-jacobi``, ``rb-gs``), ``relax_weight``, ``num_pre_relax``,
+       ``num_post_relax``, ``num_coarse_relax``, ``skip_relax``,
+       ``coarse_solver_type`` (``weighted-jacobi``, ``boomeramg``),
+       ``max_coarse_size``, ``non_galerkin_rap``, ``print_freq``
+
+A negative ``jacobi_weight`` or ``relax_weight`` (the default) keeps hypre's own weight.
+The array-valued grid-spacing options (``dxyz``) are not available.
+
+**Convergence.** hypre's Struct/SStruct multigrid solvers return successfully when they reach
+``max_iter``, and their own final residual norm is taken in the middle of a cycle. A
+standalone solver therefore reports hypredrive's own result. After each solve,
+hypredrive computes :math:`\|b - Ax\|_2 / \|b\|_2` (the denominator is 1 for a zero
+right-hand side). ``HYPREDRV_LinearSolverGetFinalRelativeResidualNorm`` returns that
+value. ``HYPREDRV_LinearSolverGetConverged`` reports convergence when it is at or below
+``relative_tol``. This test can disagree with hypre's own stopping test near the
+tolerance, in either direction. Consequences:
+
+- A solve that stops at ``max_iter`` above the tolerance is *not converged*, and the
+  call still returns success.
+- With ``relative_tol: 0`` (a fixed number of cycles), the solver is reported as not
+  converged unless the residual is exactly zero.
+- With ``rel_change`` enabled, the hypre solver must also have stopped before
+  ``max_iter``.
+- ``max_iter: 0`` is rejected for a standalone solver.
+
+hypre's early exits are kept as they are. With a positive tolerance and a zero
+right-hand side, ``pfmg``, ``smg``, ``syspfmg`` and ``split`` return a zero solution
+without iterating, even from a nonzero guess; ``ssamg`` keeps iterating. The multigrid
+methods run at least one cycle from an exact initial guess.
+
+``HYPREDRV_LinearSolverGetSetupTime`` returns the time to build the multigrid
+hierarchy. Each ``HYPREDRV_LinearSolverSetup`` call rebuilds it; repeated
+``HYPREDRV_LinearSolverApply`` calls reuse it.
+
+Method restrictions that hypredrive enforces because hypre does not:
+
+- ``syspfmg`` accepts a single part with cell-centered variables.
+- ``ssamg`` accepts one variable per part. Several coupled parts are supported.
+- ``ssamg`` uses structured interpolation by default (hypre's documented default).
+  The ``unstructured`` variant fails for some grid sizes, and in parallel on grids
+  with inter-part graph entries, in hypre 3.2.1.
+- ``split`` is a block-Jacobi iteration over the diagonal Struct blocks. It converges
+  slowly on strongly coupled systems; give it a suitable ``max_iter``.
+
+When a Struct/SStruct multigrid method preconditions ``pcg``, choose symmetric options (for
+example equal ``num_pre_relax`` and ``num_post_relax``, and a symmetric ``relax_type``).
 
 Scaling
 ~~~~~~~
@@ -1019,7 +1310,9 @@ Preconditioner
 --------------
 
 The ``preconditioner`` section specifies the preconditioner configuration.
-It is mandatory for iterative solvers. Available options for the preconditioner type are:
+It is mandatory for iterative solvers under ``interface: ij``. Under ``interface: struct``
+and ``sstruct``, an omitted section means ``none``. Available options for the
+preconditioner type are:
 
 - ``none`` - run the Krylov solver without a preconditioner. Use the scalar form
   ``preconditioner: none``.
@@ -1032,6 +1325,9 @@ It is mandatory for iterative solvers. Available options for the preconditioner 
 - ``ams``: auxiliary-space Maxwell solver (for H(curl) / edge-element problems).
 - ``ads``: auxiliary-space divergence solver (for H(div) / face-element problems).
 - ``schwarz``: overlapping Schwarz (available with HYPRE 3.1.0 develop number 55 or newer).
+- ``pfmg``, ``smg``: Struct multigrid (``interface: struct``; see :ref:`StructuredSolvers`).
+- ``syspfmg``, ``split``, ``ssamg``: SStruct methods (``interface: sstruct``).
+- ``none``: no preconditioner (scalar form only: ``preconditioner: none``).
 
 Put a configurable preconditioner type at a new indentation level below
 ``preconditioner``. The fixed ``jacobi`` and ``gauss-seidel`` types use scalar forms.
@@ -1071,7 +1367,9 @@ Preconditioner reuse
 For a **sequence of linear systems**, you can reuse one preconditioner across multiple
 systems. Examples include multiple right-hand sides and time steps. This reuse reduces
 setup work. `hypredrive` rebuilds the preconditioner only at selected system indices. At
-other indices, it applies the previous factorization.
+other indices, it applies the previous factorization. The reused preconditioner was built
+for the first system's size (and, for Struct/SStruct, its grid and ghost layout), so every
+system of the sequence must keep it: a system of another size needs a rebuild.
 
 A ``reuse`` subsection under ``preconditioner`` configures this behavior.
 

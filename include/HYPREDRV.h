@@ -764,6 +764,27 @@ extern "C"
     * handle. A rejected input preserves both installed matrices and their ownership.
     * NULL clears both attachments. Shared matrix handles retain their ownership.
     *
+    * @par Struct and SStruct interfaces
+    * With ``linear_system.interface: struct`` or ``sstruct`` (hypre >= 3.0.0), this
+    * and the other attachment calls (HYPREDRV_LinearSystemSetPrecMatrix(),
+    * HYPREDRV_LinearSystemSetRHS(), HYPREDRV_LinearSystemSetSolution(),
+    * HYPREDRV_LinearSystemSetInitialGuess(),
+    * HYPREDRV_LinearSystemSetReferenceSolution()) take assembled
+    * HYPRE_StructMatrix / HYPRE_StructVector or HYPRE_SStructMatrix /
+    * HYPRE_SStructVector handles, cast to HYPRE_Matrix / HYPRE_Vector, that the
+    * application built with hypre. The handle getters return those same handles.
+    * - Parse the input that selects the interface **before** attaching objects.
+    * - The interface is a caller contract: a handle does not identify its type,
+    *   and attaching a handle of another kind is undefined behavior.
+    * - SStruct objects must use HYPRE_SSTRUCT storage. All attached objects must
+    *   share one grid and ghost layout, and live in the memory that
+    *   general.exec_policy selects (hypredrive does not migrate them); this is
+    *   checked on every rank when a solver workflow starts.
+    * - Right-hand-side generation (a NULL argument), file and random initial
+    *   guesses, and the IJ/ParCSR-only entry points (CSR/array input, flat value
+    *   getters, dofmaps, scaling, null-space modes, state vectors, printing,
+    *   auxiliary operators) return an error under these interfaces.
+    *
     * @param hypredrv The HYPREDRV_t object for which the linear system matrix is to be
     * associated.
     *
@@ -1960,6 +1981,8 @@ extern "C"
     *
     * Sets up only the preconditioner, without setting up the enclosing linear solver.
     * Use this when applying the preconditioner standalone via HYPREDRV_PreconApply().
+    * Under the struct and sstruct interfaces the setup needs the right-hand side
+    * for its layout and allocates the solution vector when none is attached.
     *
     * @note HYPREDRV_LinearSolverSetup() sets up the preconditioner internally as part
     * of the combined solver setup. A prior call to this function is **not required**
@@ -2040,8 +2063,9 @@ extern "C"
    /**
     * @brief Change the relative convergence tolerance of the solver.
     *
-    * For direct solvers this sets the tolerance used to verify the true relative
-    * residual.
+    * This applies to Krylov solvers, to standalone methods (Struct/SStruct multigrid
+    * solvers and ParCSR preconditioner methods used as the solver), and, for direct
+    * solvers, to the verification of the true relative residual.
     *
     * Takes effect on the next HYPREDRV_LinearSolverApply, for the live solver
     * (if any) and for solvers created afterwards, overriding the value given in
@@ -2051,6 +2075,8 @@ extern "C"
     * criteria (minimum iterations, non-L2 norm, relative change, residual or
     * convergence-factor tolerances) keep those criteria.
     * Use the same tolerance on every rank participating in the solve.
+    * A Split solver set up with a zero tolerance keeps iterating up to max_iter
+    * until its next setup, because hypre prepares its stopping test there.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param tol      New relative tolerance, in [0, 1).
@@ -2084,7 +2110,8 @@ extern "C"
     * valid pointer to an initialized HYPREDRV_t object. Passing a NULL or uninitialized
     * object will result in an error. The function assumes that the preconditioner method,
     * solver, matrix, RHS vector, and solution vector are properly set in the input
-    * arguments.
+    * arguments. Under the struct and sstruct interfaces both vectors must have the
+    * layout of the vectors used at setup, and the output starts from zero.
     *
     * Example Usage:
     * @code
@@ -2379,8 +2406,14 @@ extern "C"
     * @brief Get the convergence flag from the last linear solve.
     *
     * Call after HYPREDRV_LinearSolverApply and before destroying the solver.
-    * Direct solvers report convergence when the verified L2 relative residual meets
-    * the configured relative tolerance.
+    * Direct and standalone solvers (pfmg, smg, syspfmg, split, ssamg, and ParCSR
+    * preconditioner methods used as the solver) report hypredrive's own flag: the
+    * verified L2 relative residual of the last solve is at or below the relative
+    * tolerance (measured against 1 for a zero right-hand side of a standalone
+    * solver). hypre returns successfully from standalone solvers when they reach the
+    * iteration limit, so neither a successful return nor the iteration count implies
+    * convergence. With a zero tolerance (fixed cycles) the flag is set only for an
+    * exactly zero residual.
     * A zero value means the solver stopped without reaching its tolerance (e.g.,
     * it hit the maximum number of iterations). A solve that starts at the
     * solution is also reported as converged when its final relative residual
@@ -2407,9 +2440,11 @@ extern "C"
     * @brief Get the final relative residual norm from the last linear solve.
     *
     * Call after HYPREDRV_LinearSolverApply and before destroying the solver.
-    * Direct solvers return the verified L2 relative residual. A Krylov solver
-    * returns its native value unless convergence was verified from the true
-    * residual, in which case this returns the verified L2 relative residual.
+    * Direct and standalone solvers return the verified L2 relative residual computed
+    * after the solve (hypre's own value of a Struct/SStruct solver is taken in the
+    * middle of a cycle and is undefined without logging). A Krylov solver returns its
+    * native value unless convergence was verified from the true residual, in which
+    * case this returns the verified L2 relative residual.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param norm     Pointer to store the final relative residual norm.
@@ -2429,8 +2464,8 @@ extern "C"
    /**
     * @brief Get the setup time from the last linear solve.
     *
-    * Includes factorization for direct solvers and preconditioner setup for iterative
-    * solvers.
+    * Includes factorization for direct solvers, preconditioner setup for Krylov
+    * solvers, and the hierarchy setup of standalone solvers.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param seconds  Pointer to store the setup time in the currently configured

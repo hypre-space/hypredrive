@@ -314,7 +314,8 @@ Example 1: Laplace's equation
 -----------------------------
 
 This section documents a scalar diffusion/Laplace example from an application.
-The application uses the hypre IJ interface through ``libHYPREDRV``. It mirrors the driver in
+The application uses the hypre IJ interface through ``libHYPREDRV`` (and, optionally,
+the Struct or SStruct interface; see below). It mirrors the driver in
 ``examples/src/C_laplacian/laplacian.c`` and demonstrates multiple finite-difference
 stencils on a structured grid.
 
@@ -483,6 +484,13 @@ partitioning, number of solves, verbosity, and visualization. Include bit 4 in
      -c2 <cxy> <cxz> <cyz> : Edge coefficients for the 19-point stencil (1 1 1)
      -P <Px> <Py> <Pz> : Processor grid dimensions (1 1 1)
      -s <val>          : Stencil type: 7 19 27 125 (7)
+     -m <type>         : Matrix/vector objects: ij struct sstruct (ij)
+                            struct/sstruct use the 7-point stencil and the
+                            Struct/SStruct solvers (pfmg, smg / ssamg, split, syspfmg);
+                            they require hypre >= 3.0.0
+     -amr <L>          : Refinement levels of the sstruct grid (0)
+                            each level refines the central half of the
+                            previous one and is a separate part
      -ns|--nsolve <n>  : Number of times to solve the system (5)
      -vis [m]          : Visualization mode (default: off, bare -vis: binary)
                             0: none
@@ -505,6 +513,69 @@ depend on the build.
 
 .. literalinclude:: ../../examples/refOutput/laplacian.txt
    :language: text
+
+Struct and SStruct objects
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The same driver can build the 7-point system with hypre's Struct or SStruct
+interface and solve it with the Struct/SStruct multigrid methods (hypre 3.0.0 or newer). See
+:ref:`StructuredInterfaces` for the rules that apply.
+
+``-m struct`` builds a ``HYPRE_StructMatrix`` and a ``HYPRE_StructVector`` on the same
+grid and partition as the IJ system. Without ``-i`` the driver uses standalone PFMG:
+
+.. code-block:: bash
+
+  mpirun -np 4 ./laplacian -n 64 64 64 -P 2 2 1 -m struct
+
+``-m sstruct`` builds a ``HYPRE_SStructMatrix`` and a ``HYPRE_SStructVector``. Without
+``-i`` the driver uses standalone SSAMG. With ``-amr <L>`` the grid becomes a
+composite adaptive mesh with one part per refinement level. Part 0 covers the whole
+domain. Each further part refines the central half of the previous part by a factor
+of two:
+
+.. code-block:: bash
+
+  mpirun -np 8 ./laplacian -n 32 32 32 -P 2 2 2 -m sstruct -amr 2
+
+The refined operator is a cell-centered finite-volume discretization:
+
+- A face between two cells of level :math:`l` has the coefficient
+  :math:`c_d\,h_l`, with :math:`h_l = 2^{-l}` in units of the coarse spacing.
+- A coarse cell exchanges flux with each of the four fine cells across a
+  coarse-fine face. Each of these couplings has the coefficient
+  :math:`\tfrac{2}{3}\,c_d\,h_{l+1}` (the fine face area over the distance between
+  the cell centers). They are graph (non-stencil) entries that connect two parts.
+- Coarse cells that lie under a finer part keep an identity row.
+
+The matrix is symmetric, and on a single level it equals the IJ 7-point system.
+Every refined level needs at least four cells per direction.
+
+.. note::
+
+   With hypre 3.2.1, SSAMG setup can abort in parallel runs with two or more
+   refinement levels (an MPI error raised from ``hypre_SStructMatmultCommunicate``).
+   It happens when, on some multigrid level, a process owns boxes of one part but not
+   of another part that its neighbors still own. With this driver, grid sizes 16, 32
+   and 64 work, and 20, 24, 36, 40 and 48 fail. Serial runs and one refinement level
+   are not affected.
+
+   With GPU support the driver builds Struct and SStruct objects in device memory,
+   so ``general.exec_policy: host`` is rejected for ``-m struct`` and ``-m sstruct``.
+
+The driver sets ``linear_system.interface`` itself, because the value must match the
+objects it builds. A YAML file given with ``-i`` selects the solver, for example
+``examples/laplacian-struct.yml`` (PCG preconditioned by SMG) and
+``examples/laplacian-amr.yml`` (PCG preconditioned by SSAMG):
+
+.. code-block:: bash
+
+  mpirun -np 8 ./laplacian -n 32 32 32 -P 2 2 2 -m sstruct -amr 2 \
+         -i examples/laplacian-amr.yml
+
+For each solve the driver prints the iteration count, the verified relative residual
+and whether the solver converged. Solution output (``-vis``) and linear-system
+printing use flat IJ data and are skipped for Struct/SStruct objects.
 
 .. note::
    Python examples are in ``interfaces/python/examples``. See :ref:`PythonInterface`.

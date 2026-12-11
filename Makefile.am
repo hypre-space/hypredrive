@@ -34,8 +34,8 @@ libHYPREDRV_la_LDFLAGS = -version-info $(HYPREDRV_ABI_VERSION):0:0 \
 
 include_HEADERS = include/HYPREDRV.h include/HYPREDRV_utils.h
 nodist_include_HEADERS = HYPREDRV_config.h
-INTERNAL_HEADER_FILES = include/internal/amg.h include/internal/args.h \
-			include/internal/bridge_row_bounds.h \
+INTERNAL_HEADER_FILES = include/internal/algebra.h include/internal/amg.h include/internal/args.h \
+			include/internal/bridge_interface.h include/internal/bridge_row_bounds.h \
 			include/internal/ads.h include/internal/ams.h \
 			include/internal/cheby.h \
 			include/internal/compatibility.h include/internal/comp.h \
@@ -52,6 +52,7 @@ INTERNAL_HEADER_FILES = include/internal/amg.h include/internal/args.h \
 			include/internal/precon_reuse.h include/internal/presets.h \
 			include/internal/scaling.h include/internal/schwarz.h \
 			include/internal/slots.h include/internal/solver.h include/internal/stats.h \
+			include/internal/structured.h \
 			include/internal/utils.h include/internal/yaml.h
 noinst_HEADERS = src/internal/vector_tags.h src/internal/object.h src/internal/logging.h $(INTERNAL_HEADER_FILES)
 ACLOCAL_AMFLAGS = -I m4
