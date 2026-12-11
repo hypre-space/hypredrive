@@ -31,7 +31,6 @@
 #include <string.h>
 
 #include "HYPREDRV.h"
-#include "internal/bridge_interface.h"
 #include "internal/compatibility.h"
 
 static const char *HYPREDRV_MATLAB_DEFAULT_YAML = "solver:\n"
@@ -48,6 +47,9 @@ static const char *HYPREDRV_MATLAB_DEFAULT_YAML = "solver:\n"
 
 static int HYPREDRV_matlab_initialized     = 0;
 static int HYPREDRV_matlab_initialized_mpi = 0;
+#if HYPRE_RELEASE_NUMBER >= 22900
+static int HYPREDRV_matlab_owns_hypre = 0;
+#endif
 static int HYPREDRV_matlab_atexit          = 0;
 
 typedef char HYPREDRV_matlab_requires_double_hypre_real
@@ -70,6 +72,13 @@ HYPREDRV_MatlabAtExit(void)
                             "HYPREDRV_Finalize failed with code 0x%x",
                             (unsigned int)code);
       }
+#if HYPRE_RELEASE_NUMBER >= 22900
+      if (HYPREDRV_matlab_owns_hypre)
+      {
+         HYPRE_Finalize();
+         HYPREDRV_matlab_owns_hypre = 0;
+      }
+#endif
       HYPREDRV_matlab_initialized = 0;
    }
    if (HYPREDRV_matlab_initialized_mpi)
@@ -109,18 +118,21 @@ HYPREDRV_MatlabEnsureInitialized(void)
 {
    if (!HYPREDRV_matlab_initialized)
    {
-      int mpi_initialized = 0;
+      int mpi_initialized = 0, mpi_finalized = 0;
+      MPI_Finalized(&mpi_finalized);
+      if (mpi_finalized)
+      {
+         HYPREDRV_MatlabFail("hypredrive:MPIAlreadyFinalized",
+                             "MPI was already finalized before hypredrive was called");
+      }
+      if (!HYPREDRV_matlab_atexit)
+      {
+         mexAtExit(HYPREDRV_MatlabAtExit);
+         HYPREDRV_matlab_atexit = 1;
+      }
       MPI_Initialized(&mpi_initialized);
       if (!mpi_initialized)
       {
-         int mpi_finalized = 0;
-         MPI_Finalized(&mpi_finalized);
-         if (mpi_finalized)
-         {
-            HYPREDRV_MatlabFail("hypredrive:MPIAlreadyFinalized",
-                                "MPI was already finalized before hypredrive was called");
-         }
-
          int    provided = MPI_THREAD_SINGLE;
          int    argc     = 0;
          char **argv     = NULL;
@@ -130,11 +142,6 @@ HYPREDRV_MatlabEnsureInitialized(void)
             HYPREDRV_MatlabFail("hypredrive:MPIInitFailed", "MPI_Init_thread failed");
          }
          HYPREDRV_matlab_initialized_mpi = 1;
-         if (!HYPREDRV_matlab_atexit)
-         {
-            mexAtExit(HYPREDRV_MatlabAtExit);
-            HYPREDRV_matlab_atexit = 1;
-         }
          if (provided < MPI_THREAD_SERIALIZED)
          {
             HYPREDRV_MatlabAtExit();
@@ -151,6 +158,19 @@ HYPREDRV_MatlabEnsureInitialized(void)
          HYPREDRV_MatlabFailCode(code, "HYPREDRV_Initialize");
       }
       HYPREDRV_matlab_initialized = 1;
+#if HYPRE_RELEASE_NUMBER >= 22900
+      /* The MEX file also builds IJ objects directly. When libHYPREDRV links
+       * static hypre privately, those calls use a separate hypre instance. */
+      if (!HYPRE_Initialized())
+      {
+         if (HYPRE_Initialize() != 0)
+         {
+            HYPREDRV_MatlabAtExit();
+            HYPREDRV_MatlabFail("hypredrive:HypreError", "HYPRE_Initialize failed");
+         }
+         HYPREDRV_matlab_owns_hypre = 1;
+      }
+#endif
       mexLock();
    }
 }
@@ -941,31 +961,6 @@ HYPREDRV_MatlabArgDriver(const mxArray *arg)
    return (HYPREDRV_t)HYPREDRV_MatlabArgEntry(arg, HYPREDRV_MATLAB_KIND_DRIVER)->ptr;
 }
 
-/* Registered matrices and vectors are IJ objects, and a borrowed handle has the type
- * of its driver's interface. Reading or attaching one where the interface differs
- * would use a handle of another family, so the driver is probed first. */
-static HYPREDRV_t
-HYPREDRV_MatlabDriverById(uint64_t id)
-{
-   for (size_t i = 0; i < HYPREDRV_matlab_count; i++)
-   {
-      if (HYPREDRV_matlab_table[i].id == id &&
-          HYPREDRV_matlab_table[i].kind == HYPREDRV_MATLAB_KIND_DRIVER)
-      {
-         return (HYPREDRV_t)HYPREDRV_matlab_table[i].ptr;
-      }
-   }
-   return NULL;
-}
-
-static void
-HYPREDRV_MatlabRequireIJDriver(HYPREDRV_t drv)
-{
-   if (!drv) return;
-   HD_CHECK(hypredrv_BridgeRequireIJ(
-      HYPREDRV_LinearSystemCopySolutionValues(drv, 0, NULL), HYPREDRV_ErrorCodeClear));
-}
-
 /* Matrix/vector argument for driver `drv_arg` (NULL: no driver). An empty array
  * means NULL when allow_null is set. Returns NULL for the empty case and stores
  * the handle id (0 for NULL) in *id_out when given; callers record the id in a
@@ -989,16 +984,6 @@ HYPREDRV_MatlabArgObject(const mxArray *arg, int kind, const mxArray *drv_arg,
    {
       HYPREDRV_MatlabFail("hypredrive:InvalidHandle",
                           "a handle borrowed from one driver cannot be given to another");
-   }
-   if (e->owned)
-   {
-      /* An IJ object goes only to a driver on the IJ interface. */
-      if (drv_arg) HYPREDRV_MatlabRequireIJDriver(HYPREDRV_MatlabArgDriver(drv_arg));
-   }
-   else if (!drv_arg)
-   {
-      /* A borrowed object read without its driver is read as an IJ object. */
-      HYPREDRV_MatlabRequireIJDriver(HYPREDRV_MatlabDriverById(e->owner));
    }
    if (id_out)
    {
@@ -1812,20 +1797,15 @@ HYPREDRV_MatlabCmdGetRhsValues(int nlhs, mxArray *plhs[], int na, const mxArray 
     * through the IJ API instead, which copies to the host. */
    HYPRE_Vector rhs = NULL;
    HD_CHECK(HYPREDRV_LinearSystemGetRHS(drv, &rhs));
-   /* Only an IJ handle may be read as an IJ vector. */
-   HD_CHECK(hypredrv_BridgeRequireIJ(
-      HYPREDRV_LinearSystemCopySolutionValues(drv, 0, NULL), HYPREDRV_ErrorCodeClear));
    plhs[0] = HYPREDRV_MatlabReadIJVector((HYPRE_IJVector)rhs);
 #else
    /* Host-only build: the raw RHS pointer lives in host memory. Size the copy
     * from the RHS itself, which exists before any solve. */
    HYPRE_Vector rhs = NULL;
    HD_CHECK(HYPREDRV_LinearSystemGetRHS(drv, &rhs));
-   /* The IJ-only value getter runs first: it rejects a Struct/SStruct interface
-    * before the handle is read as an IJ vector. */
+   HYPRE_BigInt   n    = HYPREDRV_MatlabVectorLength((HYPRE_IJVector)rhs);
    HYPRE_Complex *data = NULL;
    HD_CHECK(HYPREDRV_LinearSystemGetRHSValues(drv, &data));
-   HYPRE_BigInt n = HYPREDRV_MatlabVectorLength((HYPRE_IJVector)rhs);
    plhs[0] = HYPREDRV_MatlabColumnFromHost(data, n);
 #endif
 }

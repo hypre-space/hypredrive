@@ -74,6 +74,7 @@ program laplacian
 
    call HYPREDRV_Check(HYPREDRV_LinearSystemSetMatrixFromCSR(drv, row_start, row_end, indptr, cols, data, nnz))
    call HYPREDRV_Check(HYPREDRV_LinearSystemSetRHSFromArray(drv, row_start, row_end, rhs))
+   deallocate (indptr, cols, data, rhs)
    call HYPREDRV_Check(HYPREDRV_LinearSystemSetInitialGuess(drv, c_null_ptr))
    call HYPREDRV_Check(HYPREDRV_LinearSystemSetPrecMatrix(drv, c_null_ptr))
 
@@ -113,13 +114,13 @@ contains
       open (unit=unit, file=filename, status='old', action='read', iostat=ios)
       if (ios /= 0) then
          if (rank == 0) print '(a,a)', 'Could not open input file: ', trim(filename)
-         stop 'failed to open namelist input'
+         error stop 'failed to open namelist input'
       end if
       read (unit, nml=laplacian, iostat=ios)
       close (unit)
       if (ios /= 0) then
          if (rank == 0) print '(a,a)', 'Could not parse namelist input: ', trim(filename)
-         stop 'failed to parse namelist input'
+         error stop 'failed to parse namelist input'
       end if
    end subroutine read_parameters
 
@@ -128,27 +129,27 @@ contains
 
       if (any(n < 2)) then
          if (rank == 0) print '(a)', 'Each grid dimension must be at least 2.'
-         stop 'invalid grid dimensions'
+         error stop 'invalid grid dimensions'
       end if
       if (any(p < 1)) then
          if (rank == 0) print '(a)', 'Each processor-grid dimension must be positive.'
-         stop 'invalid processor grid'
+         error stop 'invalid processor grid'
       end if
       if (product(p) /= nproc) then
          if (rank == 0) print '(a,i0,a,3(i0,1x),a,i0)', 'MPI ranks (', nproc, ') do not match p = ', p, 'product ', product(p)
-         stop 'processor grid mismatch'
+         error stop 'processor grid mismatch'
       end if
       if (any(n < p)) then
          if (rank == 0) print '(a)', 'This example requires at least one grid point per rank in each partitioned direction.'
-         stop 'empty local block'
+         error stop 'empty local block'
       end if
       if (stencil /= 7) then
          if (rank == 0) print '(a)', 'The Fortran Laplacian example currently supports stencil = 7.'
-         stop 'unsupported stencil'
+         error stop 'unsupported stencil'
       end if
       if (nsolve < 1) then
          if (rank == 0) print '(a)', 'nsolve must be positive.'
-         stop 'invalid nsolve'
+         error stop 'invalid nsolve'
       end if
    end subroutine validate_parameters
 
@@ -226,7 +227,7 @@ contains
       if (any(cols(:pos) < 0_c_int64_t) .or. any(cols(:pos) >= global_size)) then
          print '(a,2(i0,1x),a,i0)', 'Invalid generated column range: ', minval(cols(:pos)), &
             maxval(cols(:pos)), 'global rows: ', global_size
-         stop 'invalid generated column index'
+         error stop 'invalid generated column index'
       end if
       nnz = pos
    end subroutine build_laplacian_7pt
@@ -280,28 +281,13 @@ contains
       integer(c_int64_t), intent(in) :: gx, gy, gz
       integer, intent(in) :: coords(3), n(3)
       integer(c_int64_t), intent(in) :: starts(0:, :)
-      integer :: rx, ry, rz
       integer(c_int64_t) :: nx, ny, nz
-
-      idx = 0_c_int64_t
-      do rz = 0, coords(3) - 1
-         nz = starts(rz + 1, 3) - starts(rz, 3)
-         idx = idx + int(n(1), c_int64_t)*int(n(2), c_int64_t)*nz
-      end do
-      do ry = 0, coords(2) - 1
-         ny = starts(ry + 1, 2) - starts(ry, 2)
-         nz = starts(coords(3) + 1, 3) - starts(coords(3), 3)
-         idx = idx + int(n(1), c_int64_t)*ny*nz
-      end do
-      do rx = 0, coords(1) - 1
-         nx = starts(rx + 1, 1) - starts(rx, 1)
-         ny = starts(coords(2) + 1, 2) - starts(coords(2), 2)
-         nz = starts(coords(3) + 1, 3) - starts(coords(3), 3)
-         idx = idx + nx*ny*nz
-      end do
 
       nx = starts(coords(1) + 1, 1) - starts(coords(1), 1)
       ny = starts(coords(2) + 1, 2) - starts(coords(2), 2)
+      nz = starts(coords(3) + 1, 3) - starts(coords(3), 3)
+      ! Rank order is x-fastest: skip complete z slabs, then y strips, then x blocks.
+      idx = starts(coords(3), 3)*n(1)*n(2) + starts(coords(2), 2)*n(1)*nz + starts(coords(1), 1)*ny*nz
       idx = idx + ((gz - starts(coords(3), 3))*ny + &
                    (gy - starts(coords(2), 2)))*nx + &
             (gx - starts(coords(1), 1))
@@ -358,7 +344,7 @@ contains
       total_len = 0
       unit = free_unit()
       open (unit=unit, file=filename, status='old', action='read', iostat=ios)
-      if (ios /= 0) stop 'failed to open solver YAML file'
+      if (ios /= 0) error stop 'failed to open solver YAML file'
       do
          read (unit, '(a)', iostat=ios) line
          if (ios /= 0) exit
@@ -372,7 +358,7 @@ contains
       used = 0
       unit = free_unit()
       open (unit=unit, file=filename, status='old', action='read', iostat=ios)
-      if (ios /= 0) stop 'failed to open solver YAML file'
+      if (ios /= 0) error stop 'failed to open solver YAML file'
       do
          read (unit, '(a)', iostat=ios) line
          if (ios /= 0) exit
@@ -392,7 +378,7 @@ contains
          inquire (unit=unit, opened=opened)
          if (.not. opened) return
       end do
-      stop 'no free Fortran I/O unit'
+      error stop 'no free Fortran I/O unit'
    end function free_unit
 
 end program laplacian

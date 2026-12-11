@@ -246,6 +246,52 @@ if(OCTAVE_MKOCTFILE_EXECUTABLE)
             endif()
         endif()
     endif()
+    # A static libHYPREDRV carries no dependencies. Its solver dispatch refers to
+    # the direct backends, so the MEX links their closures even when no direct
+    # solver runs. Octave resolves every symbol when it loads the MEX.
+    get_target_property(_hypredrv_octave_hypredrv_type HYPREDRV TYPE)
+    if(_hypredrv_octave_hypredrv_type STREQUAL "STATIC_LIBRARY")
+        set(_hypredrv_direct_build_tree ON)
+        set(_hypredrv_octave_direct_links "")
+        foreach(_hypredrv_octave_backend IN ITEMS HYPREDRV::DSuperLU HYPREDRV::MUMPS)
+            if(TARGET ${_hypredrv_octave_backend})
+                _hypredrv_direct_external_links(_hypredrv_octave_backend_links
+                                                ${_hypredrv_octave_backend})
+                list(APPEND _hypredrv_octave_direct_links
+                     ${_hypredrv_octave_backend_links})
+            endif()
+        endforeach()
+        unset(_hypredrv_direct_build_tree)
+        foreach(_hypredrv_octave_item IN LISTS _hypredrv_octave_direct_links)
+            if(_hypredrv_octave_item MATCHES "^\\$<TARGET_LINKER_FILE:(.+)>$")
+                list(APPEND _hypredrv_octave_link_inputs
+                     "-L$<TARGET_LINKER_FILE_DIR:${CMAKE_MATCH_1}>"
+                     "-l$<TARGET_LINKER_FILE_BASE_NAME:${CMAKE_MATCH_1}>")
+            elseif(_hypredrv_octave_item MATCHES "::")
+                # MPI::MPI_C; the MPI libraries follow below.
+                continue()
+            elseif(_hypredrv_octave_item MATCHES "^-")
+                list(APPEND _hypredrv_octave_link_inputs "${_hypredrv_octave_item}")
+            elseif(IS_ABSOLUTE "${_hypredrv_octave_item}")
+                get_filename_component(_hypredrv_octave_dir "${_hypredrv_octave_item}"
+                                       DIRECTORY)
+                get_filename_component(_hypredrv_octave_name "${_hypredrv_octave_item}"
+                                       NAME)
+                if(_hypredrv_octave_name MATCHES "^lib(.+)\\.(a|so|dylib)(\\..*)?$")
+                    list(APPEND _hypredrv_octave_link_inputs
+                         "-L${_hypredrv_octave_dir}" "-l${CMAKE_MATCH_1}")
+                    if(_hypredrv_octave_name MATCHES "\\.(so|dylib)")
+                        list(APPEND _hypredrv_octave_rpath_flags
+                             "-Wl,-rpath,${_hypredrv_octave_dir}")
+                    endif()
+                else()
+                    list(APPEND _hypredrv_octave_link_inputs "${_hypredrv_octave_item}")
+                endif()
+            elseif(_hypredrv_octave_item)
+                list(APPEND _hypredrv_octave_link_inputs "-l${_hypredrv_octave_item}")
+            endif()
+        endforeach()
+    endif()
     foreach(_mpi_library IN LISTS MPI_C_LIBRARIES)
         if(_mpi_library MATCHES "^-")
             list(APPEND _hypredrv_octave_link_inputs "${_mpi_library}")

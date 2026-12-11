@@ -41,7 +41,7 @@
  *   ---------------
  *     - Q1 hexahedra, 1 DOF per node (temperature T)
  *     - Time integration: Backward Euler (implicit)
- *     - Nonlinear solver: Full Newton with line search
+ *     - Nonlinear solver: Newton iteration
  *
  *   Newton Linearization:
  *   ---------------------
@@ -73,11 +73,13 @@
 #include <fenv.h>
 #include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include "../common/example_mpi.h"
 #include "HYPREDRV.h"
 #include "HYPREDRV_utils.h"
 
@@ -100,22 +102,23 @@ typedef struct
 
 typedef struct
 {
-   HYPRE_Int    visualize;
-   HYPRE_Int    verbose;
-   HYPRE_Int    N[3];
-   HYPRE_Int    P[3];
-   HYPRE_Real   L[3];
-   HYPRE_Real   alpha0; /* thermal diffusivity using k0: k0/(rho*cp) */
-   HYPRE_Real   hmin;   /* minimum grid spacing */
-   HYPRE_Real   rho;    /* density */
-   HYPRE_Real   cp;     /* heat capacity */
-   HYPRE_Real   dt;     /* time step */
-   HYPRE_Real   tf;     /* final time */
-   HYPRE_Real   k0;     /* base conductivity */
-   HYPRE_Real   beta;   /* k(T) = k0 * exp(beta*T) */
-   HYPRE_Int    max_rows_per_call;
-   HYPRE_Int    adaptive_dt; /* adaptive time stepping flag */
-   HYPRE_Real   max_cfl;     /* Maximum CFL for adaptive time stepping (0=no limit) */
+   HYPRE_Int  visualize;
+   HYPRE_Int  verbose;
+   HYPRE_Int  N[3];
+   HYPRE_Int  P[3];
+   HYPRE_Real L[3];
+   HYPRE_Real alpha0; /* thermal diffusivity using k0: k0/(rho*cp) */
+   HYPRE_Real hmin;   /* minimum grid spacing */
+   HYPRE_Real rho;    /* density */
+   HYPRE_Real cp;     /* heat capacity */
+   HYPRE_Real dt;     /* time step */
+   HYPRE_Real tf;     /* final time */
+   HYPRE_Real k0;     /* base conductivity */
+   HYPRE_Real beta;   /* k(T) = k0 * exp(beta*T) */
+   HYPRE_Int  max_rows_per_call;
+   HYPRE_Int  adaptive_dt; /* adaptive time stepping flag */
+   HYPRE_Real
+      max_cfl; /* Cap subsequent steps at CFL times the minimum grid spacing (0=off) */
    NewtonParams newton;
    char        *yaml_file;
    HYPRE_Int    hypredrv_argc; /* Number of hypredrive override args (incl. -a) */
@@ -130,16 +133,16 @@ typedef struct
 typedef struct
 {
    int         n[3];       /* owned nodes per direction */
-   double     *ext;        /* (n[0]+2) x (n[1]+2) x (n[2]+2) values, x fastest */
+   HYPRE_Real *ext;        /* (n[0]+2) x (n[1]+2) x (n[2]+2) values, x fastest */
    int         nbrs[27];   /* neighbor rank, or MPI_PROC_NULL */
    int         counts[27]; /* values exchanged with each neighbor */
-   double     *send_bufs[27];
-   double     *recv_bufs[27];
+   HYPRE_Real *send_bufs[27];
+   HYPRE_Real *recv_bufs[27];
    MPI_Request reqs[52];
 } GhostData3D;
 
 /* Ghosted value at local node (i,j,k); each index may be -1 or n (halo) */
-static inline double
+static inline HYPRE_Real
 GhostAt(const GhostData3D *g, int i, int j, int k)
 {
    return g->ext[((k + 1) * (g->n[1] + 2) + (j + 1)) * (g->n[0] + 2) + (i + 1)];
@@ -165,17 +168,15 @@ static const HYPRE_Real gauss_x[2] = {-0.5773502691896257, 0.5773502691896257};
 static const HYPRE_Real gauss_w[2] = {1.0, 1.0};
 
 /* Prototypes */
-static inline HYPRE_BigInt grid2idx(const HYPRE_BigInt g[3], const HYPRE_Int c[3],
-                                    const HYPRE_Int gd[3], HYPRE_BigInt **ps);
-int                        PrintUsage(void);
-int                        ParseArguments(int, char **, HeatParams *, int, int);
+int           PrintUsage(void);
+int           ParseArguments(int, char **, HeatParams *, int, int);
 static double ComputeTotalEnergyLumped(DistMesh *, HeatParams *, const HYPRE_Real *);
 int  CreateDistMesh(MPI_Comm, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int,
                     HYPRE_Int, DistMesh **);
 int  DestroyDistMesh(DistMesh **);
 int  CreateGhostData3D(DistMesh *, GhostData3D **);
 int  DestroyGhostData3D(GhostData3D **);
-int  ExchangeScalarGhosts(DistMesh *, double *, GhostData3D *);
+int  ExchangeScalarGhosts(DistMesh *, HYPRE_Real *, GhostData3D *);
 int  BuildNonlinearSystem_Heat(HYPREDRV_t, DistMesh *, HeatParams *, HYPRE_IJMatrix *,
                                HYPRE_IJVector *, double *, double, GhostData3D *,
                                GhostData3D *);
@@ -183,7 +184,7 @@ int  WriteVTKsolutionScalar(DistMesh *, HeatParams *, HYPRE_Real *, GhostData3D 
                             double);
 void GetVTKBaseName(HeatParams *, char *, size_t);
 void GetVTKDataDir(HeatParams *, char *, size_t);
-void WritePVDCollectionFromStats(HYPREDRV_t, HeatParams *, int, const double *, int);
+void WritePVDCollection(HeatParams *, int, const double *, int);
 void UpdateTimeStep(HeatParams *, int);
 static HYPRE_Real MMS_ExactSolution(HYPRE_Real x, HYPRE_Real y, HYPRE_Real z,
                                     HYPRE_Real t, HeatParams *p);
@@ -248,8 +249,7 @@ int
 PrintUsage(void)
 {
    printf("\n");
-   printf(
-      "Usage: ${MPIEXEC_COMMAND} ${MPIEXEC_NUMPROC_FLAG} <np> ./heatflow [options]\n\n");
+   printf("Usage: mpiexec -n <np> ./heatflow [options]\n\n");
    printf("Options:\n");
    printf("  -i <file>         : YAML configuration file for solver settings\n");
    printf("  -a|--args ...     : Hypredrive YAML overrides, e.g. -a "
@@ -261,14 +261,14 @@ PrintUsage(void)
    printf("  -rho <val>        : Density (default: 1)\n");
    printf("  -cp <val>         : Heat capacity (default: 1)\n");
    printf("  -dt <val>         : Initial time step (default: 1e-2)\n");
-   printf("                      (doubled after a step whose Newton loop needs\n");
-   printf("                      one iteration; -adt adds further adaptation)\n");
    printf("  -tf <val>         : Final time (default: 1.0)\n");
    printf("  -k0 <val>         : Base conductivity (default: 1)\n");
    printf("  -beta <val>       : Conductivity exponent (default: 0 = linear)\n");
    printf("  -br <n>           : Batch rows per IJ call (default: 128)\n");
-   printf("  -adt              : Enable adaptive time stepping\n");
-   printf("  -cfl <val>        : Maximum CFL for adaptive time stepping (0=no limit)\n");
+   printf("  -adt              : Adapt subsequent time steps to the Newton iteration "
+          "count\n");
+   printf("  -cfl <val>        : Cap subsequent steps at CFL times the minimum grid "
+          "spacing (0=off)\n");
    printf("  -vis <m>          : Visualization mode bitset (default: 0)\n");
    printf("                         Any nonzero value enables visualization\n");
    printf("                         Bit 0x2: ASCII format (default: binary)\n");
@@ -285,15 +285,6 @@ PrintUsage(void)
    printf("                         0x4: Print linear system matrices\n");
    printf("  -h|--help         : This help\n\n");
    return 0;
-}
-
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
 }
 
 int
@@ -472,9 +463,11 @@ ParseArguments(int argc, char *argv[], HeatParams *p, int myid, int nprocs)
       }
    }
 
-   if (p->P[0] * p->P[1] * p->P[2] != nprocs)
+   if (!GridMatchesCommSize(p->P, 3, nprocs))
    {
-      if (!myid) printf("Error: P grid must match nprocs\n");
+      if (!myid)
+         printf("Error: processor grid must match the number of MPI ranks (%d)\n",
+                nprocs);
       return 1;
    }
 
@@ -530,22 +523,6 @@ find_owner(const HYPRE_BigInt g[3], const HYPRE_Int pd[3], HYPRE_BigInt **ps,
 
 /* Compute global DOF ID for node at grid coordinates g.
  * This MUST be called with the correct owner processor coordinates. */
-static inline HYPRE_BigInt
-grid2idx(const HYPRE_BigInt g[3], const HYPRE_Int c[3], const HYPRE_Int gd[3],
-         HYPRE_BigInt **ps)
-{
-   /* Blocks are numbered in MPI Cartesian rank order (row-major, z fastest) so
-    * that each rank's row range is ascending with rank, as required by hypre */
-   return ps[0][c[0]] * gd[1] * gd[2] +
-          ps[1][c[1]] * gd[2] * (ps[0][c[0] + 1] - ps[0][c[0]]) +
-          ps[2][c[2]] * (ps[0][c[0] + 1] - ps[0][c[0]]) *
-             (ps[1][c[1] + 1] - ps[1][c[1]]) +
-          ((g[2] - ps[2][c[2]]) * (ps[1][c[1] + 1] - ps[1][c[1]]) +
-           (g[1] - ps[1][c[1]])) *
-             (ps[0][c[0] + 1] - ps[0][c[0]]) +
-          (g[0] - ps[0][c[0]]);
-}
-
 /* Compute global DOF ID for any node, finding the correct owner first */
 static inline HYPRE_BigInt
 grid2idx_any(const HYPRE_BigInt g[3], const HYPRE_Int pd[3], const HYPRE_Int gd[3],
@@ -553,7 +530,7 @@ grid2idx_any(const HYPRE_BigInt g[3], const HYPRE_Int pd[3], const HYPRE_Int gd[
 {
    HYPRE_Int owner_c[3];
    find_owner(g, pd, ps, owner_c);
-   return grid2idx(g, owner_c, gd, ps);
+   return Grid2Idx3D(g, owner_c, gd, ps);
 }
 
 int
@@ -602,7 +579,7 @@ CreateDistMesh(MPI_Comm comm, HYPRE_Int Nx, HYPRE_Int Ny, HYPRE_Int Nz, HYPRE_In
 
    HYPRE_BigInt g0[3] = {m->pstarts[0][m->coords[0]], m->pstarts[1][m->coords[1]],
                          m->pstarts[2][m->coords[2]]};
-   m->ilower          = grid2idx(g0, m->coords, m->gdims, m->pstarts);
+   m->ilower          = Grid2Idx3D(g0, m->coords, m->gdims, m->pstarts);
    m->local_size      = m->nlocal[0] * m->nlocal[1] * m->nlocal[2];
    m->iupper          = m->ilower + m->local_size - 1;
 
@@ -643,7 +620,7 @@ SlabRange(int d, int n, int is_send, int *lo, int *hi)
 
 /* Pack (is_send) or unpack the slab for neighbor direction q */
 static void
-SlabCopy(GhostData3D *g, int q, int is_send, double *buf)
+SlabCopy(GhostData3D *g, int q, int is_send, HYPRE_Real *buf)
 {
    int d[3] = {q % 3 - 1, (q / 3) % 3 - 1, q / 9 - 1};
    int lo[3], hi[3], m = 0;
@@ -652,7 +629,7 @@ SlabCopy(GhostData3D *g, int q, int is_send, double *buf)
       for (int j = lo[1]; j < hi[1]; j++)
          for (int i = lo[0]; i < hi[0]; i++)
          {
-            double *v =
+            HYPRE_Real *v =
                &g->ext[((k + 1) * (g->n[1] + 2) + (j + 1)) * (g->n[0] + 2) + (i + 1)];
             if (is_send) buf[m++] = *v;
             else *v = buf[m++];
@@ -664,9 +641,9 @@ CreateGhostData3D(DistMesh *mesh, GhostData3D **ghost_ptr)
 {
    GhostData3D *g = (GhostData3D *)calloc(1, sizeof(GhostData3D));
    for (int t = 0; t < 3; t++) g->n[t] = (int)mesh->nlocal[t];
-   g->ext = (double *)calloc((size_t)(g->n[0] + 2) * (size_t)(g->n[1] + 2) *
-                                (size_t)(g->n[2] + 2),
-                             sizeof(double));
+   g->ext = (HYPRE_Real *)calloc((size_t)(g->n[0] + 2) * (size_t)(g->n[1] + 2) *
+                                    (size_t)(g->n[2] + 2),
+                                 sizeof(HYPRE_Real));
 
    for (int q = 0; q < 27; q++)
    {
@@ -686,8 +663,8 @@ CreateGhostData3D(DistMesh *mesh, GhostData3D **ghost_ptr)
       {
          if (d[t] == 0) g->counts[q] *= g->n[t];
       }
-      g->send_bufs[q] = (double *)malloc((size_t)g->counts[q] * sizeof(double));
-      g->recv_bufs[q] = (double *)malloc((size_t)g->counts[q] * sizeof(double));
+      g->send_bufs[q] = (HYPRE_Real *)malloc((size_t)g->counts[q] * sizeof(HYPRE_Real));
+      g->recv_bufs[q] = (HYPRE_Real *)malloc((size_t)g->counts[q] * sizeof(HYPRE_Real));
    }
 
    *ghost_ptr = g;
@@ -712,7 +689,7 @@ DestroyGhostData3D(GhostData3D **ghost_ptr)
 
 /* Load vec (this rank's nodes, x fastest) into g and fill the halo */
 int
-ExchangeScalarGhosts(DistMesh *mesh, double *vec, GhostData3D *g)
+ExchangeScalarGhosts(DistMesh *mesh, HYPRE_Real *vec, GhostData3D *g)
 {
    int nx = g->n[0], ny = g->n[1], nz = g->n[2];
    int reqc = 0;
@@ -720,21 +697,21 @@ ExchangeScalarGhosts(DistMesh *mesh, double *vec, GhostData3D *g)
    for (int k = 0; k < nz; k++)
       for (int j = 0; j < ny; j++)
          memcpy(&g->ext[((k + 1) * (ny + 2) + (j + 1)) * (nx + 2) + 1],
-                &vec[(k * ny + j) * nx], (size_t)nx * sizeof(double));
+                &vec[(k * ny + j) * nx], (size_t)nx * sizeof(HYPRE_Real));
 
    /* The neighbor in direction q sends with tag 26 - q (its direction to us) */
    for (int q = 0; q < 27; q++)
    {
       if (g->nbrs[q] == MPI_PROC_NULL) continue;
-      MPI_Irecv(g->recv_bufs[q], g->counts[q], MPI_DOUBLE, g->nbrs[q], 26 - q,
+      MPI_Irecv(g->recv_bufs[q], g->counts[q], HYPRE_MPI_REAL, g->nbrs[q], 26 - q,
                 mesh->cart_comm, &g->reqs[reqc++]);
    }
    for (int q = 0; q < 27; q++)
    {
       if (g->nbrs[q] == MPI_PROC_NULL) continue;
       SlabCopy(g, q, 1, g->send_bufs[q]);
-      MPI_Isend(g->send_bufs[q], g->counts[q], MPI_DOUBLE, g->nbrs[q], q, mesh->cart_comm,
-                &g->reqs[reqc++]);
+      MPI_Isend(g->send_bufs[q], g->counts[q], HYPRE_MPI_REAL, g->nbrs[q], q,
+                mesh->cart_comm, &g->reqs[reqc++]);
    }
    MPI_Waitall(reqc, g->reqs, MPI_STATUSES_IGNORE);
 
@@ -781,7 +758,7 @@ InitializeTemperatureField(DistMesh *mesh, HeatParams *params, HYPRE_Real *T_now
       for (HYPRE_BigInt gy = ps[1][c[1]]; gy < ps[1][c[1] + 1]; gy++)
          for (HYPRE_BigInt gx = ps[0][c[0]]; gx < ps[0][c[0] + 1]; gx++)
          {
-            HYPRE_BigInt gid = grid2idx((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
+            HYPRE_BigInt gid = Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
             HYPRE_BigInt li  = gid - mesh->ilower;
             T_now[li]        = MMS_ExactSolution(gx * hx, gy * hy, gz * hz, 0.0, params);
          }
@@ -908,7 +885,7 @@ ComputeMMSError(DistMesh *m, HeatParams *p, HYPRE_Real *T, double t, double *L2_
       for (HYPRE_BigInt gy = ps[1][c[1]]; gy < ps[1][c[1] + 1]; gy++)
          for (HYPRE_BigInt gx = ps[0][c[0]]; gx < ps[0][c[0] + 1]; gx++)
          {
-            HYPRE_BigInt gid = grid2idx((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
+            HYPRE_BigInt gid = Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
             HYPRE_BigInt li  = gid - m->ilower;
 
             HYPRE_Real x = gx * hx;
@@ -1018,11 +995,9 @@ GetVTKDataDir(HeatParams *params, char *buf, size_t bufsize)
 }
 
 void
-WritePVDCollectionFromStats(HYPREDRV_t hypredrv, HeatParams *params, int num_procs,
-                            const double *step_times, int num_recorded)
+WritePVDCollection(HeatParams *params, int num_procs, const double *step_times,
+                   int num_steps)
 {
-   int num_steps = 0;
-   HYPREDRV_StatsLevelGetCount(hypredrv, 0, &num_steps);
    if (num_steps == 0) return;
 
    char filename[256];
@@ -1045,17 +1020,10 @@ WritePVDCollectionFromStats(HYPREDRV_t hypredrv, HeatParams *params, int num_pro
 
    /* Determine which timesteps to include in PVD */
    int start_idx = write_all ? 0 : (num_steps - 1);
-   int end_idx   = num_steps;
 
-   for (int i = start_idx; i < end_idx; i++)
+   for (int file_idx = start_idx; file_idx < num_steps; file_idx++)
    {
-      int timestep_id;
-      HYPREDRV_StatsLevelGetEntry(hypredrv, 0, i, &timestep_id, NULL, NULL, NULL, NULL);
-
-      /* timestep_id is 1-indexed, file names are 0-indexed */
-      int file_idx = timestep_id - 1;
-      if (file_idx < 0 || file_idx >= num_recorded) continue;
-      double sim_time = step_times[file_idx];
+      double sim_time = step_times[write_all ? file_idx : 0];
 
       for (int r = 0; r < num_procs; r++)
       {
@@ -1077,15 +1045,10 @@ WritePVDCollectionFromStats(HYPREDRV_t hypredrv, HeatParams *params, int num_pro
 void
 UpdateTimeStep(HeatParams *params, int newton_iter_count)
 {
-   /* Simple adaptive stepping: double dt if Newton iteration count is 1 */
-   if (newton_iter_count == 1)
-   {
-      params->dt *= 2.0;
-   }
-
-   /* More sophisticated adaptive stepping if enabled */
+   /* Grow or shrink the step only when adaptive stepping was requested. */
    if (params->adaptive_dt)
    {
+      if (newton_iter_count == 1) params->dt *= 2.0;
       if (newton_iter_count <= 3)
       {
          params->dt *= 1.2;
@@ -1206,7 +1169,8 @@ BuildNonlinearSystem_Heat(HYPREDRV_t hypredrv, DistMesh *m, HeatParams *p,
 
    HYPRE_Int  local_dofs = m->local_size;
    HYPRE_Int *nnzrow     = (HYPRE_Int *)calloc((size_t)local_dofs, sizeof(HYPRE_Int));
-   for (int i = 0; i < local_dofs; i++) nnzrow[i] = 64;
+   for (int i = 0; i < local_dofs; i++)
+      nnzrow[i] = 27; /* Q1 couples at most 3x3x3 nodes */
    HYPRE_IJMatrixSetRowSizes(A, nnzrow);
    free(nnzrow);
    HYPREDRV_IJ_MATRIX_INIT_HOST(A);
@@ -1225,7 +1189,6 @@ BuildNonlinearSystem_Heat(HYPREDRV_t hypredrv, DistMesh *m, HeatParams *p,
    /* For residual norm on free rows only */
    HYPRE_Int   local_nodes = m->local_size;
    HYPRE_Real *res_accum = (HYPRE_Real *)calloc((size_t)local_nodes, sizeof(HYPRE_Real));
-   HYPRE_Int  *dir_mask  = (HYPRE_Int *)calloc((size_t)local_nodes, sizeof(HYPRE_Int));
 
    /* Element loop: Process all elements that touch at least one local node.
     * This includes elements anchored in neighbor's domain (one element earlier
@@ -1296,11 +1259,11 @@ BuildNonlinearSystem_Heat(HYPREDRV_t hypredrv, DistMesh *m, HeatParams *p,
             HYPRE_Int    nrows = 0;
             HYPRE_BigInt rows[8];
             HYPRE_Int    ncols_row[8];
-            HYPRE_BigInt cols_flat[8 * 64];
-            HYPRE_Real   vals_flat[8 * 64];
+            HYPRE_BigInt cols_flat[8 * 8];
+            HYPRE_Real   vals_flat[8 * 8];
             HYPRE_Int    off = 0;
-            HYPRE_BigInt vec_rows[64];
-            HYPRE_Real   vec_vals[64];
+            HYPRE_BigInt vec_rows[8];
+            HYPRE_Real   vec_vals[8];
             HYPRE_Int    nvec = 0;
 
             HYPRE_Real fe_mass[8];
@@ -1448,15 +1411,6 @@ BuildNonlinearSystem_Heat(HYPREDRV_t hypredrv, DistMesh *m, HeatParams *p,
                nrows++;
             }
 
-            /* RHS: Dirichlet rows get zero RHS (no update needed at boundaries) */
-            for (int a = 0; a < 8; a++)
-            {
-               if (is_dirichlet[a] && is_local[a])
-               {
-                  HYPRE_BigInt li = gid[a] - m->ilower;
-                  dir_mask[li]    = 1;
-               }
-            }
             /* Free rows: -R = mass - cond + src (only LOCAL non-Dirichlet nodes)
              * Note: RHS vector only accepts local rows, unlike the matrix */
             for (int a = 0; a < 8; a++)
@@ -1510,7 +1464,7 @@ BuildNonlinearSystem_Heat(HYPREDRV_t hypredrv, DistMesh *m, HeatParams *p,
          for (HYPRE_BigInt gz = ps[2][c[2]]; gz < ps[2][c[2] + 1]; gz++)
             for (HYPRE_BigInt gx = ps[0][c[0]]; gx < ps[0][c[0] + 1]; gx++)
             {
-               HYPRE_BigInt gid = grid2idx((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
+               HYPRE_BigInt gid = Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz}, c, gd, ps);
                HYPRE_IJMatrixSetValues(A, 1, &one, &gid, &gid, &onev);
                HYPRE_IJVectorSetValues(b, 1, &gid, &zero_rhs);
             }
@@ -1526,18 +1480,14 @@ BuildNonlinearSystem_Heat(HYPREDRV_t hypredrv, DistMesh *m, HeatParams *p,
       double local_sum2 = 0.0;
       for (HYPRE_Int i = 0; i < local_nodes; i++)
       {
-         if (!dir_mask[i])
-         {
-            double ri = (double)res_accum[i];
-            local_sum2 += ri * ri;
-         }
+         double ri = (double)res_accum[i]; /* Dirichlet entries remain zero */
+         local_sum2 += ri * ri;
       }
       double global_sum2 = 0.0;
       MPI_Allreduce(&local_sum2, &global_sum2, 1, MPI_DOUBLE, MPI_SUM, m->cart_comm);
       *rnorm_out = sqrt(global_sum2);
    }
    free(res_accum);
-   free(dir_mask);
 
    *A_ptr = A;
    *b_ptr = b;
@@ -1587,7 +1537,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
    char fn[512];
    snprintf(fn, sizeof(fn), "%s/step_%05d_%d.vtr", data_dir, step, myid);
 
-   FILE *fp = fopen(fn, "w");
+   FILE *fp = fopen(fn, "wb");
    if (!fp)
    {
       if (!myid) printf("Error opening %s\n", fn);
@@ -1636,29 +1586,27 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
       qx = (HYPRE_Real *)calloc((size_t)npts, sizeof(HYPRE_Real));
       qy = (HYPRE_Real *)calloc((size_t)npts, sizeof(HYPRE_Real));
       qz = (HYPRE_Real *)calloc((size_t)npts, sizeof(HYPRE_Real));
-      /* Note: flux computed on local grid, not extended */
-      HYPRE_Real *qx_loc =
-         (HYPRE_Real *)calloc((size_t)(nx * ny * nz), sizeof(HYPRE_Real));
-      HYPRE_Real *qy_loc =
-         (HYPRE_Real *)calloc((size_t)(nx * ny * nz), sizeof(HYPRE_Real));
-      HYPRE_Real *qz_loc =
-         (HYPRE_Real *)calloc((size_t)(nx * ny * nz), sizeof(HYPRE_Real));
-      ComputeHeatFlux(m, p, sol, ghost, qx_loc, qy_loc, qz_loc);
-      /* Expand to extended grid */
-      for (int k = 0; k < nz; k++)
-         for (int j = 0; j < ny; j++)
-            for (int i = 0; i < nx; i++)
-            {
-               int ig = i + ofi, jg = j + ofj, kg = k + ofk;
-               int idx_e = kg * nxg * nyg + jg * nxg + ig;
-               int idx_l = k * nx * ny + j * nx + i;
-               qx[idx_e] = qx_loc[idx_l];
-               qy[idx_e] = qy_loc[idx_l];
-               qz[idx_e] = qz_loc[idx_l];
-            }
-      free(qx_loc);
-      free(qy_loc);
-      free(qz_loc);
+      /* First compute the gradient at owned nodes, then exchange each flux
+       * component so adjacent VTK pieces agree on their shared nodes. The
+       * temperature halo is refreshed before the next Newton assembly. */
+      HYPRE_Real *owned[3];
+      HYPRE_Real *extended[3] = {qx, qy, qz};
+      for (int d = 0; d < 3; d++)
+      {
+         owned[d] = malloc((size_t)m->local_size * sizeof(*owned[d]));
+         if (!owned[d] || !extended[d]) MPI_Abort(m->cart_comm, 1);
+      }
+      ComputeHeatFlux(m, p, sol, ghost, owned[0], owned[1], owned[2]);
+      for (int d = 0; d < 3; d++)
+      {
+         ExchangeScalarGhosts(m, owned[d], ghost);
+         for (int k = 0; k < nzg; k++)
+            for (int j = 0; j < nyg; j++)
+               for (int i = 0; i < nxg; i++)
+                  extended[d][(k * nyg + j) * nxg + i] =
+                     GhostAt(ghost, i - ofi, j - ofj, k - ofk);
+         free(owned[d]);
+      }
    }
 
    /* VTK extents with overlap */
@@ -1667,7 +1615,8 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
    int ext_z0 = iz0 - ofk, ext_z1 = iz0 + nz - 1;
 
    fprintf(fp, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"0.1\">\n");
+   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"1.0\" "
+               "byte_order=\"LittleEndian\" header_type=\"UInt64\">\n");
    fprintf(fp, "  <RectilinearGrid WholeExtent=\"%d %d %d %d %d %d\">\n", ext_x0, ext_x1,
            ext_y0, ext_y1, ext_z0, ext_z1);
    /* Time as FieldData */
@@ -1686,7 +1635,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                "format=\"ascii\">\n          ");
    for (int i = 0; i < nxg; i++)
    {
-      fprintf(fp, "%.15g ", (ix0 - ofi + i) * p->L[0] * gs[0]);
+      fprintf(fp, "%.15g ", (double)((ix0 - ofi + i) * p->L[0] * gs[0]));
       if ((i + 1) % 8 == 0) fprintf(fp, "\n          ");
    }
    fprintf(fp, "\n        </DataArray>\n");
@@ -1695,7 +1644,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                "format=\"ascii\">\n          ");
    for (int j = 0; j < nyg; j++)
    {
-      fprintf(fp, "%.15g ", (iy0 - ofj + j) * p->L[1] * gs[1]);
+      fprintf(fp, "%.15g ", (double)((iy0 - ofj + j) * p->L[1] * gs[1]));
       if ((j + 1) % 8 == 0) fprintf(fp, "\n          ");
    }
    fprintf(fp, "\n        </DataArray>\n");
@@ -1704,7 +1653,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                "format=\"ascii\">\n          ");
    for (int k = 0; k < nzg; k++)
    {
-      fprintf(fp, "%.15g ", (iz0 - ofk + k) * p->L[2] * gs[2]);
+      fprintf(fp, "%.15g ", (double)((iz0 - ofk + k) * p->L[2] * gs[2]));
       if ((k + 1) % 8 == 0) fprintf(fp, "\n          ");
    }
    fprintf(fp, "\n        </DataArray>\n");
@@ -1722,7 +1671,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
             for (int i = 0; i < nxg; i++)
             {
                int idx = k * nyg * nxg + j * nxg + i;
-               fprintf(fp, "%.15g ", ext_T[idx]);
+               fprintf(fp, "%.15g ", (double)ext_T[idx]);
                if ((++cnt) % 8 == 0) fprintf(fp, "\n          ");
             }
       fprintf(fp, "\n        </DataArray>\n");
@@ -1751,7 +1700,7 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                for (int i = 0; i < nxg; i++)
                {
                   int idx = k * nyg * nxg + j * nxg + i;
-                  fprintf(fp, "%.15g ", T_exact[idx]);
+                  fprintf(fp, "%.15g ", (double)T_exact[idx]);
                   if ((++cnt) % 8 == 0) fprintf(fp, "\n          ");
                }
          fprintf(fp, "\n        </DataArray>\n");
@@ -1767,7 +1716,8 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
                for (int i = 0; i < nxg; i++)
                {
                   int idx = k * nyg * nxg + j * nxg + i;
-                  fprintf(fp, "%.15g %.15g %.15g ", qx[idx], qy[idx], qz[idx]);
+                  fprintf(fp, "%.15g %.15g %.15g ", (double)qx[idx], (double)qy[idx],
+                          (double)qz[idx]);
                   if ((++cnt) % 3 == 0) fprintf(fp, "\n          ");
                }
          fprintf(fp, "\n        </DataArray>\n");
@@ -1780,14 +1730,14 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
    else
    {
       /* Binary format (bit 1 not set) */
-      size_t bytes_T     = (size_t)npts * sizeof(double);
-      size_t bytes_k     = (size_t)npts * sizeof(double);
-      size_t bytes_exact = (size_t)npts * sizeof(double);
-      size_t bytes_q     = (size_t)npts * 3 * sizeof(double);
-      size_t off_T       = 0;
-      size_t off_k       = sizeof(int) + bytes_T;
-      size_t off_exact   = off_k + sizeof(int) + bytes_k;
-      size_t off_q       = off_exact + (include_exact ? (sizeof(int) + bytes_exact) : 0);
+      uint64_t bytes_T     = (size_t)npts * sizeof(double);
+      uint64_t bytes_k     = (size_t)npts * sizeof(double);
+      uint64_t bytes_exact = (size_t)npts * sizeof(double);
+      uint64_t bytes_q     = (size_t)npts * 3 * sizeof(double);
+      size_t   off_T       = 0;
+      size_t   off_k       = sizeof(uint64_t) + bytes_T;
+      size_t   off_exact   = off_k + sizeof(uint64_t) + bytes_k;
+      size_t   off_q = off_exact + (include_exact ? (sizeof(uint64_t) + bytes_exact) : 0);
 
       fprintf(fp,
               "        <DataArray type=\"Float64\" Name=\"temperature\" "
@@ -1820,51 +1770,35 @@ WriteVTKsolutionScalar(DistMesh *m, HeatParams *p, HYPRE_Real *sol, GhostData3D 
       fprintf(fp, "  </RectilinearGrid>\n");
       fprintf(fp, "  <AppendedData encoding=\"raw\">\n   _");
 
-      int len_T = (int)bytes_T;
-      fwrite(&len_T, sizeof(int), 1, fp);
-      for (int k = 0; k < nzg; k++)
-         for (int j = 0; j < nyg; j++)
-            for (int i = 0; i < nxg; i++)
-            {
-               int    idx = k * nyg * nxg + j * nxg + i;
-               double tv  = ext_T[idx];
-               fwrite(&tv, sizeof(double), 1, fp);
-            }
-      int len_k = (int)bytes_k;
-      fwrite(&len_k, sizeof(int), 1, fp);
-      for (int k = 0; k < nzg; k++)
-         for (int j = 0; j < nyg; j++)
-            for (int i = 0; i < nxg; i++)
-            {
-               int    idx = k * nyg * nxg + j * nxg + i;
-               double kv  = p->k0 * safe_exp(p->beta * ext_T[idx]);
-               fwrite(&kv, sizeof(double), 1, fp);
-            }
+      fwrite(&bytes_T, sizeof(bytes_T), 1, fp);
+      for (int i = 0; i < npts; i++)
+      {
+         double temperature = (double)ext_T[i];
+         fwrite(&temperature, sizeof(temperature), 1, fp);
+      }
+      fwrite(&bytes_k, sizeof(bytes_k), 1, fp);
+      for (int i = 0; i < npts; i++)
+      {
+         double conductivity = (double)(p->k0 * safe_exp(p->beta * ext_T[i]));
+         fwrite(&conductivity, sizeof(conductivity), 1, fp);
+      }
       if (include_exact)
       {
-         int len_exact = (int)bytes_exact;
-         fwrite(&len_exact, sizeof(int), 1, fp);
-         for (int k = 0; k < nzg; k++)
-            for (int j = 0; j < nyg; j++)
-               for (int i = 0; i < nxg; i++)
-               {
-                  int idx = k * nyg * nxg + j * nxg + i;
-                  fwrite(&T_exact[idx], sizeof(double), 1, fp);
-               }
+         fwrite(&bytes_exact, sizeof(bytes_exact), 1, fp);
+         for (int i = 0; i < npts; i++)
+         {
+            double exact = (double)T_exact[i];
+            fwrite(&exact, sizeof(exact), 1, fp);
+         }
       }
       if (include_flux)
       {
-         int len_q = (int)bytes_q;
-         fwrite(&len_q, sizeof(int), 1, fp);
-         for (int k = 0; k < nzg; k++)
-            for (int j = 0; j < nyg; j++)
-               for (int i = 0; i < nxg; i++)
-               {
-                  int idx = k * nyg * nxg + j * nxg + i;
-                  fwrite(&qx[idx], sizeof(double), 1, fp);
-                  fwrite(&qy[idx], sizeof(double), 1, fp);
-                  fwrite(&qz[idx], sizeof(double), 1, fp);
-               }
+         fwrite(&bytes_q, sizeof(bytes_q), 1, fp);
+         for (int i = 0; i < npts; i++)
+         {
+            double flux[3] = {(double)qx[i], (double)qy[i], (double)qz[i]};
+            fwrite(flux, sizeof(*flux), 3, fp);
+         }
       }
       fprintf(fp, "\n  </AppendedData>\n");
       fprintf(fp, "</VTKFile>\n");
@@ -1923,26 +1857,28 @@ main(int argc, char *argv[])
       printf("=====================================================\n");
       printf("       3D Nonlinear Heat Flow Problem Setup\n");
       printf("=====================================================\n");
-      printf("Domain dimensions:       %.2f x %.2f x %.2f\n", params.L[0], params.L[1],
-             params.L[2]);
+      printf("Domain dimensions:       %.2f x %.2f x %.2f\n", (double)params.L[0],
+             (double)params.L[1], (double)params.L[2]);
       printf("Grid dimensions (nodes): %d x %d x %d\n", (int)params.N[0],
              (int)params.N[1], (int)params.N[2]);
       printf("Processor topology:      %d x %d x %d\n", (int)params.P[0],
              (int)params.P[1], (int)params.P[2]);
-      printf("Material (rho, cp):      (%.2e, %.2e)\n", params.rho, params.cp);
-      printf("Material (k0, beta):     (%.2e, %.2e)\n", params.k0, params.beta);
+      printf("Material (rho, cp):      (%.2e, %.2e)\n", (double)params.rho,
+             (double)params.cp);
+      printf("Material (k0, beta):     (%.2e, %.2e)\n", (double)params.k0,
+             (double)params.beta);
       /* Characteristic Fourier number (based on k0) using precomputed h_min */
       {
          HYPRE_Real Fo = params.alpha0 * params.dt / (params.hmin * params.hmin);
-         printf("Fourier number (Fo):     %.2e\n", Fo);
+         printf("Fourier number (Fo):     %.2e\n", (double)Fo);
       }
       printf("Boundary conditions:     T=0 at y=0, insulated elsewhere\n");
-      printf("Time step:               %.2e\n", params.dt);
-      printf("Final time:              %.2e\n", params.tf);
+      printf("Time step:               %.2e\n", (double)params.dt);
+      printf("Final time:              %.2e\n", (double)params.tf);
       printf("Adaptive time stepping:  %s\n", params.adaptive_dt ? "true" : "false");
       if (params.max_cfl > 0.0)
       {
-         printf("Maximum CFL:             %.1f\n", params.max_cfl);
+         printf("Maximum CFL:             %.1f\n", (double)params.max_cfl);
       }
       if (params.visualize)
       {
@@ -2040,19 +1976,23 @@ main(int argc, char *argv[])
       current_time += params.dt;
 
       /* Record each step's physical time for the PVD collection (dt may vary) */
-      if (t_step >= step_cap)
+      if (!myid && (params.visualize & 0x4))
       {
-         step_cap      = step_cap ? 2 * step_cap : 64;
-         double *grown = (double *)realloc(step_times, (size_t)step_cap * sizeof(double));
-         if (!grown)
+         if (t_step >= step_cap)
          {
-            fprintf(stderr, "[rank %d] Error: cannot record %d time steps\n", myid,
-                    step_cap);
-            MPI_Abort(MPI_COMM_WORLD, -1);
+            step_cap = step_cap ? 2 * step_cap : 64;
+            double *grown =
+               (double *)realloc(step_times, (size_t)step_cap * sizeof(double));
+            if (!grown)
+            {
+               fprintf(stderr, "[rank %d] Error: cannot record %d time steps\n", myid,
+                       step_cap);
+               MPI_Abort(MPI_COMM_WORLD, -1);
+            }
+            step_times = grown;
          }
-         step_times = grown;
+         step_times[t_step] = current_time;
       }
-      step_times[t_step] = current_time;
 
       /* Begin timestep annotation (level 0) */
       HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateLevelBegin(hypredrv, 0, "timestep", t_step));
@@ -2139,8 +2079,8 @@ main(int argc, char *argv[])
             {
                printf("Time step: %3d | Time: %.4e [s] | Fo=%.2e | NL: %2d | Lin: %3d | "
                       "Linf(dT)=%.2e  L2(R)=%.2e  L2(Err)=%.6e | E=%.6e dE=%10.3e\n",
-                      t_step + 1, current_time, Fo, newton_iter + 1, num_iterations,
-                      delta_inf, rnorm, L2_err_inline, energy_now, dE);
+                      t_step + 1, current_time, (double)Fo, newton_iter + 1,
+                      num_iterations, delta_inf, rnorm, L2_err_inline, energy_now, dE);
             }
             energy_prev = energy_now;
          }
@@ -2171,7 +2111,7 @@ main(int argc, char *argv[])
       /* Save VTK output */
       if (params.visualize)
       {
-         int is_last_timestep = (current_time >= params.tf - 1e-10);
+         int is_last_timestep = (current_time >= params.tf);
          int write_all        = (params.visualize & 0x4) != 0;
          if (write_all || is_last_timestep)
          {
@@ -2204,7 +2144,8 @@ main(int argc, char *argv[])
    /* Write PVD collection file */
    if (!myid && params.visualize)
    {
-      WritePVDCollectionFromStats(hypredrv, &params, nprocs, step_times, t_step);
+      WritePVDCollection(&params, nprocs, step_times ? step_times : &current_time,
+                         t_step);
    }
    free(step_times);
 

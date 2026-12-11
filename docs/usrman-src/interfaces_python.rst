@@ -341,5 +341,8 @@ Current limitations
 - Distributed Python solves require ``mpi4py`` and use ``Comm.py2f()`` plus the
   C-side ``MPI_Comm_f2c`` bridge.
 - Python examples are in ``interfaces/python/examples``. ``laplacian/laplacian.py`` is the
-  MPI-capable 3D example. ``laplacian/laplacian2d_seq.py`` is the serial 2D example.
-  ``darcy/darcy_mixed.py`` is the mixed Darcy example.
+  MPI-capable 3D example. It reports the global L2 norm of the true residual
+  by exchanging the off-rank solution entries that its local rows reference.
+  ``laplacian/laplacian2d_seq.py`` is the serial 2D example.
+  ``darcy/darcy_mixed.py`` solves the mixed Darcy system. Pass ``--output`` to
+  reconstruct cell-centered flux and write a VTI file or a parallel PVTI collection.

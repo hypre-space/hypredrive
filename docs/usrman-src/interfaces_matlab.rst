@@ -127,6 +127,14 @@ The struct form mirrors hypredrive YAML:
 
    [x, info] = hypredrive_solve(A, b, opts);
 
+The direct solvers ``dsuperlu`` and ``mumps`` take no preconditioner. They need
+a library built with ``HYPREDRV_ENABLE_DSUPERLU`` or ``HYPREDRV_ENABLE_MUMPS``:
+
+.. code-block:: matlab
+
+   opts = hypredrive_options('solver', 'mumps', ...
+                             'mumps', struct('reuse', 'factors'));
+
 MATLAB/Octave usage is quiet by default: ``hypredrive_options`` adds
 ``general.statistics = 0``, and the no-options path uses the same policy.
 Request the HYPREDRV statistics table explicitly when needed:
@@ -149,12 +157,17 @@ The examples are regular MATLAB/Octave scripts that call ``hypredrive_solve``:
 
    laplacian(16, 16, 16)
    elasticity(16, 16, 16)
+   elasticity(1, 8, 1, 'bar-y.vti')
 
 ``laplacian.m`` assembles 1D, 2D, or 3D finite-difference Poisson problems.
 ``elasticity.m`` assembles 1D, 2D, or 3D linear-elasticity problems and uses
-the matching elasticity AMG preset. A test or script can call
+PCG with BoomerAMG configured for the number of active displacement components.
+A test or script can call
 ``build_laplacian.m`` or ``build_elasticity.m`` when it needs only the matrix and
 right-hand side.
+
+The optional filename writes a three-component displacement field. In the
+``bar-y.vti`` example the bar extends along y, so only the y component is nonzero.
 
 Handle-based API
 ----------------

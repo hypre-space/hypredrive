@@ -4,7 +4,7 @@ program yaml_solve_mpi
    implicit none
    include 'mpif.h'
 
-   integer :: ierr, rank
+   integer :: ierr, rank, nproc
    type(c_ptr) :: drv
    character(len=:), allocatable :: yaml
    character(len=512) :: matrix_file, rhs_file
@@ -14,6 +14,7 @@ program yaml_solve_mpi
 
    call MPI_Init(ierr)
    call MPI_Comm_rank(MPI_COMM_WORLD, rank, ierr)
+   call MPI_Comm_size(MPI_COMM_WORLD, nproc, ierr)
 
    ! Collect hypredrive YAML overrides given after -a/--args, e.g.
    ! ./hypredrive-fortran-yaml -a --solver:pcg:max_iter 10
@@ -38,8 +39,8 @@ program yaml_solve_mpi
    call HYPREDRV_Check(HYPREDRV_Initialize())
    call HYPREDRV_Check(HYPREDRV_Create(int(MPI_COMM_WORLD, c_int), drv))
 
-   write (matrix_file, '(a)') 'data/ps3d10pt7/np1/IJ.out.A'
-   write (rhs_file, '(a)') 'data/ps3d10pt7/np1/IJ.out.b'
+   write (matrix_file, '(a,i0,a)') 'data/ps3d10pt7/np', nproc, '/IJ.out.A'
+   write (rhs_file, '(a,i0,a)') 'data/ps3d10pt7/np', nproc, '/IJ.out.b'
    yaml = 'linear_system:'//new_line('a')// &
           '  matrix_filename: '//trim(matrix_file)//new_line('a')// &
           '  rhs_filename: '//trim(rhs_file)//new_line('a')// &

@@ -63,7 +63,20 @@ option(HYPREDRV_ENABLE_FORTRAN      "Enable the hypredrive Fortran interface" OF
 option(HYPREDRV_ENABLE_PYTHON       "Enable the hypredrive Python interface" OFF)
 option(HYPREDRV_ENABLE_MATLAB       "Enable the hypredrive MATLAB/Octave MEX interface" OFF)
 option(HYPREDRV_ENABLE_JULIA        "Enable the hypredrive Julia interface" OFF)
-option(HYPREDRV_BUILD_DSUPERLU      "Fetch and build SuperLU_DIST for HYPRE" OFF)
+option(HYPREDRV_ENABLE_DSUPERLU     "Enable the independent SuperLU_DIST solver" OFF)
+option(HYPREDRV_BUILD_DSUPERLU      "Fetch and build SuperLU_DIST and enable its solver" OFF)
+option(HYPREDRV_ENABLE_MUMPS        "Enable the MUMPS solver" OFF)
+option(HYPREDRV_BUILD_MUMPS         "Fetch and build MUMPS and enable its solver" OFF)
+option(HYPREDRV_MUMPS_SCALAPACK     "Use ScaLAPACK in automatically built MUMPS" ON)
+# A build option implies its adapter for this configure only. The cache keeps
+# the user's own choice, so turning the build option off also disables the
+# adapter unless it was enabled separately.
+if(HYPREDRV_BUILD_DSUPERLU)
+    set(HYPREDRV_ENABLE_DSUPERLU ON)
+endif()
+if(HYPREDRV_BUILD_MUMPS)
+    set(HYPREDRV_ENABLE_MUMPS ON)
+endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/HYPREDRV_Fuzzing.cmake)
 
@@ -171,13 +184,6 @@ set(SOURCE_FILES
     src/internal/vector_tags.c
     src/internal/vector.c
     src/internal/matrix.c
-    src/internal/algebra.c
-    src/internal/structured.c
-    src/internal/pfmg.c
-    src/internal/smg.c
-    src/internal/syspfmg.c
-    src/internal/split.c
-    src/internal/ssamg.c
     src/internal/linsys.c
     src/internal/linsys_print.c
     src/internal/cheby.c
@@ -194,6 +200,9 @@ set(SOURCE_FILES
     src/internal/precon.c
     src/internal/precon_reuse.c
     src/internal/presets.c
+    src/internal/direct.c
+    src/internal/dsuperlu.c
+    src/internal/mumps.c
     src/internal/solver.c
     src/internal/args.c
     src/internal/comp.c
@@ -254,6 +263,20 @@ target_link_libraries(HYPREDRV
         $<BUILD_INTERFACE:HYPRE::HYPRE>
     INTERFACE
         $<INSTALL_INTERFACE:HYPRE::HYPRE>)
+
+foreach(_backend IN ITEMS DSUPERLU MUMPS)
+    if(HYPREDRV_ENABLE_${_backend})
+        if(_backend STREQUAL "DSUPERLU")
+            set(_backend_target HYPREDRV::DSuperLU)
+        else()
+            set(_backend_target HYPREDRV::MUMPS)
+        endif()
+        target_compile_definitions(HYPREDRV PRIVATE HYPREDRV_ENABLE_${_backend}=1)
+        target_link_libraries(HYPREDRV PRIVATE
+            $<BUILD_INTERFACE:${_backend_target}>
+            $<INSTALL_INTERFACE:${_backend_target}>)
+    endif()
+endforeach()
 
 hypredrv_link_hypre_umpire(HYPREDRV)
 
@@ -544,9 +567,6 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/HYPREDRV_Docs.cmake)
 # the shared runtime environment from hypredrv_append_test_environment.
 if(HYPREDRV_ENABLE_CPP)
     enable_language(CXX)
-    # The C++ interface includes <mpi.h>. With a plain C++ compiler (for example when
-    # CC is an MPI wrapper but CXX is not) only FindMPI knows the include path.
-    find_package(MPI COMPONENTS C CXX REQUIRED)
     add_subdirectory(interfaces/cpp)
 endif()
 

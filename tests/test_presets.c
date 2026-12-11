@@ -17,7 +17,6 @@
 #include "internal/solver.h"
 #include "test_helpers.h"
 
-/* Loaded configuration trees outlive registry mutations and are caller-owned. */
 static YAMLtree *
 load_test_preset(const char *name, hypredrv_PresetKind kind, int expected_method)
 {
@@ -40,295 +39,118 @@ assert_preset_missing(const char *name, hypredrv_PresetKind kind)
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
 }
 
-/*-----------------------------------------------------------------------------
- * test_PresetRegister_success
- *-----------------------------------------------------------------------------*/
-
 static void
-test_PresetRegister_success(void)
+test_PresetRegister_lookup_and_help(void)
 {
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
+   hypredrv_ErrorStateReset();
 
-   int ret = hypredrv_PresetRegisterTyped("my_custom", "amg:\n  max_iter: 1",
-                                          "Custom AMG", HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ(ret, 0);
+   /* Register with hyphenated name and verify normalized/case-insensitive lookups */
+   ASSERT_EQ(hypredrv_PresetRegisterTyped("my-custom", "amg:\n  max_iter: 1",
+                                          "Custom AMG", HYPREDRV_PRESET_PRECON),
+             0);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
-   YAMLtree *tree =
-      load_test_preset("my_custom", HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
-   ASSERT_STREQ(tree->root->children->children->key, "max_iter");
-   ASSERT_STREQ(tree->root->children->children->val, "1");
-   hypredrv_YAMLtreeDestroy(&tree);
-   char *help = hypredrv_PresetHelpTyped(HYPREDRV_PRESET_PRECON);
-   ASSERT_NOT_NULL(help);
-   ASSERT_NOT_NULL(strstr(help, "my_custom: Custom AMG"));
-   free(help);
-
-   hypredrv_PresetFreeUserPresets();
-   hypredrv_ErrorCodeResetAll();
-}
-
-/*-----------------------------------------------------------------------------
- * test_PresetRegister_duplicate_builtin
- *-----------------------------------------------------------------------------*/
-
-static void
-test_PresetRegister_duplicate_builtin(void)
-{
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
-
-   int ret = hypredrv_PresetRegisterTyped("poisson", "amg", "duplicate of builtin",
-                                          HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ_U32(ret, ERROR_INVALID_VAL);
-   ASSERT_TRUE(hypredrv_ErrorCodeActive());
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-
-   hypredrv_PresetFreeUserPresets();
-   hypredrv_ErrorCodeResetAll();
-}
-
-/*-----------------------------------------------------------------------------
- * test_PresetRegister_duplicate_user
- *-----------------------------------------------------------------------------*/
-
-static void
-test_PresetRegister_duplicate_user(void)
-{
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
-
-   int ret1 = hypredrv_PresetRegisterTyped("my_dup", "amg", "first registration",
-                                           HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ(ret1, 0);
-
-   hypredrv_ErrorCodeResetAll();
-
-   int ret2 = hypredrv_PresetRegisterTyped("my_dup", "amg:\n  max_iter: 2", "second",
-                                           HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ_U32(ret2, ERROR_INVALID_VAL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-
-   hypredrv_PresetFreeUserPresets();
-   hypredrv_ErrorCodeResetAll();
-}
-
-/*-----------------------------------------------------------------------------
- * test_PresetRegister_null_args
- *-----------------------------------------------------------------------------*/
-
-static void
-test_PresetRegister_null_args(void)
-{
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
-
-   /* NULL name */
-   int ret = hypredrv_PresetRegisterTyped(NULL, "amg", "help", HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ_U32(ret, ERROR_INVALID_VAL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-   hypredrv_ErrorCodeResetAll();
-
-   /* NULL yaml_text */
-   ret =
-      hypredrv_PresetRegisterTyped("my_null_text", NULL, "help", HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ_U32(ret, ERROR_INVALID_VAL);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
-   hypredrv_ErrorCodeResetAll();
-
-   /* NULL help is allowed - treated as empty string */
-   ret =
-      hypredrv_PresetRegisterTyped("my_null_help", "amg", NULL, HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ(ret, 0);
-   hypredrv_ErrorCodeResetAll();
-
-   hypredrv_PresetFreeUserPresets();
-}
-
-/*-----------------------------------------------------------------------------
- * test_PresetRegister_hyphen_in_name_normalizes
- *-----------------------------------------------------------------------------*/
-
-static void
-test_PresetRegister_hyphen_in_name_normalizes(void)
-{
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
-
-   ASSERT_EQ(hypredrv_PresetRegisterTyped("my-hyphen-preset", "amg:\n  max_iter: 1",
-                                          "hyphens", HYPREDRV_PRESET_PRECON),
-             0);
-   YAMLtree *tree =
-      load_test_preset("my_hyphen_preset", HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
-   hypredrv_YAMLtreeDestroy(&tree);
-
-   hypredrv_PresetFreeUserPresets();
-   hypredrv_ErrorCodeResetAll();
-}
-
-/*-----------------------------------------------------------------------------
- * test_PresetFind_user_preset_case_insensitive
- *-----------------------------------------------------------------------------*/
-
-static void
-test_PresetFind_user_preset_case_insensitive(void)
-{
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
-
-   int ret = hypredrv_PresetRegisterTyped("my_case_test", "amg", "Case test preset",
-                                          HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ(ret, 0);
-
-   YAMLtree *tree = NULL;
-   /* Different casing */
-   tree = load_test_preset("MY_CASE_TEST", HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
-   hypredrv_YAMLtreeDestroy(&tree);
-   tree = load_test_preset("My_Case_Test", HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
-   hypredrv_YAMLtreeDestroy(&tree);
-   tree = load_test_preset("my_case_test", HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
-   hypredrv_YAMLtreeDestroy(&tree);
-
-   /* Hyphen treated as underscore */
-   tree = load_test_preset("my-case-test", HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
-   hypredrv_YAMLtreeDestroy(&tree);
-   tree = load_test_preset("MY-CASE-TEST", HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
-   hypredrv_YAMLtreeDestroy(&tree);
-
-   /* Unknown name still returns NULL */
+   const char *aliases[] = {"my_custom", "MY_CUSTOM", "My_Custom", "my-custom",
+                            "MY-CUSTOM"};
+   for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++)
+   {
+      YAMLtree *tree =
+         load_test_preset(aliases[i], HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
+      ASSERT_STREQ(tree->root->children->children->key, "max_iter");
+      ASSERT_STREQ(tree->root->children->children->val, "1");
+      hypredrv_YAMLtreeDestroy(&tree);
+   }
    assert_preset_missing("no_such_preset", HYPREDRV_PRESET_PRECON);
 
-   hypredrv_PresetFreeUserPresets();
-   hypredrv_ErrorCodeResetAll();
-}
+   /* Duplicate builtin, duplicate user, NULL name/yaml_text rejected; NULL help allowed */
+   hypredrv_ErrorStateReset();
+   ASSERT_EQ_U32(hypredrv_PresetRegisterTyped("poisson", "amg", "dup builtin",
+                                              HYPREDRV_PRESET_PRECON),
+                 ERROR_INVALID_VAL);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   hypredrv_ErrorStateReset();
+   ASSERT_EQ_U32(hypredrv_PresetRegisterTyped("my_custom", "amg:\n  max_iter: 2",
+                                              "dup user", HYPREDRV_PRESET_PRECON),
+                 ERROR_INVALID_VAL);
+   hypredrv_ErrorStateReset();
+   ASSERT_EQ_U32(hypredrv_PresetRegisterTyped(NULL, "amg", "h", HYPREDRV_PRESET_PRECON),
+                 ERROR_INVALID_VAL);
+   hypredrv_ErrorStateReset();
+   ASSERT_EQ_U32(
+      hypredrv_PresetRegisterTyped("null_txt", NULL, "h", HYPREDRV_PRESET_PRECON),
+      ERROR_INVALID_VAL);
+   hypredrv_ErrorStateReset();
+   ASSERT_EQ(
+      hypredrv_PresetRegisterTyped("null_help", "amg", NULL, HYPREDRV_PRESET_PRECON), 0);
 
-/*-----------------------------------------------------------------------------
- * test_PresetHelp_includes_user_preset
- *-----------------------------------------------------------------------------*/
-
-static void
-test_PresetHelp_includes_user_preset(void)
-{
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
-
-   int ret = hypredrv_PresetRegisterTyped("help_test_preset", "amg", "My help text",
-                                          HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ(ret, 0);
-
-   char *help = hypredrv_PresetHelpTyped(HYPREDRV_PRESET_PRECON);
-   ASSERT_NOT_NULL(help);
-   ASSERT_NOT_NULL(strstr(help, "help_test_preset"));
-   ASSERT_NOT_NULL(strstr(help, "My help text"));
-   /* Built-in presets also present */
-   ASSERT_NOT_NULL(strstr(help, "poisson"));
-
-   free(help);
-   hypredrv_PresetFreeUserPresets();
-   hypredrv_ErrorCodeResetAll();
-}
-
-/*-----------------------------------------------------------------------------
- * test_PresetHelp_keeps_long_help_text
- *-----------------------------------------------------------------------------*/
-
-static void
-test_PresetHelp_keeps_long_help_text(void)
-{
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
-
-   /* Longer than the 1024-byte line buffer the help text was once built in */
+   /* Help output includes builtins, user presets, and long help (> 1024 bytes) */
    char long_help[1501];
    memset(long_help, 'x', sizeof(long_help) - 1);
    long_help[sizeof(long_help) - 1] = '\0';
-
-   int ret = hypredrv_PresetRegisterTyped("long_help_preset", "amg", long_help,
-                                          HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ(ret, 0);
+   ASSERT_EQ(hypredrv_PresetRegisterTyped("long_help_preset", "amg", long_help,
+                                          HYPREDRV_PRESET_PRECON),
+             0);
 
    char *help = hypredrv_PresetHelpTyped(HYPREDRV_PRESET_PRECON);
    ASSERT_NOT_NULL(help);
+   ASSERT_NOT_NULL(strstr(help, "poisson"));
+   ASSERT_NOT_NULL(strstr(help, "my_custom: Custom AMG"));
    char expected[1600];
    snprintf(expected, sizeof(expected), "    - long_help_preset: %s\n", long_help);
    ASSERT_NOT_NULL(strstr(help, expected));
-
    free(help);
+
+   /* Idempotent free clears user presets */
    hypredrv_PresetFreeUserPresets();
-   hypredrv_ErrorCodeResetAll();
+   hypredrv_PresetFreeUserPresets();
+   assert_preset_missing("my_custom", HYPREDRV_PRESET_PRECON);
+   hypredrv_ErrorStateReset();
 }
 
-/*-----------------------------------------------------------------------------
- * test_PresetFreeUserPresets_idempotent
- *-----------------------------------------------------------------------------*/
-
 static void
-test_PresetFreeUserPresets_idempotent(void)
-{
-   hypredrv_ErrorCodeResetAll();
-
-   int ret = hypredrv_PresetRegisterTyped("idempotent_preset", "amg", "to be freed",
-                                          HYPREDRV_PRESET_PRECON);
-   ASSERT_EQ(ret, 0);
-
-   /* First free */
-   hypredrv_PresetFreeUserPresets();
-
-   /* Second free should be a no-op (NULL guard) */
-   hypredrv_PresetFreeUserPresets();
-
-   /* After freeing, the preset should no longer be found */
-   assert_preset_missing("idempotent_preset", HYPREDRV_PRESET_PRECON);
-
-   hypredrv_ErrorCodeResetAll();
-}
-
-/*-----------------------------------------------------------------------------
- * test_HYPREDRV_PreconPresetRegister_public
- *-----------------------------------------------------------------------------*/
-
-static void
-test_HYPREDRV_PreconPresetRegister_public(void)
+test_Preset_public_api_and_solver_conflicts(void)
 {
    HYPREDRV_Initialize();
 
-   uint32_t err = HYPREDRV_PreconPresetRegister(
-      "public_test_preset", "amg:\n  max_iter: 1", "Public test preset");
-   ASSERT_EQ((int)err, 0);
-
+   ASSERT_EQ(HYPREDRV_PreconPresetRegister("public_precon", "amg:\n  max_iter: 1",
+                                           "Public precon"),
+             ERROR_NONE);
    YAMLtree *tree =
-      load_test_preset("public_test_preset", HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
+      load_test_preset("public_precon", HYPREDRV_PRESET_PRECON, PRECON_BOOMERAMG);
    hypredrv_YAMLtreeDestroy(&tree);
+   ASSERT_NE(HYPREDRV_PreconPresetRegister(NULL, "amg", "help"), ERROR_NONE);
 
-   /* NULL args should return an error */
-   err = HYPREDRV_PreconPresetRegister(NULL, "amg", "help");
-   ASSERT_NE((int)err, 0);
+   ASSERT_EQ(HYPREDRV_SolverPresetRegister("public_solver",
+                                           "fgmres:\n"
+                                           "  max_iter: 17\n"
+                                           "  krylov_dim: 23\n"
+                                           "  print_level: 0",
+                                           "Public solver"),
+             ERROR_NONE);
+   tree = load_test_preset("public_solver", HYPREDRV_PRESET_SOLVER, SOLVER_FGMRES);
+   ASSERT_STREQ(tree->root->children->children->val, "17");
+   hypredrv_YAMLtreeDestroy(&tree);
+   ASSERT_NE(HYPREDRV_SolverPresetRegister(NULL, "gmres:\n  max_iter: 1", "help"),
+             ERROR_NONE);
 
-   /* HYPREDRV_Finalize should clean up user presets */
-   HYPREDRV_Finalize();
-
-   /* After finalize the preset must be gone */
-   assert_preset_missing("public_test_preset", HYPREDRV_PRESET_PRECON);
-}
-
-/*-----------------------------------------------------------------------------
- * test_HYPREDRV_SolverPresetRegister_public
- *-----------------------------------------------------------------------------*/
-
-static void
-test_solver_name_conflicts_use_normalized_identity(void)
-{
-   const char *names[] = {"GMRES", "Pcg", "Fgmres", "BICGSTAB", "0", "01", "+2", "-0"};
-   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   /* Normalized solver name and numeric-index conflicts */
+   const char *conflicts[] = {"gmres", "GMRES", "Pcg", "Fgmres", "BICGSTAB",
+                              "0",     "01",    "+2",  "-0"};
+   for (size_t i = 0; i < sizeof(conflicts) / sizeof(conflicts[0]); i++)
    {
-      ASSERT_TRUE(HYPREDRV_SolverPresetRegister(names[i], "gmres", "conflict") &
+      hypredrv_ErrorStateReset();
+      ASSERT_TRUE(HYPREDRV_SolverPresetRegister(conflicts[i], "gmres", "conflict") &
                   ERROR_INVALID_VAL);
       hypredrv_ErrorStateReset();
-      ASSERT_EQ_U32(hypredrv_PresetRegisterTyped(names[i], "gmres", "conflict",
+      ASSERT_EQ_U32(hypredrv_PresetRegisterTyped(conflicts[i], "gmres", "conflict",
                                                  HYPREDRV_PRESET_SOLVER),
                     ERROR_INVALID_VAL);
    }
+
+   HYPREDRV_Finalize();
+   assert_preset_missing("public_precon", HYPREDRV_PRESET_PRECON);
+   assert_preset_missing("public_solver", HYPREDRV_PRESET_SOLVER);
+   hypredrv_ErrorStateReset();
 }
 
 static void
@@ -341,11 +163,12 @@ test_owned_trees_survive_registry_changes(void)
    memset(name, 'x', sizeof(name) - 1);
    memset(text, 'x', sizeof(text) - 1);
    memset(help, 'x', sizeof(help) - 1);
+
    YAMLtree *first =
       load_test_preset("OWNED_DEFINITION", HYPREDRV_PRESET_SOLVER, SOLVER_FGMRES);
    ASSERT_STREQ(first->root->children->children->val, "29");
    first->root->children->children->val[0] = '1';
-   /* Force registry growth after taking an owned configuration tree. */
+
    for (int i = 0; i < 40; i++)
    {
       char key[32];
@@ -355,10 +178,12 @@ test_owned_trees_survive_registry_changes(void)
    YAMLtree *second =
       load_test_preset("owned-definition", HYPREDRV_PRESET_SOLVER, SOLVER_FGMRES);
    ASSERT_STREQ(second->root->children->children->val, "29");
+
    char *listing = hypredrv_PresetHelpTyped(HYPREDRV_PRESET_SOLVER);
    ASSERT_NOT_NULL(listing);
    ASSERT_NOT_NULL(strstr(listing, "owned_definition: owned help"));
    free(listing);
+
    ASSERT_TRUE(HYPREDRV_PreconPresetRegister("OWNED_definition", "amg", NULL) &
                ERROR_INVALID_VAL);
    hypredrv_PresetFreeUserPresets();
@@ -433,64 +258,18 @@ test_registration_validates_identity_and_preserves_diagnostics(void)
    hypredrv_PresetFreeUserPresets();
 }
 
-static void
-test_HYPREDRV_SolverPresetRegister_public(void)
-{
-   HYPREDRV_Initialize();
-
-   uint32_t err = HYPREDRV_SolverPresetRegister("public_solver_preset",
-                                                "fgmres:\n"
-                                                "  max_iter: 17\n"
-                                                "  krylov_dim: 23\n"
-                                                "  print_level: 0",
-                                                "Public solver preset");
-   ASSERT_EQ((int)err, 0);
-
-   YAMLtree *tree =
-      load_test_preset("public_solver_preset", HYPREDRV_PRESET_SOLVER, SOLVER_FGMRES);
-   ASSERT_STREQ(tree->root->children->children->val, "17");
-   hypredrv_YAMLtreeDestroy(&tree);
-
-   err = HYPREDRV_SolverPresetRegister("gmres", "gmres:\n  max_iter: 1", "conflict");
-   ASSERT_NE((int)err, 0);
-
-   err = HYPREDRV_SolverPresetRegister(NULL, "gmres:\n  max_iter: 1", "help");
-   ASSERT_NE((int)err, 0);
-
-   HYPREDRV_Finalize();
-
-   assert_preset_missing("public_solver_preset", HYPREDRV_PRESET_SOLVER);
-}
-
-/*-----------------------------------------------------------------------------
- * Main test runner
- *-----------------------------------------------------------------------------*/
-
 int
 main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
 
-   RUN_TEST(test_PresetRegister_success);
-   RUN_TEST(test_PresetRegister_duplicate_builtin);
-   RUN_TEST(test_PresetRegister_duplicate_user);
-   RUN_TEST(test_PresetRegister_null_args);
-   RUN_TEST(test_PresetRegister_hyphen_in_name_normalizes);
-   RUN_TEST(test_PresetFind_user_preset_case_insensitive);
-   RUN_TEST(test_PresetHelp_includes_user_preset);
-   RUN_TEST(test_PresetHelp_keeps_long_help_text);
-   RUN_TEST(test_PresetFreeUserPresets_idempotent);
-   RUN_TEST(test_HYPREDRV_PreconPresetRegister_public);
-   RUN_TEST(test_HYPREDRV_SolverPresetRegister_public);
-   RUN_TEST(test_solver_name_conflicts_use_normalized_identity);
+   RUN_TEST(test_PresetRegister_lookup_and_help);
+   RUN_TEST(test_Preset_public_api_and_solver_conflicts);
    RUN_TEST(test_owned_trees_survive_registry_changes);
    RUN_TEST(test_typed_load_rejects_malformed_definitions);
    RUN_TEST(test_registration_validates_identity_and_preserves_diagnostics);
 
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
-
+   hypredrv_ErrorStateReset();
    MPI_Finalize();
-
    return 0;
 }

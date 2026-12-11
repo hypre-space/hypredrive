@@ -7,6 +7,7 @@
 
 #include "internal/ams.h"
 #include "internal/gen_macros.h"
+#include "internal/linsys.h"
 
 /* Hypre's host AMS defaults use interpolation and relaxation paths that are not
  * device-capable. Match the GPU settings used by hypre's AMS driver so a CUDA/HIP
@@ -28,60 +29,39 @@
 #define AMS_DEFAULT_AMG_COARSE_RELAX_TYPE 8
 #endif
 
-/*-----------------------------------------------------------------------------
- * Define Field/Offset/Setter mapping (defaults match hypre's host defaults or
- * hypre's device AMS driver, except max_iter/tolerance/print_level tuned for
- * preconditioner use)
- *-----------------------------------------------------------------------------*/
+#define AMS_FIELDS(_X, _s)                                                            \
+   _X(_s, dimension, FIELD_INT, .i = 3)                                               \
+   _X(_s, max_iter, FIELD_INT, .i = 1)                                                \
+   _X(_s, print_level, FIELD_INT)                                                     \
+   _X(_s, cycle_type, FIELD_INT, .i = 1)                                              \
+   _X(_s, tolerance, FIELD_REAL)                                                      \
+   _X(_s, relax_type, FIELD_INT, .i = AMS_DEFAULT_RELAX_TYPE)                         \
+   _X(_s, relax_times, FIELD_INT, .i = 1)                                             \
+   _X(_s, relax_weight, FIELD_REAL, .r = 1.0)                                         \
+   _X(_s, omega, FIELD_REAL, .r = 1.0)                                                \
+   _X(_s, proj_freq, FIELD_INT, .i = 5)                                               \
+   _X(_s, alpha_coarsen_type, FIELD_INT, .i = AMS_DEFAULT_AMG_COARSEN_TYPE)           \
+   _X(_s, alpha_agg_levels, FIELD_INT, .i = 1)                                        \
+   _X(_s, alpha_relax_type, FIELD_INT, .i = AMS_DEFAULT_AMG_RELAX_TYPE)               \
+   _X(_s, alpha_strength_threshold, FIELD_REAL, .r = 0.25)                            \
+   _X(_s, alpha_interp_type, FIELD_INT, .i = AMS_DEFAULT_AMG_INTERP_TYPE)             \
+   _X(_s, alpha_Pmax, FIELD_INT, .i = AMS_DEFAULT_AMG_PMAX)                           \
+   _X(_s, alpha_coarse_relax_type, FIELD_INT, .i = AMS_DEFAULT_AMG_COARSE_RELAX_TYPE) \
+   _X(_s, beta_coarsen_type, FIELD_INT, .i = AMS_DEFAULT_AMG_COARSEN_TYPE)            \
+   _X(_s, beta_agg_levels, FIELD_INT, .i = 1)                                         \
+   _X(_s, beta_relax_type, FIELD_INT, .i = AMS_DEFAULT_AMG_RELAX_TYPE)                \
+   _X(_s, beta_strength_threshold, FIELD_REAL, .r = 0.25)                             \
+   _X(_s, beta_interp_type, FIELD_INT, .i = AMS_DEFAULT_AMG_INTERP_TYPE)              \
+   _X(_s, beta_Pmax, FIELD_INT, .i = AMS_DEFAULT_AMG_PMAX)                            \
+   _X(_s, beta_coarse_relax_type, FIELD_INT, .i = AMS_DEFAULT_AMG_COARSE_RELAX_TYPE)
 
-#define AMS_FIELDS(_X, _p)                                                            \
-   _X(_p, dimension, hypredrv_FieldTypeIntSet, 3)                                     \
-   _X(_p, max_iter, hypredrv_FieldTypeIntSet, 1)                                      \
-   _X(_p, print_level, hypredrv_FieldTypeIntSet, 0)                                   \
-   _X(_p, cycle_type, hypredrv_FieldTypeIntSet, 1)                                    \
-   _X(_p, tolerance, hypredrv_FieldTypeDoubleSet, 0.0)                                \
-   _X(_p, relax_type, hypredrv_FieldTypeIntSet, AMS_DEFAULT_RELAX_TYPE)               \
-   _X(_p, relax_times, hypredrv_FieldTypeIntSet, 1)                                   \
-   _X(_p, relax_weight, hypredrv_FieldTypeDoubleSet, 1.0)                             \
-   _X(_p, omega, hypredrv_FieldTypeDoubleSet, 1.0)                                    \
-   _X(_p, proj_freq, hypredrv_FieldTypeIntSet, 5)                                     \
-   _X(_p, alpha_coarsen_type, hypredrv_FieldTypeIntSet, AMS_DEFAULT_AMG_COARSEN_TYPE) \
-   _X(_p, alpha_agg_levels, hypredrv_FieldTypeIntSet, 1)                              \
-   _X(_p, alpha_relax_type, hypredrv_FieldTypeIntSet, AMS_DEFAULT_AMG_RELAX_TYPE)     \
-   _X(_p, alpha_strength_threshold, hypredrv_FieldTypeDoubleSet, 0.25)                \
-   _X(_p, alpha_interp_type, hypredrv_FieldTypeIntSet, AMS_DEFAULT_AMG_INTERP_TYPE)   \
-   _X(_p, alpha_Pmax, hypredrv_FieldTypeIntSet, AMS_DEFAULT_AMG_PMAX)                 \
-   _X(_p, alpha_coarse_relax_type, hypredrv_FieldTypeIntSet,                          \
-      AMS_DEFAULT_AMG_COARSE_RELAX_TYPE)                                              \
-   _X(_p, beta_coarsen_type, hypredrv_FieldTypeIntSet, AMS_DEFAULT_AMG_COARSEN_TYPE)  \
-   _X(_p, beta_agg_levels, hypredrv_FieldTypeIntSet, 1)                               \
-   _X(_p, beta_relax_type, hypredrv_FieldTypeIntSet, AMS_DEFAULT_AMG_RELAX_TYPE)      \
-   _X(_p, beta_strength_threshold, hypredrv_FieldTypeDoubleSet, 0.25)                 \
-   _X(_p, beta_interp_type, hypredrv_FieldTypeIntSet, AMS_DEFAULT_AMG_INTERP_TYPE)    \
-   _X(_p, beta_Pmax, hypredrv_FieldTypeIntSet, AMS_DEFAULT_AMG_PMAX)                  \
-   _X(_p, beta_coarse_relax_type, hypredrv_FieldTypeIntSet,                           \
-      AMS_DEFAULT_AMG_COARSE_RELAX_TYPE)
+FIELD_SCHEMA(AMS, AMS_args)
 
-/* Define num_fields macro */
-#define AMS_NUM_FIELDS (sizeof(AMS_field_offset_map) / sizeof(AMS_field_offset_map[0]))
-
-/* Generate the various function declarations/definitions and the field_offset_map object
- */
-// clang-format off
-GENERATE_PREFIXED_COMPONENTS_WITH_DEFAULTS(AMS) // LCOV_EXCL_LINE
-
-hypredrv_DEFINE_VOID_GET_VALID_VALUES_FUNC(hypredrv_AMS) // LCOV_EXCL_LINE
-
-   /*-----------------------------------------------------------------------------
-    * hypredrv_AMSCreate
-    *-----------------------------------------------------------------------------*/
-
-   void hypredrv_AMSCreate(const AMS_args *args, HYPRE_Solver *precon_ptr)
+void
+hypredrv_AMSCreate(const AMS_args *args, HYPRE_Solver *precon_ptr)
 {
    HYPRE_Solver precon = NULL;
-
    HYPRE_AMSCreate(&precon);
-
    HYPRE_AMSSetDimension(precon, args->dimension);
    HYPRE_AMSSetMaxIter(precon, args->max_iter);
    HYPRE_AMSSetTol(precon, args->tolerance);
@@ -98,41 +78,19 @@ hypredrv_DEFINE_VOID_GET_VALID_VALUES_FUNC(hypredrv_AMS) // LCOV_EXCL_LINE
                               args->beta_interp_type, args->beta_Pmax);
    HYPRE_AMSSetBetaAMGCoarseRelaxType(precon, args->beta_coarse_relax_type);
    HYPRE_AMSSetProjectionFrequency(precon, args->proj_freq);
-
    *precon_ptr = precon;
 }
-// clang-format on
 
-/* Attach borrowed native objects and report their completeness at the
- * module boundary. IJ handles can exist before they contain native objects. */
 int
 hypredrv_AMSSetOperators(HYPRE_Solver solver, HYPRE_IJMatrix G, HYPRE_IJVector x,
                          HYPRE_IJVector y, HYPRE_IJVector z)
 {
-   void          *gradient   = NULL;
-   void          *coord[3]   = {NULL, NULL, NULL};
-   HYPRE_IJVector vectors[3] = {x, y, z};
-   if (G)
-   {
-      HYPRE_IJMatrixGetObject(G, &gradient);
-   }
-   for (int i = 0; i < 3; i++)
-   {
-      if (vectors[i])
-      {
-         HYPRE_IJVectorGetObject(vectors[i], &coord[i]);
-      }
-   }
-
-   int have_coords = coord[0] && coord[1] && coord[2];
-   if (gradient)
-   {
-      HYPRE_AMSSetDiscreteGradient(solver, (HYPRE_ParCSRMatrix)gradient);
-   }
-   if (have_coords)
-   {
-      HYPRE_AMSSetCoordinateVectors(solver, (HYPRE_ParVector)coord[0],
-                                    (HYPRE_ParVector)coord[1], (HYPRE_ParVector)coord[2]);
-   }
-   return gradient && have_coords;
+   HYPRE_ParCSRMatrix grad        = hypredrv_IJMatrixParCSR(G);
+   HYPRE_ParVector    px          = hypredrv_IJVectorParVector(x);
+   HYPRE_ParVector    py          = hypredrv_IJVectorParVector(y);
+   HYPRE_ParVector    pz          = hypredrv_IJVectorParVector(z);
+   int                have_coords = (px && py && pz);
+   if (grad) HYPRE_AMSSetDiscreteGradient(solver, grad);
+   if (have_coords) HYPRE_AMSSetCoordinateVectors(solver, px, py, pz);
+   return (grad && have_coords);
 }

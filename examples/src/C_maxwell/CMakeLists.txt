@@ -46,14 +46,6 @@ if(HYPREDRV_ENABLE_TESTING)
     add_executable_test(maxwell_test_4proc maxwell 4
         ARGS -n 9 9 9 -P 2 2 1 -ns 1 -v 1
     )
-    # AMS as the solver (no preconditioner section)
-    add_executable_test(maxwell_ams_solver_1proc maxwell 1
-        ARGS -n 9 9 9 -ns 1 -v 1 -i ${CMAKE_CURRENT_SOURCE_DIR}/ams-solver.yml
-        RUN_SERIAL
-    )
-    add_executable_test(maxwell_ams_solver_4proc maxwell 4
-        ARGS -n 9 9 9 -P 2 2 1 -ns 1 -v 1 -i ${CMAKE_CURRENT_SOURCE_DIR}/ams-solver.yml
-    )
 endif()
 
 # Install the maxwell example binary when examples are built

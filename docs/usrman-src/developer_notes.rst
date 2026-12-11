@@ -312,10 +312,11 @@ For a local build, CMake uses `FetchContent` to retrieve and build HYPRE when
 To use an existing HYPRE installation, set ``-DHYPRE_ROOT=<path>``.
 
 Set ``-DHYPREDRV_BUILD_DSUPERLU=ON`` to fetch the pinned SuperLU_DIST
-release before configuring HYPRE and to enable HYPRE's distributed
-SuperLU_DIST integration. ``-DSUPERLU_DIST_VERSION=<revision>`` overrides the
-pin. The automatic SuperLU_DIST build follows ``BUILD_SHARED_LIBS`` so a
-static automatic HYPRE build also uses static SuperLU_DIST.
+release before configuring HYPRE and to enable hypredrive's ``dsuperlu``
+adapter. ``-DSUPERLU_DIST_VERSION=<revision>`` overrides the pin.
+Use ``-DHYPRE_ENABLE_DSUPERLU=OFF`` to build only the hypredrive adapter when
+building HYPRE from source. Both consumers share a single dependency when
+enabled. The automatic SuperLU_DIST build follows ``BUILD_SHARED_LIBS``.
 
 MPI configuration
 ~~~~~~~~~~~~~~~~~

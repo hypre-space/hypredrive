@@ -16,6 +16,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from conftest import assert_block_solution
+
 pytest.importorskip("hypredrive.driver")
 import hypredrive as hd
 pytest.importorskip("mpi4py")
@@ -84,7 +86,7 @@ def test_mgr_solve_explicit_dofmap_mpi(mgr_options):
     x_global = _gather_x_on_root(comm, x_local)
     if rank == 0:
         x_ref = _block_2dof_dense_reference(n_blocks_global)
-        np.testing.assert_allclose(x_global, x_ref, rtol=1e-6, atol=1e-8)
+        assert_block_solution(x_global, x_ref)
 
 
 def test_mgr_driver_lifecycle_mpi(mgr_options):
@@ -123,4 +125,4 @@ def test_mgr_driver_lifecycle_mpi(mgr_options):
     g1 = _gather_x_on_root(comm, x1)
     if rank == 0:
         x_ref = _block_2dof_dense_reference(n_blocks_global)
-        np.testing.assert_allclose(g1, x_ref, rtol=1e-6, atol=1e-8)
+        assert_block_solution(g1, x_ref)

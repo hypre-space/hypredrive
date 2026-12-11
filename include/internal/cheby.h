@@ -10,26 +10,10 @@
 
 #include "HYPRE_parcsr_ls.h"
 
-struct YAMLnode_struct;
-
-/*--------------------------------------------------------------------------
- * Chebyshev smoother arguments struct
- *--------------------------------------------------------------------------*/
-
 typedef struct Cheby_args_struct
 {
-   HYPRE_Int  order;
-   HYPRE_Int  eig_est;
-   HYPRE_Int  variant;
-   HYPRE_Int  scale;
+   HYPRE_Int  order, eig_est, variant, scale;
    HYPRE_Real fraction;
 } Cheby_args;
-
-/*--------------------------------------------------------------------------
- * Public prototypes
- *--------------------------------------------------------------------------*/
-
-void hypredrv_ChebySetDefaultArgs(Cheby_args *);
-void hypredrv_ChebySetArgs(void *, struct YAMLnode_struct *);
 
 #endif /* CHEBY_HEADER */

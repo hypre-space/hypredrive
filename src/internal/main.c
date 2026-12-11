@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include "HYPREDRV.h"
@@ -17,298 +18,137 @@
 static void
 PrintUsage(const char *argv0)
 {
-   fprintf(stdout, "Usage: %s [options] <filename> [filename ...]\n", argv0);
-   fprintf(stdout, "  filename: config file in YAML format\n");
-   fprintf(stdout, "\nOptions:\n");
-   fprintf(stdout, "  -h, --help         Show this help message\n");
-   fprintf(stdout, "  -i, --info         Show system information\n");
-   fprintf(stdout, "  -a, --args         Override YAML parameters from the CLI\n");
-   fprintf(stdout, "  -p, --prec-preset  Override preconditioner with a preset\n");
-   fprintf(stdout, "\nOverride syntax (after -a/--args):\n");
-   fprintf(stdout, "  [--]path:to:key  <value>\n");
-   fprintf(stdout, "Examples:\n");
-   fprintf(stdout, "  %s input.yml -a --solver:pcg:print_level 1\n", argv0);
-   fprintf(stdout, "  %s input.yml -a solver:pcg:print_level 1\n", argv0);
-   fprintf(stdout, "  %s input.yml -a --preconditioner:amg:print_level 2\n", argv0);
-   fprintf(stdout, "  %s input.yml -p poisson\n", argv0);
-   fprintf(stdout, "  %s input1.yml input2.yml\n", argv0);
+   fprintf(stdout,
+           "Usage: %s [options] <filename> [filename ...]\n"
+           "  filename: config file in YAML format\n\n"
+           "Options:\n"
+           "  -h, --help         Show this help message\n"
+           "  -i, --info         Show system information\n"
+           "  -a, --args         Override YAML parameters from the CLI\n"
+           "  -p, --prec-preset  Override preconditioner with a preset\n\n"
+           "Override syntax (after -a/--args):\n"
+           "  [--]path:to:key  <value>\n"
+           "Examples:\n"
+           "  %s input.yml -a --solver:pcg:print_level 1\n"
+           "  %s input.yml -a solver:pcg:print_level 1\n"
+           "  %s input.yml -a --preconditioner:amg:print_level 2\n"
+           "  %s input.yml -p poisson\n"
+           "  %s input1.yml input2.yml\n",
+           argv0, argv0, argv0, argv0, argv0, argv0);
    fflush(stdout);
 }
 
-// clang-format off
 static void
 PrintBanner(void)
 {
-   static const int colors = 0;
-
-   const char *hypre_lines[] = {
-      "██╗  ██╗██╗   ██╗██████╗ ██████╗ ███████╗",
-      "██║  ██║╚██╗ ██╔╝██╔══██╗██╔══██╗██╔════╝",
-      "███████║ ╚████╔╝ ██████╔╝██████╔╝█████╗" "  ",
-      "██╔══██║  ╚██╔╝  ██╔═══╝ ██╔══██╗██╔══╝" "  ",
-      "██║  ██║   ██║   ██║     ██║  ██║███████╗",
-      "╚═╝  ╚═╝   ╚═╝   ╚═╝     ╚═╝  ╚═╝╚══════╝",
-   };
-   const char *drive_lines[] = {
-      "██████╗ ██████╗ ██╗██╗   ██╗███████╗",
-      "██╔══██╗██╔══██╗██║██║   ██║██╔════╝",
-      "██║  ██║██████╔╝██║██║   ██║█████╗" "  ",
-      "██║  ██║██╔══██╗██║╚██╗ ██╔╝██╔══╝" "  ",
-      "██████╔╝██║  ██║██║ ╚████╔╝ ███████╗",
-      "╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝  ╚══════╝",
-   };
-   const int num_banner_lines = (int)(sizeof(hypre_lines) / sizeof(hypre_lines[0]));
-   const int banner_width     = 87 - ((colors) ? 0 : 7);
-
-   const char *H = colors ? "\033[1;38;2;175;36;41m" : "";
-   const char *D = colors ? "\033[1;38;2;0;159;224m" : "";
-   const char *M = colors ? "\033[1;30m" : "";
-   const char *W = colors ? "\033[0m" : "";
-
-   printf("\n");
-   printf("%s  ┌", M);
-   for (int i = 0; i < banner_width; i++)
-   {
-      printf("─");
-   }
-   printf("┐%s\n", W);
-
-   for (int i = 0; i < num_banner_lines; i++)
-   {
-      printf("%s  │ %s%s%s %s%s%s │%s\n", M, H, hypre_lines[i], M, D, drive_lines[i], M, W);
-   }
-
-   printf("%s  └", M);
-   for (int i = 0; i < banner_width; i++)
-   {
-      printf("─");
-   }
-   printf("┘%s\n", W);
-   printf("\n");
-}
-// clang-format on
-
-static int
-InfoModeRequested(int argc, char **argv)
-{
-   for (int i = 1; i < argc; i++)
-   {
-      if (strcmp(argv[i], "-i") == 0 || strcmp(argv[i], "--info") == 0)
-      {
-         return 1;
-      }
-   }
-   return 0;
+   static const char k_bar[] = "────────────────────────────────────────"
+                               "────────────────────────────────────────";
+   static const char *const k_rows[] = {
+      "██╗  ██╗██╗   ██╗██████╗ ██████╗ ███████╗ ██████╗ ██████╗ ██╗██╗   ██╗███████╗",
+      "██║  ██║╚██╗ ██╔╝██╔══██╗██╔══██╗██╔════╝ ██╔══██╗██╔══██╗██║██║   ██║██╔════╝",
+      "███████║ ╚████╔╝ ██████╔╝██████╔╝█████╗   ██║  ██║██████╔╝██║██║   ██║█████╗  ",
+      "██╔══██║  ╚██╔╝  ██╔═══╝ ██╔══██╗██╔══╝   ██║  ██║██╔══██╗██║╚██╗ ██╔╝██╔══╝  ",
+      "██║  ██║   ██║   ██║     ██║  ██║███████╗ ██████╔╝██║  ██║██║ ╚████╔╝ ███████╗",
+      "╚═╝  ╚═╝   ╚═╝   ╚═╝     ╚═╝  ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝  ╚══════╝"};
+   printf("\n  ┌%s┐\n", k_bar);
+   for (size_t i = 0; i < sizeof(k_rows) / sizeof(k_rows[0]); i++)
+      printf("  │ %s │\n", k_rows[i]);
+   printf("  └%s┘\n\n", k_bar);
 }
 
-static const char *
-FindPreconPreset(int argc, char **argv)
+typedef struct
 {
-   for (int i = 1; i < argc - 1; i++)
-   {
-      if (strcmp(argv[i], "-p") == 0 || strcmp(argv[i], "--prec-preset") == 0)
-      {
-         return argv[i + 1];
-      }
-   }
-   return NULL;
-}
+   bool        info_mode;
+   const char *preset;
+   const char *unknown_arg;
+   int         config_count;
+} CliArgs;
 
-static int
-IsConfigFileArgument(const char *arg)
+static CliArgs
+ParseCliArgs(int argc, char **argv)
 {
-   return arg && hypredrv_IsYAMLFilename(arg);
-}
-
-static int
-CountConfigFiles(int argc, char **argv)
-{
-   int count = 0;
-   for (int i = 1; i < argc; i++)
-   {
-      if (IsConfigFileArgument(argv[i]))
-      {
-         count++;
-      }
-   }
-   return count;
-}
-
-static int
-BuildConfigArgv(int argc, char **argv, int config_index, char **config_argv)
-{
-   int config_argc            = 0;
-   config_argv[config_argc++] = argv[0];
-
-   for (int i = 1; i < argc; i++)
-   {
-      if (IsConfigFileArgument(argv[i]))
-      {
-         if (i == config_index)
-         {
-            config_argv[config_argc++] = argv[i];
-         }
-      }
-      else
-      {
-         config_argv[config_argc++] = argv[i];
-      }
-   }
-
-   config_argv[config_argc] = NULL;
-   return config_argc;
-}
-
-/* Returns the first argument the driver does not recognize, or NULL. Tokens
- * after -a/--args are YAML overrides up to the next config file or driver
- * option, matching the override parser. A -p/--prec-preset without a value is
- * reported as well. */
-static const char *
-FindUnknownArgument(int argc, char **argv)
-{
-   int in_overrides = 0;
+   CliArgs cli          = {false, NULL, NULL, 0};
+   bool    in_overrides = false;
    for (int i = 1; i < argc; i++)
    {
       const char *arg       = argv[i];
-      int         is_info   = !strcmp(arg, "-i") || !strcmp(arg, "--info");
-      int         is_preset = !strcmp(arg, "-p") || !strcmp(arg, "--prec-preset");
-      int         is_config = IsConfigFileArgument(arg);
-
-      if (in_overrides && !is_info && !is_preset && !is_config)
+      bool        is_info   = (bool)(!strcmp(arg, "-i") || !strcmp(arg, "--info"));
+      bool        is_preset = (bool)(!strcmp(arg, "-p") || !strcmp(arg, "--prec-preset"));
+      bool        is_config = hypredrv_IsYAMLFilename(arg);
+      if (in_overrides && !is_info && !is_preset && !is_config) continue;
+      in_overrides = false;
+      if (is_info)
       {
-         continue;
+         cli.info_mode = true;
       }
-      in_overrides = 0;
-
-      if (is_preset)
+      else if (is_preset)
       {
          if (++i >= argc)
          {
-            return arg;
+            cli.unknown_arg = arg;
+            return cli;
          }
+         if (!cli.preset) cli.preset = argv[i];
       }
       else if (!strcmp(arg, "-a") || !strcmp(arg, "--args"))
       {
-         in_overrides = 1;
+         in_overrides = true;
       }
-      else if (!is_info && !is_config)
+      else if (is_config)
       {
-         return arg;
+         cli.config_count++;
+      }
+      else if (!cli.unknown_arg)
+      {
+         cli.unknown_arg = arg;
       }
    }
-   return NULL;
-}
-
-static int
-RequireConfigArgument(int argc, char **argv, int myid)
-{
-   if (CountConfigFiles(argc, argv) == 0)
-   {
-      if (!myid)
-      {
-         PrintUsage(argv[0]);
-      }
-      return 0;
-   }
-
-   return 1;
+   return cli;
 }
 
 static void
-RunSolveLoops(HYPREDRV_t obj)
+RunOneConfig(MPI_Comm comm, int myid, int argc, char **argv, const char *preset,
+             bool print_lib_info, bool print_system_info)
 {
-   int num_linear_systems  = 0;
-   int num_precon_variants = 0;
-   HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsGetNumLinearSystems(obj, &num_linear_systems));
-   HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsGetNumPreconVariants(obj, &num_precon_variants));
+   HYPREDRV_t obj = NULL;
+   HYPREDRV_SAFE_CALL(HYPREDRV_Create(comm, &obj));
+   if (print_lib_info) HYPREDRV_SAFE_CALL(HYPREDRV_PrintLibInfo(comm, 1));
+   if (print_system_info) HYPREDRV_SAFE_CALL(HYPREDRV_PrintSystemInfo(comm));
+   HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsParse(argc, argv, obj));
+   if (preset) HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsSetPreconPreset(obj, preset));
+   if (!myid)
+      printf("HYPRE execution policy: %s\n\n",
+             hypredrv_ExecutionPolicyName(obj->iargs->general.exec_policy));
 
-   for (int k = 0; k < num_linear_systems; k++)
+   int num_ls = 0, num_vars = 0;
+   HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsGetNumLinearSystems(obj, &num_ls));
+   HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsGetNumPreconVariants(obj, &num_vars));
+   for (int k = 0; k < num_ls; k++)
    {
-      /* Build linear system (matrix, RHS, LHS, and auxiliary data) */
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemBuild(obj));
-
 #ifdef HYPREDRV_ENABLE_EIGSPEC
-      /* Optionally compute full eigenspectrum (no-op if not built with eigspec) */
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemComputeEigenspectrum(obj));
 #endif
-
-      /* Loop over preconditioner variants */
-      for (int v = 0; v < num_precon_variants; v++)
+      for (int v = 0; v < num_vars; v++)
       {
-         /* Set active variant */
          HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsSetPreconVariant(obj, v));
-
          int num_reps = 0;
          HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsGetNumRepetitions(obj, &num_reps));
          for (int i = 0; i < num_reps; i++)
          {
-            /* (Optional) Annotate the entire solve iteration. The id is appended by
-             * the annotation API, so the name is a plain literal (not a format). */
             HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateBegin(obj, "Run", i));
-
-            /* Reset initial guess */
             HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemResetInitialGuess(obj));
-
-            /* Create phase */
             HYPREDRV_SAFE_CALL(HYPREDRV_PreconCreate(obj));
             HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverCreate(obj));
-
-            /* Setup phase */
             HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverSetup(obj));
-
-            /* Solve phase */
             HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverApply(obj));
-
-            /* Destroy phase */
             HYPREDRV_SAFE_CALL(HYPREDRV_PreconDestroy(obj));
             HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverDestroy(obj));
-
-            /* (Optional) Annotate the entire solve iteration */
             HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateEnd(obj, "Run", i));
          }
       }
    }
-}
-
-static void
-RunOneConfig(MPI_Comm comm, int myid, int argc, char **argv, int print_lib_info,
-             int print_system_info)
-{
-   HYPREDRV_t obj = NULL;
-
-   HYPREDRV_SAFE_CALL(HYPREDRV_Create(comm, &obj));
-   if (print_lib_info)
-   {
-      HYPREDRV_SAFE_CALL(HYPREDRV_PrintLibInfo(comm, 1));
-   }
-   if (print_system_info)
-   {
-      HYPREDRV_SAFE_CALL(HYPREDRV_PrintSystemInfo(comm));
-   }
-
-   HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsParse(argc, argv, obj));
-
-   const char *preset_name = FindPreconPreset(argc, argv);
-   if (preset_name)
-   {
-      HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsSetPreconPreset(obj, preset_name));
-   }
-
-   /* User-facing execution-policy output belongs to the command-line driver;
-    * library API calls only emit the policy through the internal log. */
-   hypredrv_PrintExecutionPolicy(comm, obj->iargs->general.exec_policy, stdout);
-
-   RunSolveLoops(obj);
-
-   /*-----------------------------------------------------------
-    * Finalize this solve case
-    *-----------------------------------------------------------*/
-
-   if (!myid)
-   {
-      HYPREDRV_SAFE_CALL(HYPREDRV_StatsPrint(obj));
-   }
-
+   if (!myid) HYPREDRV_SAFE_CALL(HYPREDRV_StatsPrint(obj));
    HYPREDRV_SAFE_CALL(HYPREDRV_Destroy(&obj));
 }
 
@@ -316,86 +156,58 @@ int
 main(int argc, char **argv)
 {
    MPI_Comm comm = MPI_COMM_WORLD;
-   int      myid = 0;
+   int      myid = 0, status = 0;
    char     help_topic[512];
-
-   /*-----------------------------------------------------------
-    * Initialize driver
-    *-----------------------------------------------------------*/
 
    MPI_Init(&argc, &argv);
    MPI_Comm_rank(comm, &myid);
-   if (!myid)
-   {
-      PrintBanner();
-   }
-
+   if (!myid) PrintBanner();
    HYPREDRV_SAFE_CALL(HYPREDRV_Initialize());
+
    if (hypredrv_HelpRequested(argc, argv, help_topic, sizeof(help_topic)))
    {
       HYPREDRV_SAFE_CALL(HYPREDRV_PrintLibInfo(comm, 1));
-
-      int help_status = 0;
-      if (!myid)
-      {
-         help_status = hypredrv_HelpPrint(stdout, argv[0], help_topic);
-      }
-      HYPREDRV_SAFE_CALL(HYPREDRV_Finalize());
-      MPI_Finalize();
-      return help_status;
+      if (!myid) status = hypredrv_HelpPrint(stdout, argv[0], help_topic);
+      goto cleanup;
    }
-   if (!RequireConfigArgument(argc, argv, myid))
+
+   CliArgs cli = ParseCliArgs(argc, argv);
+   if (!cli.config_count || cli.unknown_arg)
    {
-      HYPREDRV_SAFE_CALL(HYPREDRV_Finalize());
-      MPI_Finalize();
-      return 1;
+      if (!myid && !cli.config_count) PrintUsage(argv[0]);
+      else if (!myid)
+         fprintf(stderr, "Error: unknown or incomplete option '%s' (see -h)\n",
+                 cli.unknown_arg);
+      status = 1;
+      goto cleanup;
    }
 
-   /* A mistyped option would otherwise be ignored and the run would use the
-    * unmodified configuration. */
-   const char *unknown = FindUnknownArgument(argc, argv);
-   if (unknown)
-   {
-      if (!myid)
-      {
-         fprintf(stderr, "Error: unknown or incomplete option '%s' (see -h)\n", unknown);
-      }
-      HYPREDRV_SAFE_CALL(HYPREDRV_Finalize());
-      MPI_Finalize();
-      return 1;
-   }
-
-   const int config_count = CountConfigFiles(argc, argv);
-   const int info_mode    = InfoModeRequested(argc, argv);
-   int       case_number  = 0;
-   char    **config_argv =
-      hypredrv_Calloc((size_t)argc + 1, sizeof(*config_argv), "configuration arguments");
+   char **config_argv = (char **)hypredrv_Calloc((size_t)argc + 1, sizeof(*config_argv),
+                                                 "configuration arguments");
    HYPREDRV_SAFE_CALL_COMM(comm, hypredrv_ErrorCodeGet());
 
-   for (int i = 1; i < argc; i++)
+   for (int i = 1, case_num = 0; i < argc; i++)
    {
-      if (!IsConfigFileArgument(argv[i]))
-      {
-         continue;
-      }
-
-      int config_argc = BuildConfigArgv(argc, argv, i, config_argv);
-      case_number++;
-
-      if (config_count > 1 && !myid)
-      {
-         printf("\n=== hypredrive case %d/%d: %s ===\n", case_number, config_count,
+      if (!hypredrv_IsYAMLFilename(argv[i])) continue;
+      int config_argc = 1;
+      config_argv[0]  = argv[0];
+      for (int j = 1; j < argc; j++)
+         if (!hypredrv_IsYAMLFilename(argv[j]) || j == i)
+            config_argv[config_argc++] = argv[j];
+      config_argv[config_argc] = NULL;
+      case_num++;
+      if (cli.config_count > 1 && !myid)
+         printf("\n=== hypredrive case %d/%d: %s ===\n", case_num, cli.config_count,
                 argv[i]);
-      }
-
-      RunOneConfig(comm, myid, config_argc, config_argv, case_number == 1,
-                   info_mode && case_number == 1);
+      RunOneConfig(comm, myid, config_argc, config_argv, cli.preset, case_num == 1,
+                   (bool)(cli.info_mode && case_num == 1));
    }
 
    free(config_argv);
    HYPREDRV_SAFE_CALL(HYPREDRV_PrintExitInfo(comm, argv[0]));
+
+cleanup:
    HYPREDRV_SAFE_CALL(HYPREDRV_Finalize());
    MPI_Finalize();
-
-   return 0;
+   return status;
 }

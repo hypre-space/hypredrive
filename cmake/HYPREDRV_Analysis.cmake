@@ -3,6 +3,16 @@
 #
 # SPDX-License-Identifier: MIT
 
+# The cppcheck target runs this module after writing its XML and optional HTML reports.
+if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
+    file(STRINGS "${CPPCHECK_XML_OUTPUT}" diagnostic LIMIT_COUNT 1
+         REGEX "<error[ \t][^>]*severity=\"(error|warning)\"")
+    if(diagnostic)
+        message(FATAL_ERROR "cppcheck reported errors or warnings. See ${CPPCHECK_XML_OUTPUT}")
+    endif()
+    return()
+endif()
+
 # Static code analysis and sanitizer support for hypredrive
 if(HYPREDRV_ENABLE_ANALYSIS)
     message(STATUS "Static code analysis and sanitizers are enabled")
@@ -54,14 +64,6 @@ if(HYPREDRV_ENABLE_ANALYSIS)
         set(_sanitizer_flags "${HYPREDRV_INSTRUMENTATION_COMPILE_FLAGS}")
         set(_sanitizer_link_flags "${HYPREDRV_SANITIZER_LINK_FLAGS}")
 
-        # MemorySanitizer (detects uninitialized memory reads) - Clang only, experimental
-        # Note: MSan is very slow and may not work with all libraries (e.g., MPI)
-        # Uncomment if needed:
-        # if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
-        #     list(APPEND _sanitizer_flags "-fsanitize=memory")
-        #     list(APPEND _sanitizer_link_flags "-fsanitize=memory")
-        # endif()
-
         # Apply sanitizer flags to existing primary targets
         foreach(tgt IN ITEMS HYPREDRV HYPREDRV_objects HYPREDRV_internal hypredrive-cli)
             if(TARGET ${tgt})
@@ -88,7 +90,7 @@ if(HYPREDRV_ENABLE_ANALYSIS)
         set_property(GLOBAL PROPERTY HYPREDRV_SANITIZER_LINK_FLAGS ${_sanitizer_link_flags})
         set_property(GLOBAL PROPERTY HYPREDRV_SANITIZER_ENABLED ON)
 
-        message(STATUS "AddressSanitizer and UndefinedBehaviorSanitizer enabled")
+        message(STATUS "Sanitizer link options: ${_sanitizer_link_flags}")
         message(STATUS "CTest sanitizer runtime options are configured through HYPREDRV_ASAN_OPTIONS, HYPREDRV_UBSAN_OPTIONS, and HYPREDRV_LSAN_OPTIONS")
         message(STATUS "  Note: 'symbolize=1' requires 'llvm-symbolizer' or 'addr2line' to be available")
     elseif(HYPREDRV_ENABLE_COVERAGE)
@@ -106,8 +108,8 @@ if(HYPREDRV_ENABLE_ANALYSIS)
     if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_C_COMPILER_VERSION_MAJOR)
         list(APPEND _clang_tidy_names clang-tidy-${CMAKE_C_COMPILER_VERSION_MAJOR})
     endif()
-    # Also try common version numbers (15-22) as fallback
-    foreach(ver RANGE 22 15 -1)
+    # Also try common version numbers (15-23) as fallback
+    foreach(ver RANGE 23 15 -1)
         list(APPEND _clang_tidy_names clang-tidy-${ver})
     endforeach()
     # Generic name as last resort
@@ -117,107 +119,15 @@ if(HYPREDRV_ENABLE_ANALYSIS)
     if(CLANG_TIDY_EXECUTABLE)
         message(STATUS "Found clang-tidy at ${CLANG_TIDY_EXECUTABLE}")
 
-        # Create a .clang-tidy configuration file if it doesn't exist
-        set(_clang_tidy_config "${CMAKE_SOURCE_DIR}/.clang-tidy")
-        if(NOT EXISTS ${_clang_tidy_config})
-            message(STATUS "Creating default .clang-tidy configuration")
-            # The trailing MPI/varargs excludes are unavoidable false positives:
-            # OpenMPI defines MPI_COMM_WORLD/MPI_COMM_NULL/... as
-            # ((type)(void *)&global), tripping bugprone-casting-through-void and
-            # cppcoreguidelines-interfaces-global-init on every use; and the static
-            # analyzer misfires on the correct va_copy()/va_list-parameter usage in
-            # the logging/error helpers (clang-analyzer-valist.Uninitialized).
-            file(WRITE ${_clang_tidy_config}
-                "# clang-tidy configuration for hypredrive
-Checks: >
-    -*,
-    bugprone-*,
-    cert-*,
-    clang-analyzer-*,
-    concurrency-*,
-    cppcoreguidelines-*,
-    modernize-*,
-    performance-*,
-    portability-*,
-    readability-*,
-    security-*,
-    -cppcoreguidelines-pro-type-vararg,
-    -cppcoreguidelines-owning-memory,
-    -readability-magic-numbers,
-    -readability-named-parameter,
-    -readability-function-cognitive-complexity,
-    -bugprone-easily-swappable-parameters,
-    -readability-identifier-naming,
-    -readability-isolate-declaration,
-    -readability-uppercase-literal-suffix,
-    -modernize-use-auto,
-    -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
-    -readability-redundant-parentheses,
-    -readability-redundant-casting,
-    -bugprone-macro-parentheses,
-    -cppcoreguidelines-macro-usage,
-    -bugprone-reserved-identifier,
-    -readability-else-after-return,
-    -readability-redundant-control-flow,
-    -readability-identifier-length,
-    -cppcoreguidelines-avoid-magic-numbers,
-    -modernize-avoid-c-style-cast,
-    -readability-non-const-parameter,
-    -bugprone-narrowing-conversions,
-    -readability-braces-around-statements,
-    -cert-err33-c,
-    -concurrency-mt-unsafe,
-    -bugprone-assignment-in-if-condition,
-    -bugprone-suspicious-realloc-usage,
-    -bugprone-command-processor,
-    -cert-env33-c,
-    -cppcoreguidelines-avoid-non-const-global-variables,
-    -bugprone-unchecked-string-to-number-conversion,
-    -cert-err34-c,
-    -clang-analyzer-optin.taint.TaintedAlloc,
-    -clang-analyzer-security.ArrayBound,
-    -clang-analyzer-unix.Malloc,
-    -clang-analyzer-unix.Stream,
-    -bugprone-multi-level-implicit-pointer-conversion,
-    -clang-analyzer-core.NullDereference,
-    -clang-analyzer-optin.portability.UnixAPI,
-    -clang-analyzer-security.insecureAPI.strcpy,
-    -cppcoreguidelines-init-variables,
-    -bugprone-branch-clone,
-    -readability-avoid-unconditional-preprocessor-if,
-    -readability-use-concise-preprocessor-directives,
-    -performance-no-int-to-ptr,
-    -bugprone-signed-bitwise,
-    -readability-trailing-comma,
-    -readability-redundant-nested-if,
-    -bugprone-casting-through-void,
-    -cppcoreguidelines-interfaces-global-init,
-    -clang-analyzer-valist.Uninitialized
-
-WarningsAsErrors: ''
-
-HeaderFilterRegex: '^(${CMAKE_SOURCE_DIR}/src|${CMAKE_SOURCE_DIR}/include)/'
-
-")
-        else()
-            message(STATUS "Using existing .clang-tidy configuration")
+        set(_clang_tidy_config "${CMAKE_CURRENT_SOURCE_DIR}/.clang-tidy")
+        if(NOT EXISTS "${_clang_tidy_config}")
+            set(_clang_tidy_config "${CMAKE_CURRENT_BINARY_DIR}/clang-tidy.yml")
+            configure_file("${CMAKE_CURRENT_LIST_DIR}/clang-tidy.yml.in"
+                           "${_clang_tidy_config}" @ONLY)
         endif()
 
-        # Collect translation units for analysis. Headers are still checked when
-        # included from these sources via HeaderFilterRegex, but direct header
-        # analysis lacks reliable compile-command entries.
-        file(GLOB_RECURSE _src_files
-            "${CMAKE_SOURCE_DIR}/src/*.c"
-        )
-
-        # Exclude build directories and other non-source files
-        list(FILTER _src_files EXCLUDE REGEX ".*/build/.*")
-        list(FILTER _src_files EXCLUDE REGEX ".*/install/.*")
-        list(FILTER _src_files EXCLUDE REGEX ".*/docs/.*")
-
-        # Exclude gen_macros.h as it contains complex macros that clang-tidy modifies incorrectly
-        list(FILTER _src_files EXCLUDE REGEX ".*/gen_macros\\.h$")
-        list(FILTER _src_files EXCLUDE REGEX ".*/info\\.c$")
+        set(_src_files ${SOURCE_FILES} src/internal/main.c)
+        list(TRANSFORM _src_files PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 
         # Prepare compile commands for clang-tidy
         # CMake generates compile_commands.json if CMAKE_EXPORT_COMPILE_COMMANDS is ON
@@ -283,17 +193,8 @@ HeaderFilterRegex: '^(${CMAKE_SOURCE_DIR}/src|${CMAKE_SOURCE_DIR}/include)/'
             endif()
         endif()
 
-        # HYPRE includes (from the imported target and/or find_package variables) in
-        # case they are similarly missing from the compile database.
-        if(TARGET HYPRE::HYPRE)
-            get_target_property(_hypre_iface_inc HYPRE::HYPRE INTERFACE_INCLUDE_DIRECTORIES)
-            if(_hypre_iface_inc)
-                list(APPEND _clang_tidy_inc_dirs ${_hypre_iface_inc})
-            endif()
-        endif()
-        if(HYPRE_INCLUDE_DIRS)
-            list(APPEND _clang_tidy_inc_dirs ${HYPRE_INCLUDE_DIRS})
-        endif()
+        hypredrv_collect_hypre_include_dirs(_clang_tidy_hypre_includes INCLUDE_SOURCE_SUBDIRS)
+        list(APPEND _clang_tidy_inc_dirs ${_clang_tidy_hypre_includes})
 
         # Turn the collected include dirs into clang-tidy --extra-arg flags, skipping
         # generator expressions and non-existent paths.
@@ -305,7 +206,7 @@ HeaderFilterRegex: '^(${CMAKE_SOURCE_DIR}/src|${CMAKE_SOURCE_DIR}/include)/'
         endforeach()
         list(REMOVE_DUPLICATES _clang_tidy_extra_args)
         set(_clang_tidy_args
-            "-p=${CMAKE_BINARY_DIR}" --quiet ${_clang_tidy_extra_args} ${_src_files})
+            "-p=${CMAKE_BINARY_DIR}" "--config-file=${_clang_tidy_config}" --quiet ${_clang_tidy_extra_args} ${_src_files})
 
         add_custom_target(clang-tidy
             COMMAND ${CMAKE_COMMAND}
@@ -348,48 +249,9 @@ HeaderFilterRegex: '^(${CMAKE_SOURCE_DIR}/src|${CMAKE_SOURCE_DIR}/include)/'
         set(CPPCHECK_HTML_DIR ${CMAKE_BINARY_DIR}/cppcheck-html)
         # Build a robust include path set for cppcheck.
         set(CPPCHECK_HYPRE_INCLUDES "")
-        set(_cppcheck_hypre_include_candidates
-            "${CMAKE_INSTALL_PREFIX}/include"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/utilities"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/struct_mv"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/struct_ls"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/sstruct_mv"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/sstruct_ls"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/multivector"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/krylov"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/parcsr_mv"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/parcsr_ls"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/seq_mv"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/seq_block_mv"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/parcsr_block_mv"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/IJ_mv"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/matrix_matrix"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/distributed_matrix"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/distributed_ls"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/blas"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-src/src/lapack"
-            "${CMAKE_BINARY_DIR}/_deps/hypre-build"
-        )
-
-        # Include dirs from imported target (if available).
-        if(TARGET HYPRE::HYPRE)
-            get_target_property(_hypre_target_includes HYPRE::HYPRE INTERFACE_INCLUDE_DIRECTORIES)
-            if(_hypre_target_includes)
-                list(APPEND _cppcheck_hypre_include_candidates ${_hypre_target_includes})
-            endif()
-        endif()
-
-        # Include dirs from find_package variables.
-        if(HYPRE_INCLUDE_DIRS)
-            list(APPEND _cppcheck_hypre_include_candidates ${HYPRE_INCLUDE_DIRS})
-        endif()
-        if(MPI_C_INCLUDE_DIRS)
-            list(APPEND _cppcheck_hypre_include_candidates ${MPI_C_INCLUDE_DIRS})
-        endif()
-        if(OpenMP_C_INCLUDE_DIRS)
-            list(APPEND _cppcheck_hypre_include_candidates ${OpenMP_C_INCLUDE_DIRS})
-        endif()
+        hypredrv_collect_hypre_include_dirs(_cppcheck_hypre_include_candidates INCLUDE_SOURCE_SUBDIRS)
+        list(APPEND _cppcheck_hypre_include_candidates "${CMAKE_INSTALL_PREFIX}/include"
+            ${MPI_C_INCLUDE_DIRS} ${OpenMP_C_INCLUDE_DIRS})
 
         foreach(INCDIR IN LISTS _cppcheck_hypre_include_candidates)
             if(INCDIR AND NOT INCDIR MATCHES "^\\$<")
@@ -405,7 +267,6 @@ HeaderFilterRegex: '^(${CMAKE_SOURCE_DIR}/src|${CMAKE_SOURCE_DIR}/include)/'
         # Paths to ignore (only add _deps when it exists, e.g. when HYPRE was fetched)
         set(CPPCHECK_IGNORE_PATHS
             -i${CMAKE_INSTALL_PREFIX}/include
-            -i${CMAKE_SOURCE_DIR}/src/internal/info.c
         )
         if(EXISTS "${CMAKE_BINARY_DIR}/_deps/hypre-src/src")
             list(APPEND CPPCHECK_IGNORE_PATHS -i${CMAKE_BINARY_DIR}/_deps/hypre-src/src)
@@ -486,7 +347,7 @@ HeaderFilterRegex: '^(${CMAKE_SOURCE_DIR}/src|${CMAKE_SOURCE_DIR}/include)/'
                 ${CPPCHECK_HYPRE_INCLUDES}
                 ${CPPCHECK_IGNORE_PATHS}
                 ${CMAKE_SOURCE_DIR}/src
-                2> ${CPPCHECK_XML_OUTPUT}
+                "--output-file=${CPPCHECK_XML_OUTPUT}"
         )
 
         # Add HTML report generation if available
@@ -501,17 +362,10 @@ HeaderFilterRegex: '^(${CMAKE_SOURCE_DIR}/src|${CMAKE_SOURCE_DIR}/include)/'
             message(STATUS "cppcheck-htmlreport not found. Install it to generate HTML reports (e.g., pip install cppcheck-htmlreport)")
         endif()
 
-        # Add error check - fail if XML contains <error> elements with severity="error" or "warning"
-        # (excluding informational messages like checkersReport which have severity="information")
-        # grep returns 0 if pattern found (errors exist), 1 if not found (no errors)
-        # We invert with '!' so the command fails when errors are found
-        list(APPEND _cppcheck_commands
-            COMMAND ${CMAKE_COMMAND} -E echo "Checking for cppcheck errors..."
-            COMMAND sh -c "! grep -E '<error[^>]*severity=\"(error|warning)\"' ${CPPCHECK_XML_OUTPUT}"
-        )
-
         add_custom_target(cppcheck
             ${_cppcheck_commands}
+            COMMAND ${CMAKE_COMMAND} "-DCPPCHECK_XML_OUTPUT=${CPPCHECK_XML_OUTPUT}"
+                    -P "${CMAKE_CURRENT_LIST_FILE}"
             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
             COMMENT "Running cppcheck static analysis on src/ directory"
             VERBATIM

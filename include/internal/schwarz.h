@@ -10,36 +10,14 @@
 
 #include "HYPRE_parcsr_ls.h"
 
-struct YAMLnode_struct;
-
-/*--------------------------------------------------------------------------
- * Schwarz preconditioner arguments struct
- *--------------------------------------------------------------------------*/
-
 typedef struct Schwarz_args_struct
 {
-   HYPRE_Int  variant;
-   HYPRE_Int  overlap;
-   HYPRE_Int  domain_type;
-   HYPRE_Int  num_functions;
-   HYPRE_Int  use_nonsymm;
-   HYPRE_Int  local_solver_type;
-   HYPRE_Int  iluk_level_of_fill;
-   HYPRE_Int  ilut_max_nnz_row;
-   HYPRE_Int  max_iter;
-   HYPRE_Int  print_level;
-   HYPRE_Int  logging;
-   HYPRE_Real relax_weight;
-   HYPRE_Real ilut_droptol;
-   HYPRE_Real tolerance;
+   HYPRE_Int  variant, overlap, domain_type, num_functions, use_nonsymm;
+   HYPRE_Int  local_solver_type, iluk_level_of_fill, ilut_max_nnz_row;
+   HYPRE_Int  max_iter, print_level, logging;
+   HYPRE_Real relax_weight, ilut_droptol, tolerance;
 } Schwarz_args;
 
-/*--------------------------------------------------------------------------
- * Public prototypes
- *--------------------------------------------------------------------------*/
-
-void hypredrv_SchwarzSetDefaultArgs(Schwarz_args *);
-void hypredrv_SchwarzSetArgs(void *, struct YAMLnode_struct *);
 void hypredrv_SchwarzCreate(const Schwarz_args *, HYPRE_Solver *);
 
 #endif /* SCHWARZ_HEADER */

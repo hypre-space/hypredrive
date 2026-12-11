@@ -8,6 +8,7 @@
 #include "internal/lsseq.h"
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,25 +22,8 @@
 #include "internal/linsys.h"
 #include "internal/utils.h"
 
-/* Owns the stream and all metadata. Payload sources borrow this reader after
- * LSSeqPrepareRead has selected a valid system and rank-local part range. */
-typedef struct LSSeqData_struct
-{
-   FILE                *fp;
-   LSSeqHeader          header;
-   LSSeqInfoHeader      info_header;
-   char                *info_payload;
-   size_t               info_payload_size;
-   LSSeqPartMeta       *parts;
-   LSSeqPatternMeta    *patterns;
-   LSSeqSystemPartMeta *sys_parts;
-   uint64_t            *part_blob_table; /* 6*num_parts entries */
-   LSSeqTimestepEntry  *timesteps;
-   uint32_t            *part_order;
-   uint32_t             first_part;
-   uint32_t             num_local_parts;
-   int                  ls_id;
-} LSSeqData;
+#define LSSEQ_FAIL(code, ...) (hypredrv_ErrorFail((code), __VA_ARGS__), false)
+#define LSSEQ_BAD(...) LSSEQ_FAIL(ERROR_FILE_UNEXPECTED_ENTRY, __VA_ARGS__)
 
 enum
 {
@@ -49,600 +33,271 @@ enum
    LSSEQ_MAX_PARTS              = 1024u * 1024u,
    LSSEQ_MAX_SYSTEMS            = 1024u * 1024u,
    LSSEQ_MAX_PATTERNS           = 1024u * 1024u,
+   LSSEQ_STREAM_CACHE_SIZE      = 8
 };
 
-static int
+typedef enum
+{
+   LSSEQ_BLOB_VALUES = 0,
+   LSSEQ_BLOB_RHS    = 1,
+   LSSEQ_BLOB_DOF    = 2
+} LSSeqBlobSlot;
+
+typedef struct
+{
+   uint64_t offset, size;
+} LSSeqBlobSpan;
+
+typedef struct
+{
+   LSSeqBlobSpan slots[3];
+} LSSeqPartBlobs;
+
+typedef struct LSSeqData_struct
+{
+   FILE                 *fp;
+   LSSeqHeader           header;
+   LSSeqInfoHeader       info_header;
+   char                 *info_payload;
+   size_t                info_payload_size;
+   LSSeqPartMeta        *parts;
+   LSSeqPatternMeta     *patterns;
+   LSSeqSystemPartMeta  *sys_parts;
+   LSSeqPartBlobs       *part_blobs;
+   LSSeqTimestepEntry   *timesteps;
+   const LSSeqPartMeta **part_order;
+   uint32_t              first_part, num_local_parts;
+   int                   ls_id;
+} LSSeqData;
+
+typedef char hypredrv_lsseq_requires_32_bit_int[sizeof(int) == sizeof(int32_t) ? 1 : -1];
+typedef char hypredrv_lsseq_part_blobs_layout
+   [sizeof(LSSeqPartBlobs) == LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t) ? 1 : -1];
+
+static bool
 LSSeqCheckedMulSize(size_t a, size_t b, size_t *result, const char *what)
 {
-   /* GCOVR_EXCL_START */
-   if (a != 0 && b > SIZE_MAX / a)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("LSSeq size overflow while computing %s (%zu * %zu)", what, a,
-                           b);
-      return 0;
-   }
-
+   if (a && b > SIZE_MAX / a)
+      return LSSEQ_BAD("LSSeq size overflow while computing %s (%zu * %zu)", what, a, b);
    *result = a * b;
-   return 1;
-   /* GCOVR_EXCL_STOP */
+   return true;
 }
 
-static int
+static bool
 LSSeqCheckedAddU64(uint64_t a, uint64_t b, uint64_t *result, const char *what)
 {
-   /* GCOVR_EXCL_START */
    if (UINT64_MAX - a < b)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("LSSeq offset overflow while computing %s", what);
-      return 0;
-   }
-
+      return LSSEQ_BAD("LSSeq offset overflow while computing %s", what);
    *result = a + b;
-   return 1;
-   /* GCOVR_EXCL_STOP */
+   return true;
 }
 
-static int
-LSSeqValidateByteLimit(size_t nbytes, size_t max_nbytes, const char *what)
-{
-   /* GCOVR_EXCL_START */
-   if (nbytes > max_nbytes)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("LSSeq %s exceeds limit (%zu > %zu bytes)", what, nbytes,
-                           max_nbytes);
-      return 0;
-   }
-
-   return 1;
-   /* GCOVR_EXCL_STOP */
-}
-
-static int
+static bool
 LSSeqReadAt(FILE *fp, uint64_t offset, void *buffer, size_t nbytes, const char *what)
 {
-   /* GCOVR_EXCL_BR_START */
 #ifdef _MSC_VER
-   if (offset > (uint64_t)INT64_MAX || _fseeki64(fp, (int64_t)offset, SEEK_SET) != 0)
+   bool seek_err = (bool)(offset > (uint64_t)INT64_MAX ||
+                          _fseeki64(fp, (int64_t)offset, SEEK_SET) != 0);
 #else
-   off_t seek_offset = (off_t)offset;
-   if (seek_offset < 0 || (uint64_t)seek_offset != offset ||
-       fseeko(fp, seek_offset, SEEK_SET) != 0)
+   off_t seek_off = (off_t)offset;
+   bool  seek_err = (bool)(seek_off < 0 || (uint64_t)seek_off != offset ||
+                          fseeko(fp, seek_off, SEEK_SET) != 0);
 #endif
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Could not seek to offset %llu while reading %s",
-                           (unsigned long long)offset, what);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (nbytes > 0 && fread(buffer, 1, nbytes, fp) != nbytes) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Could not read %s (%zu bytes)", what, nbytes);
-      return 0;
-   }
-
-   return 1;
+   if (seek_err)
+      return LSSEQ_BAD("Could not seek to offset %llu while reading %s",
+                       (unsigned long long)offset, what);
+   if (nbytes && fread(buffer, 1, nbytes, fp) != nbytes)
+      return LSSEQ_BAD("Could not read %s (%zu bytes)", what, nbytes);
+   return true;
 }
 
 static void
 LSSeqDataDestroy(LSSeqData *seq)
 {
-   if (seq->fp)
-   {
-      fclose(seq->fp);
-   }
+   if (seq->fp) fclose(seq->fp);
    free(seq->part_order);
    free(seq->info_payload);
    free(seq->parts);
    free(seq->patterns);
    free(seq->sys_parts);
-   free(seq->part_blob_table);
+   free(seq->part_blobs);
    free(seq->timesteps);
    memset(seq, 0, sizeof(*seq));
 }
 
-/* Reads and validates the mandatory info block. The reader owns the stream
- * and payload, including on failure. */
-static int
-LSSeqLoadInfoHeader(LSSeqData *seq, const char *filename)
-{
-   const uint64_t info_offset        = (uint64_t)sizeof(LSSeqHeader);
-   uint64_t expected_min_part_offset = info_offset + (uint64_t)sizeof(LSSeqInfoHeader);
-   uint64_t expected_payload_end     = 0;
-
-   if (!(seq->header.flags & LSSEQ_FLAG_HAS_INFO))
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Missing mandatory LSSeq info header in '%s'", filename);
-      return 0;
-   }
-
-   if (seq->header.offset_part_meta < expected_min_part_offset)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid LSSeq info offsets in '%s' (offset_part_meta=%llu)",
-                           filename, (unsigned long long)seq->header.offset_part_meta);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (!LSSeqReadAt(seq->fp, info_offset, &seq->info_header, sizeof(seq->info_header),
-                    "info header"))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (seq->info_header.magic != LSSEQ_INFO_MAGIC ||
-       seq->info_header.version != LSSEQ_INFO_VERSION)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid LSSeq info header in '%s' (magic=%llu version=%u)",
-                           filename, (unsigned long long)seq->info_header.magic,
-                           seq->info_header.version);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (seq->info_header.endian_tag != UINT32_C(0x01020304)) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Unsupported LSSeq info endianness tag in '%s' "
-                           "(tag=0x%08x)",
-                           filename, (unsigned int)seq->info_header.endian_tag);
-      return 0;
-   }
-
-   /* Bound payload size to avoid accidental huge allocations. */
-   /* GCOVR_EXCL_BR_START */
-   if (seq->info_header.payload_size > (uint64_t)LSSEQ_INFO_PAYLOAD_MAX_BYTES ||
-       seq->info_header.payload_size > (uint64_t)SIZE_MAX - 1u)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("LSSeq info payload too large in '%s' (%llu bytes)", filename,
-                           (unsigned long long)seq->info_header.payload_size);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (!LSSeqCheckedAddU64(expected_min_part_offset,
-                           (uint64_t)seq->info_header.payload_size, &expected_payload_end,
-                           "info payload end"))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0;
-   }
-   if (seq->header.offset_part_meta < expected_payload_end)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("LSSeq info payload overlaps part metadata in '%s' "
-                           "(payload_end=%llu part_off=%llu)",
-                           filename, (unsigned long long)expected_payload_end,
-                           (unsigned long long)seq->header.offset_part_meta);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (seq->info_header.payload_size > 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      uint64_t hash          = UINT64_C(1469598103934665603);
-      seq->info_payload_size = (size_t)seq->info_header.payload_size;
-      seq->info_payload =
-         (char *)hypredrv_Malloc(seq->info_payload_size + 1u, "LSSeq info payload");
-      /* GCOVR_EXCL_BR_START */
-      if (!seq->info_payload) /* GCOVR_EXCL_BR_STOP */
-      {
-         return 0;
-      }
-
-      /* GCOVR_EXCL_BR_START */
-      if (!LSSeqReadAt(seq->fp, expected_min_part_offset, seq->info_payload,
-                       seq->info_payload_size, "info payload"))
-      /* GCOVR_EXCL_BR_STOP */
-      {
-         return 0;
-      }
-      seq->info_payload[seq->info_payload_size] = '\0';
-
-      for (size_t i = 0; i < seq->info_payload_size; i++)
-      {
-         hash ^= (unsigned char)seq->info_payload[i];
-         hash *= UINT64_C(1099511628211);
-      }
-      /* GCOVR_EXCL_BR_START */
-      if (hash != seq->info_header.payload_hash_fnv1a64) /* GCOVR_EXCL_BR_STOP */
-      {
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd("LSSeq info payload hash mismatch in '%s'", filename);
-         return 0;
-      }
-   }
-
-   return 1;
-}
-
-/* Metadata enters through this bounded read, before any reader uses its
- * fields. Partial buffers are released here; successful buffers belong to seq. */
 static void *
 LSSeqReadMetadata(FILE *fp, uint64_t offset, size_t count, size_t width, const char *what)
 {
    size_t nbytes = 0;
-   if (!LSSeqCheckedMulSize(count, width, &nbytes, what) ||
-       !LSSeqValidateByteLimit(nbytes, LSSEQ_MAX_META_BYTES, what))
+   if (!LSSeqCheckedMulSize(count, width, &nbytes, what)) return NULL;
+   if (nbytes > LSSEQ_MAX_META_BYTES)
    {
+      (void)LSSEQ_BAD("LSSeq %s exceeds limit (%zu > %u bytes)", what, nbytes,
+                      (unsigned)LSSEQ_MAX_META_BYTES);
       return NULL;
    }
    void *data = hypredrv_Malloc(nbytes, what);
-   if (!data)
-   {
-      return NULL;
-   }
-   if (!LSSeqReadAt(fp, offset, data, nbytes, what))
-   {
-      free(data);
-      return NULL;
-   }
-   return data;
+   if (!data || LSSeqReadAt(fp, offset, data, nbytes, what)) return data;
+   free(data);
+   return NULL;
 }
 
-/* The reader owns the file from its first header read through payload import.
- * Closing and reopening the path could mix metadata and payloads from different
- * files if the path is replaced in between. */
-static int
+static bool
+LSSeqLoadInfoHeader(LSSeqData *seq, const char *filename)
+{
+   const uint64_t info_off = (uint64_t)sizeof(LSSeqHeader);
+   const uint64_t pay_off  = info_off + (uint64_t)sizeof(LSSeqInfoHeader);
+   uint64_t       pay_end  = 0;
+   if (!(seq->header.flags & LSSEQ_FLAG_HAS_INFO))
+      return LSSEQ_BAD("Missing mandatory LSSeq info header in '%s'", filename);
+   if (seq->header.offset_part_meta < pay_off)
+      return LSSEQ_BAD("Invalid LSSeq info offsets in '%s' (offset_part_meta=%llu)",
+                       filename, (unsigned long long)seq->header.offset_part_meta);
+   if (!LSSeqReadAt(seq->fp, info_off, &seq->info_header, sizeof(seq->info_header),
+                    "info header"))
+      return false;
+   const LSSeqInfoHeader *ih = &seq->info_header;
+   if (ih->magic != LSSEQ_INFO_MAGIC || ih->version != LSSEQ_INFO_VERSION)
+      return LSSEQ_BAD("Invalid LSSeq info header in '%s' (magic=%llu version=%u)",
+                       filename, (unsigned long long)ih->magic, ih->version);
+   if (ih->endian_tag != UINT32_C(0x01020304))
+      return LSSEQ_BAD("Unsupported LSSeq info endianness tag in '%s' (tag=0x%08x)",
+                       filename, (unsigned int)ih->endian_tag);
+   if (ih->payload_size > (uint64_t)LSSEQ_INFO_PAYLOAD_MAX_BYTES ||
+       ih->payload_size > (uint64_t)SIZE_MAX - 1u)
+      return LSSEQ_BAD("LSSeq info payload too large in '%s' (%llu bytes)", filename,
+                       (unsigned long long)ih->payload_size);
+   if (!LSSeqCheckedAddU64(pay_off, ih->payload_size, &pay_end, "info payload end"))
+      return false;
+   if (seq->header.offset_part_meta < pay_end)
+      return LSSEQ_BAD("LSSeq info payload overlaps part metadata in '%s' "
+                       "(payload_end=%llu part_off=%llu)",
+                       filename, (unsigned long long)pay_end,
+                       (unsigned long long)seq->header.offset_part_meta);
+   if (!ih->payload_size) return true;
+
+   seq->info_payload_size = (size_t)ih->payload_size;
+   seq->info_payload =
+      (char *)hypredrv_Malloc(seq->info_payload_size + 1u, "LSSeq info payload");
+   if (!seq->info_payload || !LSSeqReadAt(seq->fp, pay_off, seq->info_payload,
+                                          seq->info_payload_size, "info payload"))
+      return false;
+   seq->info_payload[seq->info_payload_size] = '\0';
+
+   uint64_t hash = UINT64_C(1469598103934665603);
+   for (size_t i = 0; i < seq->info_payload_size; i++)
+      hash = (hash ^ (unsigned char)seq->info_payload[i]) * UINT64_C(1099511628211);
+   if (hash != ih->payload_hash_fnv1a64)
+      return LSSEQ_BAD("LSSeq info payload hash mismatch in '%s'", filename);
+   return true;
+}
+
+static bool
 LSSeqOpenHeader(const char *filename, LSSeqData *seq)
 {
-   if (!filename)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Missing sequence filename");
-      return 0;
-   }
+   if (!filename) return LSSEQ_FAIL(ERROR_INVALID_VAL, "Missing sequence filename");
    seq->fp = fopen(filename, "rb");
    if (!seq->fp)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
-      hypredrv_ErrorMsgAdd("Could not open sequence file '%s'", filename);
-      return 0;
-   }
+      return LSSEQ_FAIL(ERROR_FILE_NOT_FOUND, "Could not open sequence file '%s'",
+                        filename);
    if (!LSSeqReadAt(seq->fp, 0, &seq->header, sizeof(seq->header), "lsseq header"))
-   {
-      return 0;
-   }
-   const LSSeqHeader *header = &seq->header;
-   /* GCOVR_EXCL_BR_START */
-   if (header->magic != LSSEQ_MAGIC) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid LSSeq magic for file '%s'", filename);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (header->version != LSSEQ_VERSION) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Unsupported LSSeq version %u in '%s'", header->version,
-                           filename);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (header->offset_part_blob_table == 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd(
+      return false;
+   const LSSeqHeader *h = &seq->header;
+   if (h->magic != LSSEQ_MAGIC)
+      return LSSEQ_BAD("Invalid LSSeq magic for file '%s'", filename);
+   if (h->version != LSSEQ_VERSION)
+      return LSSEQ_BAD("Unsupported LSSeq version %u in '%s'", h->version, filename);
+   if (!h->offset_part_blob_table)
+      return LSSEQ_BAD(
          "LSSeq format requires part blob table (offset_part_blob_table) in '%s'",
          filename);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (header->num_systems == 0 || header->num_parts == 0) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid LSSeq shape in '%s': num_systems=%u, num_parts=%u",
-                           filename, header->num_systems, header->num_parts);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (header->num_parts > LSSEQ_MAX_PARTS || header->num_systems > LSSEQ_MAX_SYSTEMS ||
-       header->num_patterns > LSSEQ_MAX_PATTERNS ||
-       header->num_timesteps > LSSEQ_MAX_TIMESTEPS)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("LSSeq dimensions exceed limits in '%s' (systems=%u parts=%u "
-                           "patterns=%u timesteps=%u)",
-                           filename, header->num_systems, header->num_parts,
-                           header->num_patterns, header->num_timesteps);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (header->codec > (uint32_t)COMP_BLOSC) /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid LSSeq compression codec id %u in '%s'", header->codec,
-                           filename);
-      return 0;
-   }
-
-   return 1;
+   if (!h->num_systems || !h->num_parts)
+      return LSSEQ_BAD("Invalid LSSeq shape in '%s': num_systems=%u, num_parts=%u",
+                       filename, h->num_systems, h->num_parts);
+   if (h->num_parts > LSSEQ_MAX_PARTS || h->num_systems > LSSEQ_MAX_SYSTEMS ||
+       h->num_patterns > LSSEQ_MAX_PATTERNS || h->num_timesteps > LSSEQ_MAX_TIMESTEPS)
+      return LSSEQ_BAD("LSSeq dimensions exceed limits in '%s' (systems=%u parts=%u "
+                       "patterns=%u timesteps=%u)",
+                       filename, h->num_systems, h->num_parts, h->num_patterns,
+                       h->num_timesteps);
+   if (h->codec > (uint32_t)COMP_BLOSC)
+      return LSSEQ_BAD("Invalid LSSeq compression codec id %u in '%s'", h->codec,
+                       filename);
+   return true;
 }
 
-static int
+static bool
 LSSeqDataLoad(const char *filename, LSSeqData *seq)
 {
    size_t n_sys_parts = 0;
    memset(seq, 0, sizeof(*seq));
-   if (!LSSeqOpenHeader(filename, seq) || !LSSeqLoadInfoHeader(seq, filename))
-   {
-      goto fail;
-   }
+   const LSSeqHeader *h = &seq->header;
+   if (!LSSeqOpenHeader(filename, seq) || !LSSeqLoadInfoHeader(seq, filename)) goto fail;
 
-   seq->parts =
-      LSSeqReadMetadata(seq->fp, seq->header.offset_part_meta, seq->header.num_parts,
-                        sizeof(*seq->parts), "part metadata");
-   if (!seq->parts)
-   {
-      goto fail;
-   }
-   /* Readers size buffers from both the row range and nrows. */
-   for (uint32_t p = 0; p < seq->header.num_parts; p++)
+   seq->parts = (LSSeqPartMeta *)LSSeqReadMetadata(
+      seq->fp, h->offset_part_meta, h->num_parts, sizeof(*seq->parts), "part metadata");
+   if (!seq->parts) goto fail;
+   for (uint32_t p = 0; p < h->num_parts; p++)
    {
       const LSSeqPartMeta *part = &seq->parts[p];
-      if (part->row_upper < part->row_lower ||
-          part->nrows != part->row_upper - part->row_lower + 1u)
+      if (!part->nrows || part->row_upper < part->row_lower ||
+          part->nrows - 1 != part->row_upper - part->row_lower)
       {
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd(
-            "Invalid LSSeq part %u row range [%llu, %llu] for %llu rows", p,
-            (unsigned long long)part->row_lower, (unsigned long long)part->row_upper,
-            (unsigned long long)part->nrows);
+         (void)LSSEQ_BAD("Invalid LSSeq part %u row range [%llu, %llu] for %llu rows", p,
+                         (unsigned long long)part->row_lower,
+                         (unsigned long long)part->row_upper,
+                         (unsigned long long)part->nrows);
          goto fail;
       }
    }
-   if (seq->header.num_patterns > 0)
+   if (h->num_patterns)
    {
-      seq->patterns = LSSeqReadMetadata(seq->fp, seq->header.offset_pattern_meta,
-                                        seq->header.num_patterns, sizeof(*seq->patterns),
-                                        "pattern metadata");
-      if (!seq->patterns)
-      {
-         goto fail;
-      }
+      seq->patterns = (LSSeqPatternMeta *)LSSeqReadMetadata(
+         seq->fp, h->offset_pattern_meta, h->num_patterns, sizeof(*seq->patterns),
+         "pattern metadata");
+      if (!seq->patterns) goto fail;
    }
-   if (!LSSeqCheckedMulSize(seq->header.num_systems, seq->header.num_parts, &n_sys_parts,
+   if (!LSSeqCheckedMulSize(h->num_systems, h->num_parts, &n_sys_parts,
                             "system-part count"))
-   {
       goto fail;
-   }
-   seq->sys_parts =
-      LSSeqReadMetadata(seq->fp, seq->header.offset_sys_part_meta, n_sys_parts,
-                        sizeof(*seq->sys_parts), "system-part metadata");
-   if (!seq->sys_parts)
+   seq->sys_parts = (LSSeqSystemPartMeta *)LSSeqReadMetadata(
+      seq->fp, h->offset_sys_part_meta, n_sys_parts, sizeof(*seq->sys_parts),
+      "system-part metadata");
+   seq->part_blobs = (LSSeqPartBlobs *)LSSeqReadMetadata(
+      seq->fp, h->offset_part_blob_table, h->num_parts, sizeof(*seq->part_blobs),
+      "part blob table");
+   if (!seq->sys_parts || !seq->part_blobs) goto fail;
+   if ((h->flags & LSSEQ_FLAG_HAS_TIMESTEPS) && h->num_timesteps)
    {
-      goto fail;
+      seq->timesteps = (LSSeqTimestepEntry *)LSSeqReadMetadata(
+         seq->fp, h->offset_timestep_meta, h->num_timesteps, sizeof(*seq->timesteps),
+         "timestep metadata");
+      if (!seq->timesteps) goto fail;
    }
-   seq->part_blob_table = LSSeqReadMetadata(
-      seq->fp, seq->header.offset_part_blob_table, seq->header.num_parts,
-      LSSEQ_PART_BLOB_ENTRIES * sizeof(uint64_t), "part blob table");
-   if (!seq->part_blob_table)
-   {
-      goto fail;
-   }
-   if ((seq->header.flags & LSSEQ_FLAG_HAS_TIMESTEPS) && seq->header.num_timesteps > 0)
-   {
-      seq->timesteps = LSSeqReadMetadata(seq->fp, seq->header.offset_timestep_meta,
-                                         seq->header.num_timesteps,
-                                         sizeof(*seq->timesteps), "timestep metadata");
-      if (!seq->timesteps)
-      {
-         goto fail;
-      }
-   }
-   return 1;
+   return true;
 
 fail:
    LSSeqDataDestroy(seq);
-   return 0;
+   return false;
 }
-
-int
-hypredrv_LSSeqReadInfo(const char *filename, char **payload_ptr, size_t *payload_size)
-{
-   LSSeqData seq = {0};
-   int       ok  = 0;
-   if (!payload_ptr || !payload_size)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Invalid LSSeqReadInfo outputs");
-      return 0;
-   }
-   *payload_ptr  = NULL;
-   *payload_size = 0;
-
-   /* Same header and info checks as the full loader, without the metadata. */
-   if (!LSSeqOpenHeader(filename, &seq) || !LSSeqLoadInfoHeader(&seq, filename))
-   {
-      goto cleanup;
-   }
-   /* An empty payload is still returned as a terminated string. */
-   if (!seq.info_payload)
-   {
-      seq.info_payload = hypredrv_Calloc(1, 1, "seq.info_payload");
-      if (!seq.info_payload)
-      {
-         goto cleanup;
-      }
-   }
-   *payload_ptr     = seq.info_payload;
-   *payload_size    = seq.info_payload_size;
-   seq.info_payload = NULL;
-   ok               = 1;
-
-cleanup:
-   LSSeqDataDestroy(&seq);
-   return ok;
-}
-
-/* Reads the blob at `offset` and decodes it; it must decode to exactly
- * `expected_size` bytes (0 for an empty pattern). */
-static int
-LSSeqReadBlob(const LSSeqData *seq, uint64_t offset, uint64_t blob_size,
-              size_t expected_size, void **output)
-{
-   void  *blob_data    = NULL;
-   void  *decoded      = NULL;
-   size_t decoded_size = 0;
-
-   *output = NULL;
-
-   if (blob_size > (uint64_t)SIZE_MAX)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Blob size too large to decode (%llu bytes)",
-                           (unsigned long long)blob_size);
-      return 0;
-   }
-   if (blob_size > (uint64_t)LSSEQ_MAX_BLOB_BYTES) /* GCOVR_EXCL_BR_LINE */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Blob size exceeds limit (%llu bytes)",
-                           (unsigned long long)blob_size);
-      return 0;
-   }
-   if (expected_size > LSSEQ_MAX_BLOB_BYTES) /* GCOVR_EXCL_BR_LINE */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Expected decoded blob size exceeds limit (%zu bytes)",
-                           expected_size);
-      return 0;
-   }
-
-   if (blob_size == 0)
-   {
-      /* GCOVR_EXCL_BR_START */
-      if (expected_size != 0) /* GCOVR_EXCL_BR_STOP */
-      {
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd(
-            "Encountered empty blob for non-empty expected payload (%zu bytes)",
-            expected_size);
-         return 0;
-      }
-      return 1;
-   }
-
-   blob_data = hypredrv_Malloc((size_t)blob_size, "blob_data");
-   if (!blob_data) /* GCOVR_EXCL_BR_LINE */
-   {
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (!LSSeqReadAt(seq->fp, offset, blob_data, (size_t)blob_size, "blob payload"))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      free(blob_data);
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (seq->header.codec == COMP_NONE) /* GCOVR_EXCL_BR_STOP */
-   {
-      /* Raw payload: hand the read buffer over instead of copying it. */
-      decoded      = blob_data;
-      decoded_size = (size_t)blob_size;
-      blob_data    = NULL;
-   }
-   else
-   {
-      /* hypredrv_decompress allocates the size the blob's header declares: check
-       * it against the expected size first, so a corrupt header cannot request a
-       * buffer far larger than the payload the metadata describes. */
-      uint64_t declared = 0;
-      if (blob_size >= sizeof(declared))
-      {
-         memcpy(&declared, blob_data, sizeof(declared));
-      }
-      if (declared != (uint64_t)expected_size)
-      {
-         free(blob_data);
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd("Blob declares %llu decoded bytes, expected %zu",
-                              (unsigned long long)declared, expected_size);
-         return 0;
-      }
-      hypredrv_decompress((comp_alg_t)seq->header.codec, (size_t)blob_size, blob_data,
-                          &decoded_size, &decoded);
-      if (hypredrv_ErrorCodeActive() || !decoded) /* GCOVR_EXCL_BR_LINE */
-      {
-         free(blob_data);
-         return 0;
-      }
-   }
-
-   free(blob_data);
-   blob_data = NULL;
-
-   if (decoded_size != expected_size)
-   {
-      free(decoded);
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Decoded blob size mismatch: expected=%zu got=%zu",
-                           expected_size, decoded_size);
-      return 0;
-   }
-
-   *output = decoded;
-   return 1;
-}
-
-/* Resumable decoders for recently read part blobs. Systems are usually read
- * in order, and each part blob batches every system's payload, so resuming
- * the previous decode keeps sequential reads from re-inflating (and
- * re-reading) all earlier systems. Entries are keyed by file identity (device,
- * inode, size, modification time), blob offset, size and codec, plus the bytes
- * at both ends of the compressed blob, so a modified file misses the cache. Each entry
- * holds one compressed blob and decoder state, never decoded payload. POSIX only;
- * elsewhere every read decodes from the start of the blob. */
-enum
-{
-   LSSEQ_STREAM_CACHE_SIZE = 8
-};
 
 typedef struct
 {
-   unsigned long long dev, ino, size, mtime_sec, mtime_nsec;
-   uint64_t           blob_offset, blob_size;
-   int                codec;
-   unsigned char      head[128], tail[128]; /* content fingerprint of the blob */
+   uint64_t      dev, ino, size, mtime_sec, mtime_nsec, blob_offset, blob_size, codec;
+   unsigned char head[128], tail[128];
 } LSSeqStreamKey;
 
 typedef struct
 {
    hypredrv_SliceStream *stream;
-   LSSeqStreamKey        key;
    unsigned long         used;
+   LSSeqStreamKey        key;
 } LSSeqStreamEntry;
 
 static LSSeqStreamEntry g_lsseq_streams[LSSEQ_STREAM_CACHE_SIZE];
 static unsigned long    g_lsseq_stream_clock;
 
-/* Fills `key` for the blob at `offset`; returns 0 when the file identity is
- * unavailable (no caching then). */
-static int
+static bool
 LSSeqStreamKeyMake(FILE *fp, comp_alg_t codec, uint64_t offset, uint64_t size,
                    LSSeqStreamKey *key)
 {
@@ -652,84 +307,48 @@ LSSeqStreamKeyMake(FILE *fp, comp_alg_t codec, uint64_t offset, uint64_t size,
    (void)offset;
    (void)size;
    (void)key;
-   return 0;
+   return false;
 #else
    struct stat st;
-
-   if (fstat(fileno(fp), &st) != 0) /* GCOVR_EXCL_BR_LINE */
-   {
-      return 0; /* GCOVR_EXCL_LINE */
-   }
-   memset(key, 0, sizeof(*key));
-   key->dev       = (unsigned long long)st.st_dev;
-   key->ino       = (unsigned long long)st.st_ino;
-   key->size      = (unsigned long long)st.st_size;
-   key->mtime_sec = (unsigned long long)st.st_mtime;
+   if (fstat(fileno(fp), &st) != 0) return false;
+   *key = (LSSeqStreamKey){.dev       = (uint64_t)st.st_dev,
+                           .ino       = (uint64_t)st.st_ino,
+                           .size      = (uint64_t)st.st_size,
+                           .mtime_sec = (uint64_t)st.st_mtime,
 #if defined(__linux__)
-   key->mtime_nsec = (unsigned long long)st.st_mtim.tv_nsec;
+                           .mtime_nsec = (uint64_t)st.st_mtim.tv_nsec,
 #endif
-   key->blob_offset = offset;
-   key->blob_size   = size;
-   key->codec       = (int)codec;
-
-   /* Fingerprint both ends of the compressed blob so a rewritten file that
-    * reuses the inode within one timestamp tick still misses. */
-   size_t n = (size < sizeof(key->head)) ? (size_t)size : sizeof(key->head);
-   /* GCOVR_EXCL_BR_START */
-   return LSSeqReadAt(fp, offset, key->head, n, "blob fingerprint") &&
-          LSSeqReadAt(fp, offset + size - n, key->tail, n, "blob fingerprint");
-   /* GCOVR_EXCL_BR_STOP */
+                           .blob_offset = offset,
+                           .blob_size   = size,
+                           .codec       = (uint64_t)codec};
+   size_t n = size < sizeof(key->head) ? (size_t)size : sizeof(key->head);
+   return (bool)(LSSeqReadAt(fp, offset, key->head, n, "blob fingerprint") &&
+                 LSSeqReadAt(fp, offset + size - n, key->tail, n, "blob fingerprint"));
 #endif
-}
-
-static int
-LSSeqStreamKeyEqual(const LSSeqStreamKey *a, const LSSeqStreamKey *b)
-{
-   return a->dev == b->dev && a->ino == b->ino && a->size == b->size &&
-          a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec &&
-          a->blob_offset == b->blob_offset && a->blob_size == b->blob_size &&
-          a->codec == b->codec && !memcmp(a->head, b->head, sizeof(a->head)) &&
-          !memcmp(a->tail, b->tail, sizeof(a->tail));
 }
 
 static hypredrv_SliceStream *
-LSSeqStreamCacheFind(const LSSeqStreamKey *key)
+LSSeqStreamCacheLookupOrInsert(FILE *fp, comp_alg_t codec, uint64_t blob_offset,
+                               uint64_t blob_size, const hypredrv_SliceSource *src)
 {
+   LSSeqStreamKey key;
+   if (!LSSeqStreamKeyMake(fp, codec, blob_offset, blob_size, &key)) return NULL;
+   int victim = 0;
    for (int i = 0; i < LSSEQ_STREAM_CACHE_SIZE; i++)
    {
-      if (g_lsseq_streams[i].stream && LSSeqStreamKeyEqual(&g_lsseq_streams[i].key, key))
+      if (g_lsseq_streams[i].stream &&
+          !memcmp(&g_lsseq_streams[i].key, &key, sizeof(key)))
       {
          g_lsseq_streams[i].used = ++g_lsseq_stream_clock;
          return g_lsseq_streams[i].stream;
       }
+      if (g_lsseq_streams[i].used < g_lsseq_streams[victim].used) victim = i;
    }
-   return NULL;
-}
-
-/* Creates a stream over the blob behind `src` and caches it, evicting the least
- * recently used entry. Returns NULL for codecs without resumable decoding. */
-static hypredrv_SliceStream *
-LSSeqStreamCacheInsert(const LSSeqStreamKey *key, comp_alg_t codec, size_t blob_size,
-                       const hypredrv_SliceSource *src)
-{
-   hypredrv_SliceStream *stream = hypredrv_SliceStreamCreate(codec, blob_size, src);
-   int                   victim = 0;
-
-   if (!stream)
-   {
-      return NULL;
-   }
-   for (int i = 1; i < LSSEQ_STREAM_CACHE_SIZE; i++)
-   {
-      if (g_lsseq_streams[i].used < g_lsseq_streams[victim].used)
-      {
-         victim = i;
-      }
-   }
+   hypredrv_SliceStream *stream =
+      hypredrv_SliceStreamCreate(codec, (size_t)blob_size, src);
+   if (!stream) return NULL;
    hypredrv_SliceStreamDestroy(&g_lsseq_streams[victim].stream);
-   g_lsseq_streams[victim].stream = stream;
-   g_lsseq_streams[victim].key    = *key;
-   g_lsseq_streams[victim].used   = ++g_lsseq_stream_clock;
+   g_lsseq_streams[victim] = (LSSeqStreamEntry){stream, ++g_lsseq_stream_clock, key};
    return stream;
 }
 
@@ -744,7 +363,6 @@ hypredrv_LSSeqReleaseCaches(void)
    g_lsseq_stream_clock = 0;
 }
 
-/* Slice-stream source reading a compressed blob that starts at `base` in `fp`. */
 typedef struct
 {
    FILE    *fp;
@@ -755,164 +373,263 @@ static int
 LSSeqFileBlobRead(void *ctx, uint64_t offset, void *buffer, size_t size)
 {
    const LSSeqFileBlob *blob = (const LSSeqFileBlob *)ctx;
-   return LSSeqReadAt(blob->fp, blob->base + offset, buffer, size, "blob payload");
+   return (int)LSSeqReadAt(blob->fp, blob->base + offset, buffer, size, "blob payload");
 }
 
-/* Uncompressed blobs: read the slice straight from the file. */
-static int
-LSSeqReadRawBlobSlice(FILE *fp, uint64_t blob_offset, uint64_t c_size,
-                      uint64_t decomp_offset, uint64_t decomp_size, void **output)
+static bool
+LSSeqReadCompressedBlob(const LSSeqData *seq, comp_alg_t codec, uint64_t blob_offset,
+                        uint64_t blob_size, uint64_t slice_offset, uint64_t slice_size,
+                        bool whole_blob, void **output)
 {
-   /* GCOVR_EXCL_BR_START */
-   if (decomp_offset > c_size || decomp_size > c_size - decomp_offset)
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Raw blob slice exceeds its part blob");
-      return 0;
-   }
-   if (decomp_size == 0)
-   {
-      return 1;
-   }
-   *output = malloc((size_t)decomp_size);
-   /* GCOVR_EXCL_BR_START */
-   if (!*output || !LSSeqReadAt(fp, blob_offset + decomp_offset, *output,
-                                (size_t)decomp_size, "blob payload"))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      free(*output);
-      *output = NULL;
-      return 0;
-   }
-   return 1;
-}
-
-/* No file identity (no caching) or no resumable decoder for this codec:
- * read the whole blob and decode just the slice from memory. */
-static int
-LSSeqDecodeWholeBlobSlice(FILE *fp, comp_alg_t codec, uint64_t blob_offset,
-                          uint64_t c_size, uint64_t decomp_offset, uint64_t decomp_size,
-                          void **output)
-{
-   uint64_t declared_size = 0;
-   void    *blob          = NULL;
-   int      ok            = 0;
-
-   /* The fallback allocates the entire decoded blob, not just the slice.
-    * Validate its header before allowing the decoder to allocate it. */
-   if (c_size < sizeof(declared_size) ||
-       !LSSeqReadAt(fp, blob_offset, &declared_size, sizeof(declared_size),
+   uint64_t declared = 0;
+   if (blob_size < sizeof(declared) ||
+       !LSSeqReadAt(seq->fp, blob_offset, &declared, sizeof(declared),
                     "decoded blob size") ||
-       declared_size > (uint64_t)LSSEQ_MAX_BLOB_BYTES)
+       declared > (uint64_t)LSSEQ_MAX_BLOB_BYTES ||
+       (whole_blob && declared != slice_size))
+      return LSSEQ_BAD(
+         "Invalid decoded blob size (%llu bytes; expected/limit %llu)",
+         (unsigned long long)declared,
+         (unsigned long long)(whole_blob ? slice_size : (uint64_t)LSSEQ_MAX_BLOB_BYTES));
+
+   uint8_t *blob = (uint8_t *)hypredrv_Malloc((size_t)blob_size, "blob");
+   if (!blob) return false;
+   bool ok = LSSeqReadAt(seq->fp, blob_offset, blob, (size_t)blob_size, "blob payload");
+   if (ok && whole_blob)
    {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid decoded size for non-streamed part blob "
-                           "(%llu bytes; limit %u)",
-                           (unsigned long long)declared_size, LSSEQ_MAX_BLOB_BYTES);
-      return 0;
+      size_t decoded_size = 0;
+      hypredrv_decompress(codec, (size_t)blob_size, blob, &decoded_size, output);
+      ok = (bool)(!hypredrv_ErrorCodeActive() && *output != NULL);
+      if (ok && decoded_size != (size_t)slice_size)
+      {
+         free(*output);
+         *output = NULL;
+         ok      = LSSEQ_BAD("Decoded blob size mismatch: expected=%llu got=%zu",
+                             (unsigned long long)slice_size, decoded_size);
+      }
    }
-   blob = hypredrv_Malloc((size_t)c_size, "blob");
-   if (!blob) /* GCOVR_EXCL_BR_LINE */
+   else if (ok)
    {
-      return 0;
+      ok = (bool)(hypredrv_decompress_slice(codec, (size_t)blob_size, blob,
+                                            (size_t)slice_offset, (size_t)slice_size,
+                                            output) != 0);
    }
-   /* GCOVR_EXCL_BR_START */
-   ok = LSSeqReadAt(fp, blob_offset, blob, (size_t)c_size, "blob payload") &&
-        hypredrv_decompress_slice(codec, (size_t)c_size, blob, (size_t)decomp_offset,
-                                  (size_t)decomp_size, output);
-   /* GCOVR_EXCL_BR_STOP */
    free(blob);
    return ok;
 }
 
-/* Read one system's slice from a part's batched blob. Slot is selected by
- * the reader: 0 = values, 1 = RHS, 2 = dofmap. */
-static int
-LSSeqReadPartBlobSlice(const LSSeqData *seq, uint32_t part_id, int slot,
-                       uint64_t decomp_offset, uint64_t decomp_size, void **output)
+static bool
+LSSeqReadSlice(const LSSeqData *seq, uint64_t blob_offset, uint64_t blob_size,
+               uint64_t slice_offset, uint64_t slice_size, bool whole_blob, void **output)
 {
-   const uint64_t *part_blob =
-      seq->part_blob_table + ((size_t)part_id * LSSEQ_PART_BLOB_ENTRIES);
-   uint64_t   c_off       = part_blob[(size_t)slot * 2];
-   uint64_t   c_size      = part_blob[((size_t)slot * 2) + 1];
-   uint64_t   blob_offset = 0, blob_end = 0;
-   FILE      *fp    = seq->fp;
+   *output = NULL;
+   if (slice_offset > (uint64_t)SIZE_MAX || slice_size > (uint64_t)SIZE_MAX ||
+       slice_size > (uint64_t)LSSEQ_MAX_BLOB_BYTES)
+      return LSSEQ_BAD("Requested decoded slice exceeds limits (offset=%llu size=%llu)",
+                       (unsigned long long)slice_offset, (unsigned long long)slice_size);
+   if (!blob_size)
+      return (
+         bool)(!slice_size ||
+               LSSEQ_BAD(
+                  "Encountered empty blob for non-empty expected payload (%llu bytes)",
+                  (unsigned long long)slice_size));
+   if (blob_size > (uint64_t)SIZE_MAX || blob_size > (uint64_t)LSSEQ_MAX_BLOB_BYTES)
+      return LSSEQ_BAD("Blob size exceeds limit (%llu bytes)",
+                       (unsigned long long)blob_size);
+
    comp_alg_t codec = (comp_alg_t)seq->header.codec;
-   *output          = NULL;
-   if (decomp_offset > (uint64_t)SIZE_MAX || decomp_size > (uint64_t)SIZE_MAX ||
-       decomp_size > (uint64_t)LSSEQ_MAX_BLOB_BYTES)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd(
-         "Requested decoded slice exceeds limits (offset=%llu size=%llu)",
-         (unsigned long long)decomp_offset, (unsigned long long)decomp_size);
-      return 0;
-   }
-   if (!c_size)
-   {
-      return decomp_size == 0;
-   }
-   if (c_size > (uint64_t)LSSEQ_MAX_BLOB_BYTES)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Blob size exceeds limit (%llu bytes)",
-                           (unsigned long long)c_size);
-      return 0;
-   }
-   if (!LSSeqCheckedAddU64(seq->header.offset_blob_data, c_off, &blob_offset,
-                           "part blob offset") ||
-       !LSSeqCheckedAddU64(blob_offset, c_size, &blob_end, "part blob end"))
-   {
-      return 0;
-   }
    if (codec == COMP_NONE)
    {
-      return LSSeqReadRawBlobSlice(fp, blob_offset, c_size, decomp_offset, decomp_size,
-                                   output);
+      if (whole_blob && blob_size != slice_size)
+         return LSSEQ_BAD("Decoded blob size mismatch: expected=%llu got=%llu",
+                          (unsigned long long)slice_size, (unsigned long long)blob_size);
+      if (slice_offset > blob_size || slice_size > blob_size - slice_offset)
+         return LSSEQ_BAD("Raw blob slice exceeds its part blob");
+      if (!slice_size) return true;
+      uint8_t *buf = (uint8_t *)hypredrv_Malloc((size_t)slice_size, "blob payload");
+      if (!buf) return false;
+      if (!LSSeqReadAt(seq->fp, blob_offset + slice_offset, buf, (size_t)slice_size,
+                       "blob payload"))
+      {
+         free(buf);
+         return false;
+      }
+      *output = buf;
+      return true;
    }
+   if (!whole_blob)
+   {
+      LSSeqFileBlob         fb  = {seq->fp, blob_offset};
+      hypredrv_SliceSource  src = {LSSeqFileBlobRead, &fb};
+      hypredrv_SliceStream *st =
+         LSSeqStreamCacheLookupOrInsert(seq->fp, codec, blob_offset, blob_size, &src);
+      if (st)
+         return (bool)(hypredrv_SliceStreamRead(st, &src, (size_t)slice_offset,
+                                                (size_t)slice_size, output) != 0);
+   }
+   return LSSeqReadCompressedBlob(seq, codec, blob_offset, blob_size, slice_offset,
+                                  slice_size, whole_blob, output);
+}
 
-   /* Streaming codecs decode through a cached decoder for this exact blob that
-    * reads its compressed input from the file on demand: reading a part's
-    * slices in order inflates the blob once and never holds a copy of it. */
-   LSSeqFileBlob         file_blob = {fp, blob_offset};
-   hypredrv_SliceSource  src       = {LSSeqFileBlobRead, &file_blob};
-   LSSeqStreamKey        key;
-   int                   keyed = LSSeqStreamKeyMake(fp, codec, blob_offset, c_size, &key);
-   hypredrv_SliceStream *stream = keyed ? LSSeqStreamCacheFind(&key) : NULL;
-   if (!stream && keyed)
-   {
-      stream = LSSeqStreamCacheInsert(&key, codec, (size_t)c_size, &src);
-   }
-   if (stream)
-   {
-      return hypredrv_SliceStreamRead(stream, &src, (size_t)decomp_offset,
-                                      (size_t)decomp_size, output);
-   }
-   return LSSeqDecodeWholeBlobSlice(fp, codec, blob_offset, c_size, decomp_offset,
-                                    decomp_size, output);
+static bool
+LSSeqReadPartSlot(const LSSeqData *seq, uint32_t part_id, LSSeqBlobSlot slot,
+                  uint64_t slice_offset, uint64_t slice_size, void **output)
+{
+   LSSeqBlobSpan span = seq->part_blobs[part_id].slots[slot];
+   uint64_t      off = 0, end = 0;
+   if (span.size && (!LSSeqCheckedAddU64(seq->header.offset_blob_data, span.offset, &off,
+                                         "part blob offset") ||
+                     !LSSeqCheckedAddU64(off, span.size, &end, "part blob end")))
+      return false;
+   return LSSeqReadSlice(seq, off, span.size, slice_offset, slice_size, false, output);
+}
+
+static bool
+LSSeqSyncMPI(MPI_Comm comm, bool local_ok, hypredrv_error_t fallback_code,
+             const char *fallback_msg)
+{
+   if (!local_ok && !hypredrv_ErrorCodeActive())
+      hypredrv_ErrorFail(fallback_code, "%s",
+                         fallback_msg ? fallback_msg : "LSSeq MPI read failed");
+   if (hypredrv_CommAllOk(comm, (int)local_ok)) return true;
+   (void)hypredrv_DistributedErrorStateSync(comm);
+   return false;
+}
+
+static bool
+LSSeqSliceSizeMatches(uint64_t got, uint64_t count, uint64_t width, int ls_id,
+                      uint32_t part_id, const char *what)
+{
+   size_t expected = 0;
+   if (!LSSeqCheckedMulSize((size_t)count, (size_t)width, &expected, what)) return false;
+   if (got != (uint64_t)expected)
+      return LSSEQ_BAD("LSSeq %s for system %d part %u has %llu bytes, expected %zu",
+                       what, ls_id, part_id, (unsigned long long)got, expected);
+   return true;
+}
+
+static uint32_t
+LSSeqLocalPartId(const LSSeqData *seq, uint32_t local_part)
+{
+   uint32_t p = seq->first_part + local_part;
+   return seq->part_order ? (uint32_t)(seq->part_order[p] - seq->parts) : p;
+}
+
+static const LSSeqSystemPartMeta *
+LSSeqSysPart(const LSSeqData *seq, uint32_t part_id)
+{
+   return &seq->sys_parts[((size_t)seq->ls_id * (size_t)seq->header.num_parts) + part_id];
 }
 
 static int
-LSSeqSynchronizeMPIStatus(MPI_Comm comm, int local_ok, hypredrv_error_t fallback_code,
-                          const char *fallback_msg)
+LSSeqCompareRanges(const LSSeqPartMeta *a, const LSSeqPartMeta *b)
 {
-   int global_ok = 0;
+   if (a->row_lower != b->row_lower) return a->row_lower < b->row_lower ? -1 : 1;
+   if (a->row_upper != b->row_upper) return a->row_upper < b->row_upper ? -1 : 1;
+   return (a > b) - (a < b);
+}
 
-   if (!local_ok && !hypredrv_ErrorCodeActive())
+static int
+LSSeqCompareParts(const void *a, const void *b)
+{
+   return LSSeqCompareRanges(*(const LSSeqPartMeta *const *)a,
+                             *(const LSSeqPartMeta *const *)b);
+}
+
+static bool
+LSSeqPrepareRead(MPI_Comm comm, LSSeqData *seq, int ls_id)
+{
+   if (ls_id < 0 || ls_id >= (int)seq->header.num_systems)
+      return LSSEQ_FAIL(ERROR_INVALID_VAL,
+                        "Invalid sequence linear-system id %d (max: %u)", ls_id,
+                        seq->header.num_systems);
+   int nprocs = 0, myid = 0;
+   MPI_Comm_size(comm, &nprocs);
+   MPI_Comm_rank(comm, &myid);
+   if (seq->header.num_parts < (uint32_t)nprocs)
+      return LSSEQ_BAD("Invalid number of sequence parts (%u) for communicator size %d",
+                       seq->header.num_parts, nprocs);
+   uint64_t first = 0, nlocal = 0;
+   hypredrv_MultipartRange(seq->header.num_parts, nprocs, myid, &first, &nlocal);
+   seq->first_part      = (uint32_t)first;
+   seq->num_local_parts = (uint32_t)nlocal;
+   seq->ls_id           = ls_id;
+   uint32_t n           = seq->header.num_parts;
+   for (uint32_t p = 1; p < n; p++)
    {
-      hypredrv_ErrorCodeSet(fallback_code);
-      hypredrv_ErrorMsgAdd("%s", fallback_msg ? fallback_msg : "LSSeq MPI read failed");
+      if (LSSeqCompareRanges(&seq->parts[p - 1], &seq->parts[p]) > 0)
+      {
+         seq->part_order = (const LSSeqPartMeta **)hypredrv_Malloc(
+            (size_t)n * sizeof(*seq->part_order), "part order");
+         if (!seq->part_order) return false;
+         for (uint32_t i = 0; i < n; i++) seq->part_order[i] = &seq->parts[i];
+         qsort(seq->part_order, n, sizeof(*seq->part_order), LSSeqCompareParts);
+         break;
+      }
    }
+   return true;
+}
 
-   MPI_Allreduce(&local_ok, &global_ok, 1, MPI_INT, MPI_LAND, comm);
-   if (!global_ok)
+static int
+LSSeqMatrixSourceLoad(void *ctx, uint32_t p, int want, hypredrv_IJMatrixMemPart *out)
+{
+   const LSSeqData           *seq     = (const LSSeqData *)ctx;
+   uint32_t                   part_id = LSSeqLocalPartId(seq, p);
+   const LSSeqPartMeta       *part    = &seq->parts[part_id];
+   const LSSeqSystemPartMeta *sys     = LSSeqSysPart(seq, part_id);
+   if (sys->pattern_id >= seq->header.num_patterns)
+      return (int)LSSEQ_BAD("Invalid pattern id %u for system %d part %u",
+                            sys->pattern_id, seq->ls_id, part_id);
+   const LSSeqPatternMeta *pat = &seq->patterns[sys->pattern_id];
+   if (pat->part_id != part_id)
+      return (int)LSSEQ_BAD(
+         "Pattern-part mismatch for system %d part %u (pattern part=%u)", seq->ls_id,
+         part_id, pat->part_id);
+
+   out->nrows      = part->nrows;
+   out->nnz        = pat->nnz;
+   out->index_size = part->row_index_size;
+   out->value_size = part->value_size;
+   out->label      = "LSSeq matrix part";
+
+   size_t idx_bytes = 0;
+   if (want & HYPREDRV_PART_INDICES)
    {
-      (void)hypredrv_DistributedErrorStateSync(comm);
+      if (!LSSeqCheckedMulSize((size_t)pat->nnz, (size_t)part->row_index_size, &idx_bytes,
+                               "matrix index blob size"))
+         return 0;
+      if (idx_bytes > LSSEQ_MAX_BLOB_BYTES)
+         return (int)LSSEQ_BAD("LSSeq matrix index blob exceeds limit (%zu > %u bytes)",
+                               idx_bytes, (unsigned)LSSEQ_MAX_BLOB_BYTES);
+      if (!LSSeqReadSlice(seq, pat->rows_blob_offset, pat->rows_blob_size, 0, idx_bytes,
+                          true, &out->rows) ||
+          !LSSeqReadSlice(seq, pat->cols_blob_offset, pat->cols_blob_size, 0, idx_bytes,
+                          true, &out->cols))
+         return 0;
+   }
+   if ((want & HYPREDRV_PART_VALUES) &&
+       !(LSSeqSliceSizeMatches(sys->values_blob_size, out->nnz, out->value_size,
+                               seq->ls_id, part_id, "matrix values") &&
+         LSSeqReadPartSlot(seq, part_id, LSSEQ_BLOB_VALUES, sys->values_blob_offset,
+                           sys->values_blob_size, &out->vals)))
       return 0;
-   }
-
    return 1;
+}
+
+static int
+LSSeqRHSSourceLoad(void *ctx, uint32_t p, int want_values, hypredrv_IJVectorMemPart *out)
+{
+   const LSSeqData           *seq     = (const LSSeqData *)ctx;
+   uint32_t                   part_id = LSSeqLocalPartId(seq, p);
+   const LSSeqSystemPartMeta *sys     = LSSeqSysPart(seq, part_id);
+   out->nrows                         = seq->parts[part_id].nrows;
+   out->value_size                    = seq->parts[part_id].value_size;
+   out->label                         = "LSSeq RHS part";
+   return !want_values ||
+          (LSSeqSliceSizeMatches(sys->rhs_blob_size, out->nrows, out->value_size,
+                                 seq->ls_id, part_id, "RHS values") &&
+           LSSeqReadPartSlot(seq, part_id, LSSEQ_BLOB_RHS, sys->rhs_blob_offset,
+                             sys->rhs_blob_size, &out->vals));
 }
 
 int
@@ -920,208 +637,92 @@ hypredrv_LSSeqReadSummary(const char *filename, int *num_systems, int *num_patte
                           int *has_dofmap, int *has_timesteps)
 {
    LSSeqData   seq    = {0};
-   int         ok     = LSSeqOpenHeader(filename, &seq);
+   bool        ok     = LSSeqOpenHeader(filename, &seq);
    LSSeqHeader header = seq.header;
+   LSSeqDataDestroy(&seq);
+   if (!ok) return 0;
+   if (num_systems) *num_systems = (int)header.num_systems;
+   if (num_patterns) *num_patterns = (int)header.num_patterns;
+   if (has_dofmap) *has_dofmap = ((header.flags & LSSEQ_FLAG_HAS_DOFMAP) != 0);
+   if (has_timesteps) *has_timesteps = ((header.flags & LSSEQ_FLAG_HAS_TIMESTEPS) != 0);
+   return 1;
+}
+
+int
+hypredrv_LSSeqReadInfo(const char *filename, char **payload_ptr, size_t *payload_size)
+{
+   if (!payload_ptr || !payload_size)
+      return (int)LSSEQ_FAIL(ERROR_INVALID_VAL, "Invalid LSSeqReadInfo outputs");
+   *payload_ptr  = NULL;
+   *payload_size = 0;
+   LSSeqData seq = {0};
+   int       ok  = 0;
+   if (LSSeqOpenHeader(filename, &seq) && LSSeqLoadInfoHeader(&seq, filename))
+   {
+      if (!seq.info_payload)
+         seq.info_payload = (char *)hypredrv_Calloc(1, 1, "seq.info_payload");
+      if (seq.info_payload)
+      {
+         *payload_ptr     = seq.info_payload;
+         *payload_size    = seq.info_payload_size;
+         seq.info_payload = NULL;
+         ok               = 1;
+      }
+   }
+   LSSeqDataDestroy(&seq);
+   return ok;
+}
+
+static int
+LSSeqReadIJ(MPI_Comm comm, const char *filename, int ls_id,
+            HYPRE_MemoryLocation memory_location, HYPRE_IJMatrix *mat_ptr,
+            HYPRE_IJVector *vec_ptr)
+{
+   bool is_matrix = (bool)(mat_ptr != NULL);
+   if (is_matrix) *mat_ptr = NULL;
+   else *vec_ptr = NULL;
+   LSSeqData seq = {0};
+   bool      ok  = false;
+   if (LSSeqSyncMPI(
+          comm,
+          (bool)(LSSeqDataLoad(filename, &seq) && LSSeqPrepareRead(comm, &seq, ls_id)),
+          ERROR_FILE_UNEXPECTED_ENTRY,
+          is_matrix ? "LSSeq matrix local decode failed"
+                    : "LSSeq RHS local decode failed"))
+   {
+      if (is_matrix)
+      {
+         hypredrv_IJMatrixPartSource src = {&seq, seq.num_local_parts,
+                                            LSSeqMatrixSourceLoad};
+         hypredrv_IJMatrixBuildFromSource(comm, &src, memory_location, mat_ptr);
+      }
+      else
+      {
+         hypredrv_IJVectorPartSource src = {&seq, seq.num_local_parts,
+                                            LSSeqRHSSourceLoad};
+         hypredrv_IJVectorBuildFromSource(comm, &src, memory_location, vec_ptr);
+      }
+      bool has_obj = (bool)(is_matrix ? (*mat_ptr != NULL) : (*vec_ptr != NULL));
+      ok =
+         LSSeqSyncMPI(comm, (bool)(has_obj && !hypredrv_ErrorCodeActive()), ERROR_UNKNOWN,
+                      is_matrix ? "LSSeq matrix collective import failed"
+                                : "LSSeq RHS collective import failed");
+   }
    LSSeqDataDestroy(&seq);
    if (!ok)
    {
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (num_systems) /* GCOVR_EXCL_BR_STOP */
-   {
-      *num_systems = (int)header.num_systems;
-   }
-   if (num_patterns)
-   {
-      *num_patterns = (int)header.num_patterns;
-   }
-   if (has_dofmap)
-   {
-      *has_dofmap = ((header.flags & LSSEQ_FLAG_HAS_DOFMAP) != 0);
-   }
-   if (has_timesteps)
-   {
-      *has_timesteps = ((header.flags & LSSEQ_FLAG_HAS_TIMESTEPS) != 0);
-   }
-
-   return 1;
-}
-
-/* Checks that a decoded per-system slice holds exactly `count` entries of
- * `width` bytes, so consumers never read past a short (corrupt) slice. */
-static int
-LSSeqSliceSizeMatches(uint64_t got, uint64_t count, uint64_t width, int ls_id,
-                      uint32_t part_id, const char *what)
-{
-   size_t expected = 0;
-
-   if (!LSSeqCheckedMulSize((size_t)count, (size_t)width, &expected, what))
-   {
-      return 0;
-   }
-   if (got != (uint64_t)expected)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("LSSeq %s for system %d part %u has %llu bytes, expected %zu",
-                           what, ls_id, part_id, (unsigned long long)got, expected);
-      return 0;
-   }
-   return 1;
-}
-
-static int
-LSSeqPartSourceLoad(void *ctx, uint32_t p, int want, hypredrv_IJMatrixMemPart *out)
-{
-   const LSSeqData           *seq     = (const LSSeqData *)ctx;
-   uint32_t                   part_id = seq->part_order[seq->first_part + p];
-   const LSSeqPartMeta       *part    = &seq->parts[part_id];
-   const LSSeqSystemPartMeta *sys =
-      &seq->sys_parts[((size_t)seq->ls_id * (size_t)seq->header.num_parts) +
-                      (size_t)part_id];
-   const LSSeqPatternMeta *pattern       = NULL;
-   size_t                  expected_size = 0;
-
-   if (sys->pattern_id >= seq->header.num_patterns)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid pattern id %u for system %d part %u", sys->pattern_id,
-                           seq->ls_id, part_id);
-      return 0;
-   }
-   pattern = &seq->patterns[sys->pattern_id];
-   if (pattern->part_id != part_id)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd(
-         "Pattern-part mismatch for system %d part %u (pattern part=%u)", seq->ls_id,
-         part_id, pattern->part_id);
-      return 0;
-   }
-
-   out->nrows      = part->row_upper - part->row_lower + 1;
-   out->nnz        = pattern->nnz;
-   out->index_size = part->row_index_size;
-   out->value_size = part->value_size;
-   out->label      = "LSSeq matrix part";
-
-   /* GCOVR_EXCL_BR_START */
-   if ((want & HYPREDRV_PART_INDICES) &&
-       !(LSSeqCheckedMulSize((size_t)pattern->nnz, (size_t)part->row_index_size,
-                             &expected_size, "matrix index blob size") &&
-         LSSeqValidateByteLimit(expected_size, LSSEQ_MAX_BLOB_BYTES,
-                                "matrix index blob") &&
-         LSSeqReadBlob(seq, pattern->rows_blob_offset, pattern->rows_blob_size,
-                       expected_size, &out->rows) &&
-         LSSeqReadBlob(seq, pattern->cols_blob_offset, pattern->cols_blob_size,
-                       expected_size, &out->cols)))
-   {
-      return 0;
-   }
-   /* Check the stored slice size against the pattern before reading, so a
-    * corrupt size cannot drive the allocation. */
-   if ((want & HYPREDRV_PART_VALUES) &&
-       !(LSSeqSliceSizeMatches(sys->values_blob_size, out->nnz, out->value_size,
-                               seq->ls_id, part_id, "matrix values") &&
-         LSSeqReadPartBlobSlice(seq, part_id, 0, sys->values_blob_offset,
-                                sys->values_blob_size, &out->vals)))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      return 0;
-   }
-   return 1;
-}
-
-/* Selects one system and this rank's contiguous range of row-ordered parts.
- * Local failures are synchronized by the caller before entering any builder. */
-static int
-LSSeqPrepareRead(MPI_Comm comm, LSSeqData *seq, int ls_id)
-{
-   if (ls_id < 0 || ls_id >= (int)seq->header.num_systems)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Invalid sequence linear-system id %d (max: %u)", ls_id,
-                           seq->header.num_systems);
-      return 0;
-   }
-   int nprocs = 0, myid = 0;
-   MPI_Comm_size(comm, &nprocs);
-   MPI_Comm_rank(comm, &myid);
-   if (seq->header.num_parts < (uint32_t)nprocs)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd(
-         "Invalid number of sequence parts (%u) for communicator size %d",
-         seq->header.num_parts, nprocs);
-      return 0;
-   }
-   uint64_t first_part = 0, local_nparts = 0;
-   hypredrv_MultipartRange(seq->header.num_parts, nprocs, myid, &first_part,
-                           &local_nparts);
-   seq->first_part      = (uint32_t)first_part;
-   seq->num_local_parts = (uint32_t)local_nparts;
-   seq->ls_id           = ls_id;
-   uint32_t  n          = seq->header.num_parts;
-   uint32_t *order      = hypredrv_Malloc((size_t)n * sizeof(*order), "part order");
-   if (!order) /* GCOVR_EXCL_BR_LINE */
-   {
-      return 0;
-   }
-
-   for (uint32_t i = 0; i < n; i++)
-   {
-      order[i] = i;
-   }
-
-   /* Stable insertion sort by row_lower then row_upper. */
-   for (uint32_t i = 1; i < n; i++)
-   {
-      uint32_t key    = order[i];
-      uint64_t key_lo = seq->parts[key].row_lower;
-      uint64_t key_hi = seq->parts[key].row_upper;
-      int      j      = (int)i - 1;
-      while (j >= 0)
+      if (is_matrix && *mat_ptr)
       {
-         uint32_t cur    = order[(size_t)j];
-         uint64_t cur_lo = seq->parts[cur].row_lower;
-         uint64_t cur_hi = seq->parts[cur].row_upper;
-         /* GCOVR_EXCL_BR_START */
-         if (cur_lo < key_lo || (cur_lo == key_lo && cur_hi <= key_hi))
-         /* GCOVR_EXCL_BR_STOP */
-         {
-            break;
-         }
-         order[(size_t)j + 1u] = cur;
-         j--;
+         HYPRE_IJMatrixDestroy(*mat_ptr);
+         *mat_ptr = NULL;
       }
-      order[(size_t)j + 1u] = key;
+      else if (!is_matrix && *vec_ptr)
+      {
+         HYPRE_IJVectorDestroy(*vec_ptr);
+         *vec_ptr = NULL;
+      }
    }
-
-   seq->part_order = order;
-   return 1;
-}
-
-/* hypredrv_IJVectorPartSource over this rank's RHS parts of one LSSeq system;
- * values are decoded only when requested. */
-static int
-LSSeqRHSSourceLoad(void *ctx, uint32_t p, int want_values, hypredrv_IJVectorMemPart *out)
-{
-   const LSSeqData           *seq     = (const LSSeqData *)ctx;
-   uint32_t                   part_id = seq->part_order[seq->first_part + p];
-   const LSSeqSystemPartMeta *sys =
-      &seq->sys_parts[((size_t)seq->ls_id * (size_t)seq->header.num_parts) +
-                      (size_t)part_id];
-
-   out->nrows      = seq->parts[part_id].nrows;
-   out->value_size = seq->parts[part_id].value_size;
-   out->label      = "LSSeq RHS part";
-
-   return !want_values ||
-          (LSSeqSliceSizeMatches(sys->rhs_blob_size, out->nrows, out->value_size,
-                                 seq->ls_id, part_id, "RHS values") &&
-           LSSeqReadPartBlobSlice(seq, part_id, 1, sys->rhs_blob_offset,
-                                  sys->rhs_blob_size, &out->vals));
+   return (int)ok;
 }
 
 int
@@ -1129,33 +730,9 @@ hypredrv_LSSeqReadMatrix(MPI_Comm comm, const char *filename, int ls_id,
                          HYPRE_MemoryLocation memory_location, HYPRE_IJMatrix *matrix_ptr)
 {
    if (!matrix_ptr)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Null matrix pointer for LSSeqReadMatrix");
-      return 0;
-   }
-   *matrix_ptr = NULL;
-
-   LSSeqData seq = {0};
-   int local_ok  = LSSeqDataLoad(filename, &seq) && LSSeqPrepareRead(comm, &seq, ls_id);
-   int ok        = 0;
-   if (LSSeqSynchronizeMPIStatus(comm, local_ok, ERROR_FILE_UNEXPECTED_ENTRY,
-                                 "LSSeq matrix local decode failed"))
-   {
-      hypredrv_IJMatrixPartSource source = {&seq, seq.num_local_parts,
-                                            LSSeqPartSourceLoad};
-      hypredrv_IJMatrixBuildFromSource(comm, &source, memory_location, matrix_ptr);
-      local_ok = *matrix_ptr != NULL && !hypredrv_ErrorCodeActive();
-      ok       = LSSeqSynchronizeMPIStatus(comm, local_ok, ERROR_UNKNOWN,
-                                           "LSSeq matrix collective import failed");
-   }
-   LSSeqDataDestroy(&seq);
-   if (!ok && *matrix_ptr)
-   {
-      HYPRE_IJMatrixDestroy(*matrix_ptr);
-      *matrix_ptr = NULL;
-   }
-   return ok;
+      return (int)LSSEQ_FAIL(ERROR_INVALID_VAL,
+                             "Null matrix pointer for LSSeqReadMatrix");
+   return LSSeqReadIJ(comm, filename, ls_id, memory_location, matrix_ptr, NULL);
 }
 
 int
@@ -1163,244 +740,134 @@ hypredrv_LSSeqReadRHS(MPI_Comm comm, const char *filename, int ls_id,
                       HYPRE_MemoryLocation memory_location, HYPRE_IJVector *rhs_ptr)
 {
    if (!rhs_ptr)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Null RHS pointer for LSSeqReadRHS");
-      return 0;
-   }
-   *rhs_ptr = NULL;
-
-   LSSeqData seq = {0};
-   int local_ok  = LSSeqDataLoad(filename, &seq) && LSSeqPrepareRead(comm, &seq, ls_id);
-   int ok        = 0;
-   if (LSSeqSynchronizeMPIStatus(comm, local_ok, ERROR_FILE_UNEXPECTED_ENTRY,
-                                 "LSSeq RHS local decode failed"))
-   {
-      hypredrv_IJVectorPartSource source = {&seq, seq.num_local_parts,
-                                            LSSeqRHSSourceLoad};
-      hypredrv_IJVectorBuildFromSource(comm, &source, memory_location, rhs_ptr);
-      local_ok = *rhs_ptr != NULL && !hypredrv_ErrorCodeActive();
-      ok       = LSSeqSynchronizeMPIStatus(comm, local_ok, ERROR_UNKNOWN,
-                                           "LSSeq RHS collective import failed");
-   }
-   LSSeqDataDestroy(&seq);
-   if (!ok && *rhs_ptr)
-   {
-      HYPRE_IJVectorDestroy(*rhs_ptr);
-      *rhs_ptr = NULL;
-   }
-   return ok;
+      return (int)LSSEQ_FAIL(ERROR_INVALID_VAL, "Null RHS pointer for LSSeqReadRHS");
+   return LSSeqReadIJ(comm, filename, ls_id, memory_location, NULL, rhs_ptr);
 }
 
-/* The dofmap payload is int32; IntArray stores it as int. */
-typedef char hypredrv_lsseq_requires_32_bit_int[sizeof(int) == sizeof(int32_t) ? 1 : -1];
-
-/* This rank's parts are the same contiguous range IntArrayParRead would
- * assign, so concatenate their slices and build the distributed array.
- * Rank-local only. On failure, *local_ptr keeps what was gathered so far for
- * the caller to free. */
-static int
+static bool
 LSSeqGatherLocalDofmap(const LSSeqData *seq, int **local_ptr, size_t *count_ptr)
 {
+   size_t max_entries = SIZE_MAX / sizeof(int);
+   if (max_entries > (size_t)INT_MAX) max_entries = (size_t)INT_MAX;
    for (uint32_t i = 0; i < seq->num_local_parts; i++)
    {
-      uint32_t                   part_id = seq->part_order[seq->first_part + i];
-      const LSSeqSystemPartMeta *sys =
-         &seq->sys_parts[((size_t)seq->ls_id * seq->header.num_parts) + part_id];
+      uint32_t                   part_id = LSSeqLocalPartId(seq, i);
+      const LSSeqSystemPartMeta *sys     = LSSeqSysPart(seq, part_id);
       if (sys->dof_num_entries > LSSEQ_MAX_BLOB_BYTES / sizeof(int32_t))
-      {
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd("LSSeq dofmap part %u exceeds the payload limit", part_id);
-         return 0;
-      }
-      size_t entries       = (size_t)sys->dof_num_entries;
-      size_t expected_size = entries * sizeof(int32_t);
-      void  *dof_data      = NULL;
-      if (!entries)
-      {
-         continue;
-      }
-      size_t max_entries = SIZE_MAX / sizeof(int);
-      if (max_entries > (size_t)INT_MAX)
-      {
-         max_entries = (size_t)INT_MAX;
-      }
+         return LSSEQ_BAD("LSSeq dofmap part %u exceeds the payload limit", part_id);
+      if (!LSSeqSliceSizeMatches(sys->dof_blob_size, sys->dof_num_entries,
+                                 sizeof(int32_t), seq->ls_id, part_id, "dofmap"))
+         return false;
+      size_t entries = (size_t)sys->dof_num_entries;
+      if (!entries) continue;
       if (entries > max_entries - *count_ptr)
-      {
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd("LSSeq local dofmap exceeds the supported entry count");
-         return 0;
-      }
-      if (!LSSeqReadPartBlobSlice(seq, part_id, 2, sys->dof_blob_offset, expected_size,
-                                  &dof_data) ||
+         return LSSEQ_BAD("LSSeq local dofmap exceeds the supported entry count");
+      void *dof_data = NULL;
+      if (!LSSeqReadPartSlot(seq, part_id, LSSEQ_BLOB_DOF, sys->dof_blob_offset,
+                             entries * sizeof(int32_t), &dof_data) ||
           !dof_data)
       {
          free(dof_data);
-         return 0;
+         return false;
       }
-      int *grown = realloc(*local_ptr, (*count_ptr + entries) * sizeof(int));
+      int *grown = (int *)realloc(*local_ptr, (*count_ptr + entries) * sizeof(int));
       if (!grown)
       {
          free(dof_data);
          hypredrv_AllocationFailure("Failed to allocate LSSeq dofmap buffer");
-         return 0;
+         return false;
       }
       memcpy(grown + *count_ptr, dof_data, entries * sizeof(int));
       *local_ptr = grown;
       *count_ptr += entries;
       free(dof_data);
    }
-   return 1;
+   return true;
 }
 
 int
 hypredrv_LSSeqReadDofmap(MPI_Comm comm, const char *filename, int ls_id,
                          IntArray **dofmap_ptr)
 {
-   LSSeqData seq      = {0};
-   int      *local    = NULL;
-   size_t    count    = 0;
-   int       local_ok = 1;
-   int       ok       = 0;
-
    if (!dofmap_ptr)
+      return (int)LSSEQ_FAIL(ERROR_INVALID_VAL,
+                             "Null dofmap pointer for LSSeqReadDofmap");
+   if (*dofmap_ptr) hypredrv_IntArrayDestroy(dofmap_ptr);
+   LSSeqData seq   = {0};
+   int      *local = NULL, has_dofmap = 0, root_has = 0;
+   size_t    count = 0;
+   bool      ok = false, local_ok = LSSeqDataLoad(filename, &seq);
+   has_dofmap = root_has = (seq.header.flags & LSSEQ_FLAG_HAS_DOFMAP) != 0;
+   MPI_Bcast(&root_has, 1, MPI_INT, 0, comm);
+   if (local_ok && root_has != has_dofmap)
+      local_ok = LSSEQ_BAD("Inconsistent LSSeq dofmap flag across ranks");
+   if (local_ok && has_dofmap)
    {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Null dofmap pointer for LSSeqReadDofmap");
-      return 0;
+      local_ok = (bool)(LSSeqPrepareRead(comm, &seq, ls_id) &&
+                        LSSeqGatherLocalDofmap(&seq, &local, &count));
    }
-
-   if (*dofmap_ptr) /* GCOVR_EXCL_BR_LINE */
-   {
-      hypredrv_IntArrayDestroy(dofmap_ptr);
-   }
-   *dofmap_ptr = NULL;
-
-   /* GCOVR_EXCL_BR_START */
-   local_ok = LSSeqDataLoad(filename, &seq);
-   if (local_ok && (seq.header.flags & LSSEQ_FLAG_HAS_DOFMAP)) /* GCOVR_EXCL_BR_STOP */
-   {
-      local_ok = LSSeqPrepareRead(comm, &seq, ls_id);
-   }
-
-   /* Agree on the local status before the no-dofmap early return and the
-    * collective build, so no rank is left waiting in a collective that a
-    * failed rank skipped. */
-   if (!LSSeqSynchronizeMPIStatus(comm, local_ok, ERROR_FILE_UNEXPECTED_ENTRY,
-                                  "LSSeq dofmap local decode failed"))
-   {
-      goto cleanup;
-   }
-
-   if (!(seq.header.flags & LSSEQ_FLAG_HAS_DOFMAP))
+   else if (local_ok)
    {
       *dofmap_ptr = hypredrv_IntArrayCreate(0);
-      LSSeqDataDestroy(&seq);
-      return (*dofmap_ptr != NULL);
+      local_ok    = (bool)(*dofmap_ptr != NULL);
    }
-
-   local_ok = LSSeqGatherLocalDofmap(&seq, &local, &count);
-
-   if (!LSSeqSynchronizeMPIStatus(comm, local_ok, ERROR_FILE_UNEXPECTED_ENTRY,
-                                  "LSSeq dofmap local decode failed"))
+   if (LSSeqSyncMPI(comm, local_ok, ERROR_FILE_UNEXPECTED_ENTRY,
+                    "LSSeq dofmap local decode failed"))
    {
-      goto cleanup;
+      if (!has_dofmap)
+      {
+         ok = true;
+      }
+      else
+      {
+         hypredrv_IntArrayBuild(comm, (int)count, local, dofmap_ptr);
+         ok = LSSeqSyncMPI(comm, (bool)(!hypredrv_ErrorCodeActive() && *dofmap_ptr),
+                           ERROR_UNKNOWN, "LSSeq dofmap collective import failed");
+      }
    }
-
-   hypredrv_IntArrayBuild(comm, (int)count, local, dofmap_ptr);
-   local_ok = (!hypredrv_ErrorCodeActive() && *dofmap_ptr != NULL);
-   /* GCOVR_EXCL_BR_START */
-   if (!LSSeqSynchronizeMPIStatus(comm, local_ok, ERROR_UNKNOWN,
-                                  "LSSeq dofmap collective import failed"))
-   /* GCOVR_EXCL_BR_STOP */
-   {
-      goto cleanup;
-   }
-
-   ok = 1;
-
-cleanup:
-   if (!ok && *dofmap_ptr) /* GCOVR_EXCL_BR_LINE */
-   {
-      hypredrv_IntArrayDestroy(dofmap_ptr);
-   }
+   if (!ok && *dofmap_ptr) hypredrv_IntArrayDestroy(dofmap_ptr);
    free(local);
    LSSeqDataDestroy(&seq);
-   return ok;
+   return (int)ok;
 }
 
 int
 hypredrv_LSSeqReadTimestepsWithIds(const char *filename, IntArray **timestep_ids,
                                    IntArray **timestep_starts)
 {
-   LSSeqData seq;
-   IntArray *ids    = NULL;
-   IntArray *starts = NULL;
-
    if (!timestep_starts)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Invalid output pointer for LSSeqReadTimesteps");
-      return 0;
-   }
+      return (int)LSSEQ_FAIL(ERROR_INVALID_VAL,
+                             "Invalid output pointer for LSSeqReadTimesteps");
+   if (timestep_ids && *timestep_ids) hypredrv_IntArrayDestroy(timestep_ids);
+   if (*timestep_starts) hypredrv_IntArrayDestroy(timestep_starts);
+   LSSeqData seq = {0};
+   if (!LSSeqDataLoad(filename, &seq)) return 0;
 
-   if (timestep_ids && *timestep_ids)
-   {
-      hypredrv_IntArrayDestroy(timestep_ids);
-   }
-
-   if (*timestep_starts)
-   {
-      hypredrv_IntArrayDestroy(timestep_starts);
-   }
-
-   if (!LSSeqDataLoad(filename, &seq))
-   {
-      return 0;
-   }
-
-   /* GCOVR_EXCL_BR_START */
-   if (!(seq.header.flags & LSSEQ_FLAG_HAS_TIMESTEPS) || seq.header.num_timesteps == 0)
-   /* GCOVR_EXCL_BR_STOP */
+   int ok = 0;
+   if (!(seq.header.flags & LSSEQ_FLAG_HAS_TIMESTEPS) || !seq.header.num_timesteps)
    {
       LSSeqDataDestroy(&seq);
       return 0;
    }
-
-   if (timestep_ids)
-   {
-      ids = hypredrv_IntArrayCreate((size_t)seq.header.num_timesteps);
-      if (!ids) /* GCOVR_EXCL_BR_LINE */
-      {
-         LSSeqDataDestroy(&seq);
-         hypredrv_AllocationFailure("Failed to allocate LSSeq timestep ids array");
-         return 0;
-      }
-   }
-
-   starts = hypredrv_IntArrayCreate((size_t)seq.header.num_timesteps);
-   if (!starts) /* GCOVR_EXCL_BR_LINE */
+   size_t    n      = (size_t)seq.header.num_timesteps;
+   IntArray *ids    = timestep_ids ? hypredrv_IntArrayCreate(n) : NULL;
+   IntArray *starts = (!timestep_ids || ids) ? hypredrv_IntArrayCreate(n) : NULL;
+   if (!starts)
    {
       hypredrv_IntArrayDestroy(&ids);
-      LSSeqDataDestroy(&seq);
-      hypredrv_AllocationFailure("Failed to allocate LSSeq timestep starts array");
-      return 0;
+      hypredrv_AllocationFailure("Failed to allocate LSSeq timestep arrays");
    }
-
-   for (uint32_t i = 0; i < seq.header.num_timesteps; i++)
+   else
    {
-      if (ids)
+      for (size_t i = 0; i < n; i++)
       {
-         ids->data[i] = seq.timesteps[i].timestep;
+         if (ids) ids->data[i] = seq.timesteps[i].timestep;
+         starts->data[i] = seq.timesteps[i].ls_start;
       }
-      starts->data[i] = seq.timesteps[i].ls_start;
+      if (timestep_ids) *timestep_ids = ids;
+      *timestep_starts = starts;
+      ok               = 1;
    }
-
-   if (timestep_ids)
-   {
-      *timestep_ids = ids;
-   }
-   *timestep_starts = starts;
    LSSeqDataDestroy(&seq);
-   return 1;
+   return ok;
 }

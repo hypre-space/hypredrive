@@ -26,7 +26,8 @@ cmake --build "$rust_build_dir" --target rust-test --parallel
 [`minimal.rs`](examples/minimal.rs) solves a two-row system with solution
 `[1, 1]`. [`laplacian.rs`](examples/laplacian.rs) assembles a distributed 3D
 seven-point Laplacian on a `10 × 10 × 10` grid by default and solves for two
-right-hand sides.
+right-hand sides. The first is the vector of row sums and the second is twice
+that vector, giving constant solutions of one and two.
 
 Every public `HYPREDRV_` function is bound: process-global calls live on
 `Runtime`, the rest on `HypreDrive`. Raw HYPRE handle APIs (`set_matrix`,

@@ -53,19 +53,8 @@ def _resolve_bigint_dtype() -> np.dtype:
     )
 
 
-def _resolve_real_dtype() -> np.dtype:
-    size = _core._hypre_real_size()
-    if size == 8:
-        return np.dtype(np.float64)
-    if size == 4:
-        return np.dtype(np.float32)
-    raise RuntimeError(
-        f"Unsupported HYPRE_Real size {size} reported by the native module"
-    )
-
-
 BIGINT_DTYPE: np.dtype = _resolve_bigint_dtype()
-REAL_DTYPE: np.dtype = _resolve_real_dtype()
+REAL_DTYPE: np.dtype = _core._hypre_real_dtype()
 
 
 def _as_bigint_array(arr: Any, name: str) -> np.ndarray:
@@ -651,19 +640,24 @@ class HypreDrive:
         self._set_space("set_near_null_space", values, num_components)
 
     def set_null_space(self, values: Any, num_components: Optional[int] = None) -> None:
-        """Provide exact null-space modes (same layout as :meth:`set_near_null_space`)."""
+        """Set exact modes in the same layout as :meth:`set_near_null_space`.
+
+        Pass ``None`` to clear the installed modes and disable projection.
+        """
         self._require_open()
-        self._set_space("set_null_space", values, num_components)
+        if values is None:
+            if num_components not in (None, 0):
+                raise ValueError("clearing the null space requires zero components")
+            self._core.set_null_space(0, 0, None)
+        else:
+            self._set_space("set_null_space", values, num_components)
 
     # ------------------------------------------------------------------
     # Raw HYPRE handles
     #
     # HYPRE_Matrix / HYPRE_Vector arguments are opaque pointers passed as
     # Python ints (the address of a HYPRE_IJMatrix / HYPRE_IJVector, e.g.
-    # ``ctypes.c_void_p.value``); ``None`` means NULL. Under
-    # ``linear_system.interface: struct`` or ``sstruct`` the handles are the
-    # Struct or SStruct objects instead, and the array conveniences of this
-    # class (row ranges, local lengths, value copies) do not apply. Lifetime follows the
+    # ``ctypes.c_void_p.value``); ``None`` means NULL. Lifetime follows the
     # HYPREDRV.h docs: the driver always runs in library mode, so
     # externally supplied handles are *borrowed* and must outlive their use
     # (destroy them after closing the driver). Handles returned by the

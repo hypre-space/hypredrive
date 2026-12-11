@@ -10,58 +10,138 @@
 #include "HYPRE_IJ_mv.h"
 #include "HYPRE_parcsr_mv.h"
 #include "_hypre_parcsr_mv.h"
-#include "_hypre_utilities.h" // for hypre_TAlloc, hypre_TMemcpy, hypre_TFree
+#include "_hypre_utilities.h"
 #include "internal/linsys.h"
 #include "internal/utils.h"
 #include "object.h"
 
 enum
 {
-   IJVECTOR_MAX_PART_NROWS = 200u * 1000u * 1000u,
+   IJVECTOR_MAX_PART_NROWS = 200u * 1000u * 1000u
 };
 
-static int
-IJVectorCallSucceeded(HYPRE_Int code)
+static hypre_Vector *
+ParVectorValidLocal(hypre_ParVector *par)
 {
-   if (code)
-   {
-      char message[HYPRE_MAX_MSG_LEN];
-      HYPRE_DescribeError(code, message);
-      hypredrv_ErrorCodeSet(ERROR_HYPRE_INTERNAL);
-      hypredrv_ErrorMsgAdd("Cannot access vector data: %s", message);
-      return 0;
-   }
-   return 1;
-}
-
-static hypre_ParVector *
-IJVectorReadInput(HYPRE_IJVector vec)
-{
-   void *object = NULL;
-   if (!IJVectorCallSucceeded(HYPRE_IJVectorGetObject(vec, &object))) return NULL;
-   hypre_ParVector *par   = (hypre_ParVector *)object;
-   hypre_Vector    *local = par ? hypre_ParVectorLocalVector(par) : NULL;
+   hypre_Vector *local = par ? hypre_ParVectorLocalVector(par) : NULL;
    if (!local || hypre_VectorSize(local) < 0 ||
        (hypre_VectorSize(local) > 0 && !hypre_VectorData(local)))
+      return NULL;
+   return local;
+}
+
+HYPRE_ParVector
+hypredrv_IJVectorParVector(HYPRE_IJVector vec)
+{
+   void *obj = NULL;
+   return (vec && HYPRE_IJVectorGetObject(vec, &obj) == 0) ? (HYPRE_ParVector)obj : NULL;
+}
+
+uint32_t
+hypredrv_IJVectorValidate(HYPRE_IJVector vec, bool single_comp, const char *label,
+                          HYPRE_ParVector *par_out)
+{
+   if (par_out) *par_out = NULL;
+   HYPRE_Int type = -1;
+   void     *obj  = NULL;
+   uint32_t  st =
+      hypredrv_RecordHypreError(label, HYPRE_IJVectorGetObjectType(vec, &type));
+   if (st) return st;
+   if (type != HYPRE_PARCSR)
+      return hypredrv_ErrorFail(ERROR_INVALID_VAL, "%s: vector must be a ParCSR IJVector",
+                                label);
+   st = hypredrv_RecordHypreError(label, HYPRE_IJVectorGetObject(vec, &obj));
+   if (st) return st;
+   hypre_ParVector *par   = (hypre_ParVector *)obj;
+   hypre_Vector    *local = ParVectorValidLocal(par);
+   HYPRE_Int        nvec  = local ? hypre_VectorNumVectors(local) : 0;
+   if (!local || (single_comp ? nvec != 1 : nvec < 1))
+      return hypredrv_ErrorFail(ERROR_INVALID_VAL, "%s: vector must be initialized%s",
+                                label, single_comp ? " and single-component" : "");
+   if (par_out) *par_out = (HYPRE_ParVector)par;
+   return ERROR_NONE;
+}
+
+bool
+hypredrv_IJVectorLayoutsMatch(HYPRE_IJVector a, HYPRE_IJVector b, const char *label)
+{
+   HYPRE_BigInt af = 0, al = -1, bf = 0, bl = -1;
+   if (hypredrv_RecordHypreError(label, HYPRE_IJVectorGetLocalRange(a, &af, &al)) ||
+       hypredrv_RecordHypreError(label, HYPRE_IJVectorGetLocalRange(b, &bf, &bl)))
+      return false;
+   hypre_ParVector *pa = (hypre_ParVector *)hypredrv_IJVectorParVector(a);
+   hypre_ParVector *pb = (hypre_ParVector *)hypredrv_IJVectorParVector(b);
+   if (pa && pb && af == bf && al == bl &&
+       hypre_ParVectorGlobalSize(pa) == hypre_ParVectorGlobalSize(pb) &&
+       hypre_ParVectorFirstIndex(pa) == hypre_ParVectorFirstIndex(pb) &&
+       hypre_ParVectorLastIndex(pa) == hypre_ParVectorLastIndex(pb) &&
+       hypre_VectorSize(hypre_ParVectorLocalVector(pa)) ==
+          hypre_VectorSize(hypre_ParVectorLocalVector(pb)) &&
+       hypre_ParVectorNumVectors(pa) == hypre_ParVectorNumVectors(pb))
+      return true;
+   hypredrv_ErrorFail(
+      ERROR_INVALID_VAL,
+      "%s: vector row ranges, global sizes, and component counts must match", label);
+   return false;
+}
+
+HYPRE_ParVector
+hypredrv_IJVectorRequireLocal(HYPRE_IJVector vec, const char *err_msg)
+{
+   void     *obj  = NULL;
+   HYPRE_Int code = vec ? HYPRE_IJVectorGetObject(vec, &obj) : 0;
+   if (code)
    {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Cannot access an uninitialized vector");
+      hypredrv_RecordHypreError("Cannot access vector data", code);
       return NULL;
    }
-   return par;
+   hypre_ParVector *par = (hypre_ParVector *)obj;
+   if (!ParVectorValidLocal(par))
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "%s",
+                         err_msg ? err_msg : "Cannot access an uninitialized vector");
+      return NULL;
+   }
+   return (HYPRE_ParVector)par;
+}
+
+HYPRE_Int
+hypredrv_IJVectorCreateParCSR(MPI_Comm comm, HYPRE_BigInt ilower, HYPRE_BigInt iupper,
+                              HYPRE_MemoryLocation location, HYPRE_IJVector *vec_ptr)
+{
+   HYPRE_Int code = HYPRE_IJVectorCreate(comm, ilower, iupper, vec_ptr);
+   if (!code) code = HYPRE_IJVectorSetObjectType(*vec_ptr, HYPRE_PARCSR);
+   if (!code) code = HYPRE_IJVectorInitialize_v2(*vec_ptr, location);
+   return code;
+}
+
+HYPRE_Int
+hypredrv_SyncDeviceStream(void)
+{
+#ifdef HYPRE_USING_GPU
+#if HYPRE_CHECK_MIN_VERSION(23300, 0)
+   return hypre_ForceSyncComputeStream();
+#elif HYPRE_CHECK_MIN_VERSION(22500, 0)
+   return hypre_ForceSyncComputeStream(hypre_handle());
+#elif HYPRE_CHECK_MIN_VERSION(22400, 0)
+   return hypre_SyncComputeStream(hypre_handle());
+#else
+   return hypre_SyncCudaDevice(hypre_handle());
+#endif
+#else
+   return 0;
+#endif
 }
 
 HYPRE_Complex *
 hypredrv_IJVectorData(HYPRE_IJVector vec, HYPRE_MemoryLocation location)
 {
-   hypre_ParVector *par = IJVectorReadInput(vec);
+   hypre_ParVector *par = (hypre_ParVector *)hypredrv_IJVectorRequireLocal(vec, NULL);
    if (!par) return NULL;
    if (location != HYPRE_MEMORY_UNDEFINED &&
-       !IJVectorCallSucceeded(hypre_ParVectorMigrate(par, location)))
-   {
+       hypredrv_RecordHypreError("Cannot access vector data",
+                                 hypre_ParVectorMigrate(par, location)))
       return NULL;
-   }
-   /* Migration replaces the local vector while preserving the ParVector. */
    return hypre_VectorData(hypre_ParVectorLocalVector(par));
 }
 
@@ -69,9 +149,10 @@ uint32_t
 hypredrv_LinearSystemGetSolutionValues(hypredrv_t *hypredrv, HYPRE_Complex **values,
                                        HYPRE_MemoryLocation *location)
 {
-   *values              = NULL;
-   *location            = HYPRE_MEMORY_UNDEFINED;
-   hypre_ParVector *par = IJVectorReadInput(hypredrv_VectorSlotIJ(&hypredrv->vec_x));
+   *values   = NULL;
+   *location = HYPRE_MEMORY_UNDEFINED;
+   hypre_ParVector *par =
+      (hypre_ParVector *)hypredrv_IJVectorRequireLocal(hypredrv->vec_x.handle, NULL);
    if (!par) return hypredrv_ErrorCodeGet();
    hypre_Vector *local = hypre_ParVectorLocalVector(par);
    *values             = hypre_VectorData(local);
@@ -83,224 +164,106 @@ uint32_t
 hypredrv_LinearSystemCopySolutionValues(hypredrv_t *hypredrv, HYPRE_BigInt count,
                                         HYPRE_Complex *values)
 {
-   hypre_ParVector *par = IJVectorReadInput(hypredrv_VectorSlotIJ(&hypredrv->vec_x));
+   hypre_ParVector *par =
+      (hypre_ParVector *)hypredrv_IJVectorRequireLocal(hypredrv->vec_x.handle, NULL);
    if (!par) return hypredrv_ErrorCodeGet();
    hypre_Vector *local = hypre_ParVectorLocalVector(par);
    if (count > hypre_VectorSize(local))
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Copy count exceeds the local solution length");
-      return hypredrv_ErrorCodeGet();
-   }
+      return hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                                "Copy count exceeds the local solution length");
    if (count)
    {
 #ifdef HYPRE_USING_GPU
       if (hypre_GetActualMemLocation(hypre_VectorMemoryLocation(local)) !=
-          hypre_MEMORY_HOST)
-      {
-#if HYPRE_CHECK_MIN_VERSION(23300, 0)
-         if (!IJVectorCallSucceeded(hypre_ForceSyncComputeStream()))
-            return hypredrv_ErrorCodeGet();
-#elif HYPRE_CHECK_MIN_VERSION(22500, 0)
-         if (!IJVectorCallSucceeded(hypre_ForceSyncComputeStream(hypre_handle())))
-            return hypredrv_ErrorCodeGet();
-#elif HYPRE_CHECK_MIN_VERSION(22400, 0)
-         if (!IJVectorCallSucceeded(hypre_SyncComputeStream(hypre_handle())))
-            return hypredrv_ErrorCodeGet();
-#else
-         if (!IJVectorCallSucceeded(hypre_SyncCudaDevice(hypre_handle())))
-            return hypredrv_ErrorCodeGet();
-#endif
-      }
+             hypre_MEMORY_HOST &&
+          hypredrv_RecordHypreError("Cannot access vector data",
+                                    hypredrv_SyncDeviceStream()))
+         return hypredrv_ErrorCodeGet();
 #endif
       hypre_TMemcpy(values, hypre_VectorData(local), HYPRE_Complex, count,
                     HYPRE_MEMORY_HOST, hypre_VectorMemoryLocation(local));
-      IJVectorCallSucceeded(HYPRE_GetError());
+      hypredrv_RecordHypreError("Cannot access vector data", HYPRE_GetError());
    }
    return hypredrv_ErrorCodeGet();
 }
 
-static int
-IJVectorValidateHeader(const uint64_t *header, const char *filename)
+static bool
+IJVectorMetaValid(uint64_t nrows, uint64_t value_size, const char *label)
 {
-   /* LCOV_EXCL_START */
-   if (!header)
-   {
-      hypredrv_ErrorCodeSet(ERROR_INVALID_VAL);
-      hypredrv_ErrorMsgAdd("Null vector part header");
-      return 0;
-   }
-   /* LCOV_EXCL_STOP */
-
-   if (header[5] > (uint64_t)IJVECTOR_MAX_PART_NROWS)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Vector row count exceeds per-part limit in %s (%llu rows)",
-                           filename ? filename : "(unknown)",
-                           (unsigned long long)header[5]);
-      return 0;
-   }
-   /* Per-part row cap is far below SIZE_MAX/sizeof(coeff); keep overflow guard for
-    * hypothetical builds without the cap, but do not count it toward coverage. */
-#ifdef HYPRE_COMPLEX
-   /* LCOV_EXCL_START */
-   if (header[5] > (uint64_t)SIZE_MAX / sizeof(HYPRE_Complex) ||
-       header[5] > (uint64_t)SIZE_MAX / sizeof(double))
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Vector part sizes overflow allocation bounds in %s",
-                           filename ? filename : "(unknown)");
-      return 0;
-   }
-   /* LCOV_EXCL_STOP */
-#else
-   /* LCOV_EXCL_START */
-   if (header[5] > (uint64_t)SIZE_MAX / sizeof(double))
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Vector part sizes overflow allocation bounds in %s",
-                           filename ? filename : "(unknown)");
-      return 0;
-   }
-   /* LCOV_EXCL_STOP */
-#endif
-
-   return 1;
-}
-
-/* Rank-collective agreement point: returns nonzero only when every rank in
- * `comm` is still error-free, so a per-rank failure cannot leave peers blocked
- * in the collective calls that follow. */
-static int
-IJVectorAllRanksOk(MPI_Comm comm)
-{
-   int local_ok = hypredrv_ErrorCodeActive() ? 0 : 1;
-
-   MPI_Allreduce(MPI_IN_PLACE, &local_ok, 1, MPI_INT, MPI_MIN, comm);
-
-   return local_ok;
-}
-
-/*-----------------------------------------------------------------------------
- * Source-driven IJ vector builder
- *
- * Parts come from a hypredrv_IJVectorPartSource one at a time: a metadata pass
- * sizes the local row range, then a values pass validates/widens each part's
- * values (in place when widths match) and inserts them at the part's
- * concatenation offset, through device staging buffers for device vectors.
- * Collective over `comm`.
- *-----------------------------------------------------------------------------*/
-
-static int
-IJVectorSourceLoad(const hypredrv_IJVectorPartSource *src, uint32_t p, int want_values,
-                   hypredrv_IJVectorMemPart *part)
-{
-   if (src->load(src->ctx, p, want_values, part))
-   {
-      return 1;
-   }
-   if (!hypredrv_ErrorCodeActive())
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Could not load vector part %u", (unsigned)p);
-   }
-   return 0;
+   if (nrows <= (uint64_t)IJVECTOR_MAX_PART_NROWS &&
+       (value_size == sizeof(float) || value_size == sizeof(double)))
+      return true;
+   hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY, "Invalid vector part metadata in %s",
+                      label ? label : "(unknown)");
+   return false;
 }
 
 typedef struct
 {
-   HYPRE_BigInt  *indices;
-   HYPRE_Complex *wide;
-   HYPRE_BigInt  *d_indices;
+   HYPRE_BigInt  *indices, *d_indices;
    HYPRE_Complex *d_vals;
 } IJVectorSourceBuffers;
 
 static void
-IJVectorSourceScanMetadata(const hypredrv_IJVectorPartSource *src, uint64_t *nrows_sum,
-                           uint64_t *nrows_max)
+IJVectorSourceInsertPart(HYPRE_IJVector vec, HYPRE_MemoryLocation memloc,
+                         hypredrv_IJVectorMemPart *part, HYPRE_BigInt ilower,
+                         uint64_t row, IJVectorSourceBuffers *buf)
 {
-   for (uint32_t p = 0; p < src->nparts; p++)
-   {
-      hypredrv_IJVectorMemPart meta = {0};
-      if (!IJVectorSourceLoad(src, p, 0, &meta))
-      {
-         break;
-      }
-      if ((meta.value_size != sizeof(float) && meta.value_size != sizeof(double)) ||
-          meta.nrows > (uint64_t)IJVECTOR_MAX_PART_NROWS)
-      {
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd("Invalid vector part metadata in %s",
-                              meta.label ? meta.label : "(unknown)");
-         break;
-      }
-      *nrows_sum += meta.nrows;
-      *nrows_max = (meta.nrows > *nrows_max) ? meta.nrows : *nrows_max;
-   }
-}
-
-/* Widens one part's values and inserts them at its concatenation offset. */
-static int
-IJVectorSourceInsertPart(HYPRE_IJVector vec, HYPRE_MemoryLocation memory_location,
-                         const hypredrv_IJVectorMemPart *part, HYPRE_BigInt ilower,
-                         uint64_t row, IJVectorSourceBuffers *buffers)
-{
-   HYPRE_Complex *vals = buffers->wide;
-#if !defined(HYPRE_COMPLEX)
-   if (part->value_size == sizeof(HYPRE_Complex))
-   {
-      vals = (HYPRE_Complex *)part->vals;
-   }
-#endif
-   if (!hypredrv_ConvertCoefficients(part->vals, part->value_size, part->nrows, vals,
-                                     "vector", part->label))
-   {
-      return 0;
-   }
+   if (!hypredrv_ConvertCoefficients(&part->vals, part->value_size, part->nrows, "vector",
+                                     part->label))
+      return;
    for (uint64_t i = 0; i < part->nrows; i++)
-   {
-      buffers->indices[i] = ilower + (HYPRE_BigInt)(row + i);
-   }
+      buf->indices[i] = ilower + (HYPRE_BigInt)(row + i);
 
-   HYPRE_BigInt  *set_indices = buffers->indices;
-   HYPRE_Complex *set_vals    = vals;
+   HYPRE_BigInt  *set_idx  = buf->indices;
+   HYPRE_Complex *set_vals = (HYPRE_Complex *)part->vals;
 #ifdef HYPRE_USING_GPU
-   /* GCOVR_EXCL_START */
-   if (memory_location == HYPRE_MEMORY_DEVICE)
+   if (memloc == HYPRE_MEMORY_DEVICE)
    {
-      hypre_TMemcpy(buffers->d_indices, buffers->indices, HYPRE_BigInt, part->nrows,
+      hypre_TMemcpy(buf->d_indices, buf->indices, HYPRE_BigInt, part->nrows,
                     HYPRE_MEMORY_DEVICE, HYPRE_MEMORY_HOST);
-      hypre_TMemcpy(buffers->d_vals, vals, HYPRE_Complex, part->nrows,
+      hypre_TMemcpy(buf->d_vals, set_vals, HYPRE_Complex, part->nrows,
                     HYPRE_MEMORY_DEVICE, HYPRE_MEMORY_HOST);
-      set_indices = buffers->d_indices;
-      set_vals    = buffers->d_vals;
+      set_idx  = buf->d_indices;
+      set_vals = buf->d_vals;
    }
-   /* GCOVR_EXCL_STOP */
 #else
-   (void)memory_location;
+   (void)memloc;
 #endif
-   HYPRE_IJVectorSetValues(vec, (HYPRE_Int)part->nrows, set_indices, set_vals);
-   return 1;
+   hypredrv_RecordHypreError(
+      "Set vector part values",
+      HYPRE_IJVectorSetValues(vec, (HYPRE_Int)part->nrows, set_idx, set_vals));
 }
 
 static void
-IJVectorSourceBuffersCreate(uint64_t nrows_max, HYPRE_MemoryLocation memory_location,
-                            IJVectorSourceBuffers *buffers)
+IJVectorSourceReadValues(const hypredrv_IJVectorPartSource *src,
+                         const hypredrv_IJVectorMemPart *parts, HYPRE_IJVector vec,
+                         HYPRE_BigInt ilower, HYPRE_MemoryLocation memory_location,
+                         IJVectorSourceBuffers *buf)
 {
-   buffers->indices = (HYPRE_BigInt *)hypredrv_Calloc(
-      (size_t)nrows_max, sizeof(HYPRE_BigInt), "vector indices");
-   buffers->wide = (HYPRE_Complex *)hypredrv_Calloc(
-      (size_t)nrows_max, sizeof(HYPRE_Complex), "vector values");
-#ifdef HYPRE_USING_GPU
-   if (memory_location == HYPRE_MEMORY_DEVICE)
+   uint64_t row = 0;
+   for (uint32_t p = 0; p < src->nparts && !hypredrv_ErrorCodeActive(); p++)
    {
-      buffers->d_indices = hypre_TAlloc(HYPRE_BigInt, nrows_max, memory_location);
-      buffers->d_vals    = hypre_TAlloc(HYPRE_Complex, nrows_max, memory_location);
+      hypredrv_IJVectorMemPart part = {0};
+      if (!hypredrv_PartLoadCheck(src->load(src->ctx, p, 1, &part), "vector", p))
+      {
+         free(part.vals);
+         continue;
+      }
+      if (part.nrows != parts[p].nrows || part.value_size != parts[p].value_size ||
+          (part.nrows && !part.vals))
+      {
+         hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY,
+                            "Vector part changed between read passes in %s",
+                            (part.label) ? part.label : "(unknown)");
+      }
+      else if (part.nrows)
+      {
+         IJVectorSourceInsertPart(vec, memory_location, &part, ilower, row, buf);
+         row += part.nrows;
+      }
+      free(part.vals);
    }
-#endif
-#ifndef HYPRE_USING_GPU
-   (void)memory_location;
-#endif
 }
 
 void
@@ -309,149 +272,78 @@ hypredrv_IJVectorBuildFromSource(MPI_Comm comm, const hypredrv_IJVectorPartSourc
                                  HYPRE_IJVector      *vec_ptr)
 {
    const uint32_t        nparts    = src->nparts;
-   uint64_t              nrows_sum = 0, nrows_max = 0, nrows_offset = 0, row = 0;
+   uint64_t              nrows_sum = 0, nrows_max = 0;
    HYPRE_BigInt          ilower = 0, iupper = 0;
-   HYPRE_IJVector        vec     = NULL;
-   IJVectorSourceBuffers buffers = {0};
+   HYPRE_IJVector        vec = NULL;
+   IJVectorSourceBuffers buf = {0};
 
-   *vec_ptr = NULL;
-
-   /* 1) Metadata: validate every part and size the local row range. */
-   IJVectorSourceScanMetadata(src, &nrows_sum, &nrows_max);
-   if (!hypredrv_ErrorCodeActive() && nrows_max > 0)
+   *vec_ptr                        = NULL;
+   hypredrv_IJVectorMemPart *parts = (hypredrv_IJVectorMemPart *)hypredrv_Calloc(
+      nparts, sizeof(*parts), "vector part metadata");
+   for (uint32_t p = 0; parts && p < nparts; p++)
    {
-      IJVectorSourceBuffersCreate(nrows_max, memory_location, &buffers);
-   }
-   if (!IJVectorAllRanksOk(comm))
-   {
-      goto cleanup;
-   }
-
-   MPI_Scan(&nrows_sum, &nrows_offset, 1, MPI_UINT64_T, MPI_SUM, comm);
-   ilower = (HYPRE_BigInt)(nrows_offset - nrows_sum);
-   iupper = (HYPRE_BigInt)(ilower + (HYPRE_BigInt)nrows_sum - 1);
-   HYPRE_IJVectorCreate(comm, ilower, iupper, &vec);
-   HYPRE_IJVectorSetObjectType(vec, HYPRE_PARCSR);
-   HYPRE_IJVectorInitialize_v2(vec, memory_location);
-
-   /* 2) Values: explicit indices keep each part at its concatenation offset. */
-   for (uint32_t p = 0; p < nparts && !hypredrv_ErrorCodeActive(); p++)
-   {
-      hypredrv_IJVectorMemPart part = {0};
-
-      if (!IJVectorSourceLoad(src, p, 1, &part))
-      {
-         free(part.vals);
+      if (!hypredrv_PartLoadCheck(src->load(src->ctx, p, 0, &parts[p]), "vector", p) ||
+          !IJVectorMetaValid(parts[p].nrows, parts[p].value_size, parts[p].label))
          break;
-      }
-      if (part.nrows > nrows_max || row > nrows_sum - part.nrows)
-      {
-         hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-         hypredrv_ErrorMsgAdd("Vector part rows exceed the pre-scanned local range at %s",
-                              part.label ? part.label : "(unknown)");
-         free(part.vals);
-         break;
-      }
-      if (part.nrows == 0)
-      {
-         free(part.vals);
-         continue;
-      }
-      if (!IJVectorSourceInsertPart(vec, memory_location, &part, ilower, row, &buffers))
-      {
-         free(part.vals);
-         break;
-      }
-      row += part.nrows;
-      free(part.vals);
+      nrows_sum += parts[p].nrows;
+      if (parts[p].nrows > nrows_max) nrows_max = parts[p].nrows;
    }
-   if (!IJVectorAllRanksOk(comm))
-   {
-      goto cleanup;
-   }
+   if (!hypredrv_PartRowRange(comm, nrows_sum, &ilower, &iupper)) goto cleanup;
 
-   HYPRE_IJVectorAssemble(vec);
+   if (nrows_max > 0)
+   {
+      buf.indices = (HYPRE_BigInt *)hypredrv_Calloc(
+         (size_t)nrows_max, sizeof(HYPRE_BigInt), "vector indices");
+#ifdef HYPRE_USING_GPU
+      if (memory_location == HYPRE_MEMORY_DEVICE)
+      {
+         buf.d_indices = hypre_TAlloc(HYPRE_BigInt, nrows_max, memory_location);
+         buf.d_vals    = hypre_TAlloc(HYPRE_Complex, nrows_max, memory_location);
+         if (!buf.d_indices || !buf.d_vals)
+            hypredrv_AllocationFailure("Could not allocate device vector part buffers");
+      }
+#endif
+   }
+   if (hypredrv_DistributedErrorStateSync(comm)) goto cleanup;
+
+   hypredrv_RecordHypreError(
+      "Initialize multipart vector",
+      hypredrv_IJVectorCreateParCSR(comm, ilower, iupper, memory_location, &vec));
+
+   IJVectorSourceReadValues(src, parts, vec, ilower, memory_location, &buf);
+   if (hypredrv_DistributedErrorStateSync(comm)) goto cleanup;
+
+   hypredrv_RecordHypreError("Assemble multipart vector", HYPRE_IJVectorAssemble(vec));
+   if (hypredrv_DistributedErrorStateSync(comm)) goto cleanup;
    *vec_ptr = vec;
    vec      = NULL;
 
 cleanup:
+   free(parts);
 #ifdef HYPRE_USING_GPU
-   hypre_TFree(buffers.d_indices, memory_location);
-   hypre_TFree(buffers.d_vals, memory_location);
+   hypre_TFree(buf.d_indices, memory_location);
+   hypre_TFree(buf.d_vals, memory_location);
 #endif
-   if (vec)
-   {
-      HYPRE_IJVectorDestroy(vec);
-   }
-   free(buffers.indices);
-   free(buffers.wide);
+   if (vec) HYPRE_IJVectorDestroy(vec);
+   free(buf.indices);
 }
-
-/*-----------------------------------------------------------------------------
- * Multipart binary files: "<prefix>.<partid:05d>.bin" = 8-word header, values.
- *-----------------------------------------------------------------------------*/
-
-typedef struct
-{
-   const char *prefixname;
-   uint64_t    first_part;
-   char        filename[1024];
-} IJVectorFileSource;
 
 static int
 IJVectorFileLoad(void *ctx, uint32_t p, int want_values, hypredrv_IJVectorMemPart *part)
 {
-   IJVectorFileSource *fs = (IJVectorFileSource *)ctx;
+   hypredrv_PartFiles *files = (hypredrv_PartFiles *)ctx;
    uint64_t            header[8];
-   FILE               *fp = NULL;
-   int                 ok = 0;
-
-   snprintf(fs->filename, sizeof(fs->filename), "%s.%05d.bin", fs->prefixname,
-            (int)(fs->first_part + p));
-   fp = fopen(fs->filename, "rb");
-   if (!fp)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
-      hypredrv_ErrorMsgAddInvalidFilename(fs->filename);
-      return 0;
-   }
-   if (fread(header, sizeof(uint64_t), 8, fp) != 8)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Could not read header from %s", fs->filename);
-   }
-   else if (IJVectorValidateHeader(header, fs->filename))
-   {
-      part->nrows      = header[5];
-      part->value_size = header[1];
-      part->label      = fs->filename;
-      ok               = 1;
-      if (want_values && part->nrows > 0)
-      {
-         if (part->value_size != sizeof(float) && part->value_size != sizeof(double))
-         {
-            hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-            hypredrv_ErrorMsgAdd("Invalid coefficient data type size %lld at %s",
-                                 (long long)part->value_size, fs->filename);
-            ok = 0;
-         }
-         else
-         {
-            part->vals = malloc((size_t)part->nrows * (size_t)part->value_size);
-            if (!part->vals || fread(part->vals, (size_t)part->value_size,
-                                     (size_t)part->nrows, fp) != part->nrows)
-            {
-               hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-               hypredrv_ErrorMsgAdd("Could not read coefficients from %s", fs->filename);
-               free(part->vals);
-               part->vals = NULL;
-               ok         = 0;
-            }
-         }
-      }
-   }
+   FILE               *fp = hypredrv_PartFileOpen(files, p, header, 8);
+   if (!fp) return 0;
+   part->nrows      = header[5];
+   part->value_size = header[1];
+   part->label      = files->filename;
+   bool ok          = IJVectorMetaValid(part->nrows, part->value_size, files->filename);
+   if (ok && want_values)
+      ok = (bool)(hypredrv_PartFileRead(fp, part->nrows, part->value_size, &part->vals,
+                                        "coefficients", files->filename) != 0);
    fclose(fp);
-   return ok;
+   return (int)ok;
 }
 
 void
@@ -460,27 +352,10 @@ hypredrv_IJVectorReadMultipartBinary(const char *prefixname, MPI_Comm comm,
                                      HYPRE_MemoryLocation memory_location,
                                      HYPRE_IJVector      *vec_ptr)
 {
-   int                nprocs = 0, myid = 0;
-   uint64_t           local_nparts = 0;
-   IJVectorFileSource fs           = {prefixname, 0, {0}};
-
-   *vec_ptr = NULL;
-   MPI_Comm_size(comm, &nprocs);
-   MPI_Comm_rank(comm, &myid);
-   hypredrv_MultipartRange(g_nparts, nprocs, myid, &fs.first_part, &local_nparts);
-   if (g_nparts < (size_t)nprocs)
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid number of parts!");
-      return;
-   }
-   if (!hypredrv_BinaryPathPrefixIsSafe(prefixname))
-   {
-      hypredrv_ErrorCodeSet(ERROR_FILE_UNEXPECTED_ENTRY);
-      hypredrv_ErrorMsgAdd("Invalid vector data path prefix");
-      return;
-   }
-
-   hypredrv_IJVectorPartSource src = {&fs, (uint32_t)local_nparts, IJVectorFileLoad};
+   hypredrv_PartFiles files = {0};
+   uint32_t           local = hypredrv_PartFilesInit(&files, comm, prefixname, g_nparts);
+   *vec_ptr                 = NULL;
+   if (!local) return;
+   hypredrv_IJVectorPartSource src = {&files, local, IJVectorFileLoad};
    hypredrv_IJVectorBuildFromSource(comm, &src, memory_location, vec_ptr);
 }

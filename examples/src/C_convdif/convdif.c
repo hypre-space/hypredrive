@@ -6,12 +6,11 @@
  ******************************************************************************/
 
 #include <math.h> // fabs
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include "../common/example_mpi.h"
 #include "HYPREDRV.h"
 #include "HYPREDRV_utils.h"
 
@@ -82,7 +81,7 @@
  *   makes it a compact showcase for preconditioners tailored to convection-
  *   dominated problems (AMG with approximate ideal restriction, ILU).
  *
- *   Usage: ${MPIEXEC_COMMAND} <np> ./convdif [options]
+ *   Usage: mpiexec -n <np> ./convdif [options]
  *==========================================================================*/
 
 /*--------------------------------------------------------------------------
@@ -169,7 +168,7 @@ int
 PrintUsage(void)
 {
    printf("\n");
-   printf("Usage: ${MPIEXEC_COMMAND} <np> ./convdif [options]\n");
+   printf("Usage: mpiexec -n <np> ./convdif [options]\n");
    printf("\n");
    printf("Options:\n");
    printf(
@@ -187,7 +186,7 @@ PrintUsage(void)
    printf("  -nt <n>            : Number of time steps (10)\n");
    printf("  -dt <val>          : Initial time step size (0.1)\n");
    printf("  -dtg|--dt-growth <val> : Time step growth factor (1.5)\n");
-   printf("  -vis [<m>]         : Write the solution in VTK format (1)\n");
+   printf("  -vis [<m>]         : VTK output (default: off, bare -vis: final state)\n");
    printf("                          1: final state only\n");
    printf("                          2: every time step (time series .pvd)\n");
    printf("  -v|--verbose <n>   : Verbosity bitset (3)\n");
@@ -198,15 +197,6 @@ PrintUsage(void)
    printf("\n");
 
    return 0;
-}
-
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
 }
 
 /*--------------------------------------------------------------------------
@@ -362,16 +352,11 @@ ParseArguments(int argc, char *argv[], ProblemParams *params, int myid, int num_
    }
 
    /* Verify processor grid matches total number of processes */
-   if (params->P[0] * params->P[1] * params->P[2] != num_procs)
+   if (!GridMatchesCommSize(params->P, 3, num_procs))
    {
       if (!myid)
-      {
-         printf("Error: Number of processes (%d) must match processor grid dimensions "
-                "(%lld x %lld x %lld = %lld)\n",
-                num_procs, (long long)params->P[0], (long long)params->P[1],
-                (long long)params->P[2],
-                (long long)(params->P[0] * params->P[1] * params->P[2]));
-      }
+         printf("Error: processor grid must match the number of MPI ranks (%d)\n",
+                num_procs);
       return 1;
    }
 
@@ -432,7 +417,7 @@ main(int argc, char *argv[])
    HYPRE_Real     time = 0.0, dt;
 
    /* Initialize MPI */
-   MPI_Init(&argc, &argv);
+   InitAssemblyMPI(&argc, &argv);
    MPI_Comm_rank(comm, &myid);
    MPI_Comm_size(comm, &num_procs);
 
@@ -507,17 +492,18 @@ main(int argc, char *argv[])
              (int)params.N[1], (int)params.N[2]);
       printf("Processor topology:   %d x %d x %d\n", (int)params.P[0], (int)params.P[1],
              (int)params.P[2]);
-      printf("Domain sizes:         %.2f x %.2f x %.2f\n", params.dom[0], params.dom[1],
-             params.dom[2]);
-      printf("Diffusion coeff:      %.2e\n", params.kappa);
-      printf("Peak axial velocity:  %.2e\n", params.umax);
-      printf("Peak swirl velocity:  %.2e\n", params.wmax);
+      printf("Domain sizes:         %.2f x %.2f x %.2f\n", (double)params.dom[0],
+             (double)params.dom[1], (double)params.dom[2]);
+      printf("Diffusion coeff:      %.2e\n", (double)params.kappa);
+      printf("Peak axial velocity:  %.2e\n", (double)params.umax);
+      printf("Peak swirl velocity:  %.2e\n", (double)params.wmax);
       printf("Cell Peclet number:   %.2e\n",
-             params.umax * mesh->hsizes[0] / params.kappa);
-      printf("Initial CFL number:   %.2e\n", params.umax * params.dt0 / mesh->hsizes[0]);
+             (double)(params.umax * mesh->hsizes[0] / params.kappa));
+      printf("Initial CFL number:   %.2e\n",
+             (double)(params.umax * params.dt0 / mesh->hsizes[0]));
       printf("Time steps:           %d\n", (int)params.nt);
-      printf("Initial step size:    %.2e\n", params.dt0);
-      printf("Step growth factor:   %.2f\n", params.dt_growth);
+      printf("Initial step size:    %.2e\n", (double)params.dt0);
+      printf("Step growth factor:   %.2f\n", (double)params.dt_growth);
       printf("Visualization:        %s\n", params.visualize ? "true" : "false");
       printf("Verbosity level:      0x%llx\n", (long long)params.verbose);
       printf("=====================================================\n\n");
@@ -591,17 +577,21 @@ main(int argc, char *argv[])
             local[1] = (c[i] > local[1]) ? c[i] : local[1];
             local[2] += c[i] * cell_volume;
          }
-         MPI_Allreduce(&local[0], &global[0], 1, MPI_DOUBLE, MPI_MIN, mesh->cart_comm);
-         MPI_Allreduce(&local[1], &global[1], 1, MPI_DOUBLE, MPI_MAX, mesh->cart_comm);
-         MPI_Allreduce(&local[2], &global[2], 1, MPI_DOUBLE, MPI_SUM, mesh->cart_comm);
+         MPI_Allreduce(&local[0], &global[0], 1, HYPRE_MPI_REAL, MPI_MIN,
+                       mesh->cart_comm);
+         MPI_Allreduce(&local[1], &global[1], 1, HYPRE_MPI_REAL, MPI_MAX,
+                       mesh->cart_comm);
+         MPI_Allreduce(&local[2], &global[2], 1, HYPRE_MPI_REAL, MPI_SUM,
+                       mesh->cart_comm);
          HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverGetNumIter(hypredrv, &num_iterations));
 
          if (!myid)
          {
             printf("Time step: %3d | Time: %.4e | dt: %.4e | CFL: %8.2f | Lin: %3d | "
                    "min(c)=%9.2e max(c)=%9.2e mass=%.6e\n",
-                   (int)t_step + 1, time, dt, params.umax * dt / mesh->hsizes[0],
-                   num_iterations, global[0], global[1], global[2]);
+                   (int)t_step + 1, (double)time, (double)dt,
+                   (double)(params.umax * dt / mesh->hsizes[0]), num_iterations,
+                   (double)global[0], (double)global[1], (double)global[2]);
          }
       }
 
@@ -669,24 +659,6 @@ main(int argc, char *argv[])
  *   - gdims:   global grid dimensions
  *   - pstarts: block partition prefixed sums for each dimension
  *--------------------------------------------------------------------------*/
-static inline HYPRE_BigInt
-grid2idx(const HYPRE_BigInt gcoords[3], const HYPRE_Int bcoords[3],
-         const HYPRE_Int gdims[3], HYPRE_BigInt **pstarts)
-{
-   /* Blocks are numbered in MPI Cartesian rank order (row-major, z fastest) so
-    * that each rank's row range is ascending with rank, as required by hypre */
-   return pstarts[0][bcoords[0]] * gdims[1] * gdims[2] +
-          pstarts[1][bcoords[1]] * gdims[2] *
-             (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) +
-          pstarts[2][bcoords[2]] * (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) *
-             (pstarts[1][bcoords[1] + 1] - pstarts[1][bcoords[1]]) +
-          ((gcoords[2] - pstarts[2][bcoords[2]]) *
-              (pstarts[1][bcoords[1] + 1] - pstarts[1][bcoords[1]]) +
-           (gcoords[1] - pstarts[1][bcoords[1]])) *
-             (pstarts[0][bcoords[0] + 1] - pstarts[0][bcoords[0]]) +
-          (gcoords[0] - pstarts[0][bcoords[0]]);
-}
-
 /*--------------------------------------------------------------------------
  * Create mesh partition information
  *--------------------------------------------------------------------------*/
@@ -742,9 +714,9 @@ CreateDistMesh(MPI_Comm comm, ProblemParams *params, DistMesh **mesh_ptr)
    HYPRE_BigInt gcoords[3] = {mesh->pstarts[0][mesh->coords[0]],
                               mesh->pstarts[1][mesh->coords[1]],
                               mesh->pstarts[2][mesh->coords[2]]};
-   mesh->ilower            = grid2idx(gcoords, mesh->coords, mesh->gdims, mesh->pstarts);
-   mesh->local_size        = mesh->nlocal[0] * mesh->nlocal[1] * mesh->nlocal[2];
-   mesh->iupper            = mesh->ilower + mesh->local_size - 1;
+   mesh->ilower     = Grid2Idx3D(gcoords, mesh->coords, mesh->gdims, mesh->pstarts);
+   mesh->local_size = mesh->nlocal[0] * mesh->nlocal[1] * mesh->nlocal[2];
+   mesh->iupper     = mesh->ilower + mesh->local_size - 1;
 
    /* Set output pointer */
    *mesh_ptr = mesh;
@@ -858,9 +830,8 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
    /* Set matrix coefficients and vector values. Every cell writes only its own
     * row, so the z-slabs can be processed independently by different threads */
 #ifdef _OPENMP
-#pragma omp parallel for
+#pragma omp parallel
 #endif
-   for (HYPRE_BigInt gz = pstarts[2][p[2]]; gz < pstarts[2][p[2] + 1]; gz++)
    {
       /* One x-line of rows is handed to hypre per call */
       HYPRE_Int    *line_ncols = (HYPRE_Int *)malloc((size_t)n[0] * sizeof(HYPRE_Int));
@@ -870,163 +841,169 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
          (HYPRE_BigInt *)malloc((size_t)n[0] * 7 * sizeof(HYPRE_BigInt));
       HYPRE_Real *line_vals = (HYPRE_Real *)malloc((size_t)n[0] * 7 * sizeof(HYPRE_Real));
       HYPRE_Real *line_rhs  = (HYPRE_Real *)malloc((size_t)n[0] * sizeof(HYPRE_Real));
-      HYPRE_Real *line_x0   = (HYPRE_Real *)malloc((size_t)n[0] * sizeof(HYPRE_Real));
+      if (!line_ncols || !line_rows || !line_cols || !line_vals || !line_rhs)
+         MPI_Abort(mesh->cart_comm, 1);
 
-      const HYPRE_Real z = ((HYPRE_Real)gz + 0.5) * hz;
-
-      /* Stream function at the two z-faces bounding this slab */
-      const HYPRE_Real Gz_lo = SwirlShape((HYPRE_Real)gz * hz, params->dom[2]);
-      const HYPRE_Real Gz_hi = SwirlShape((HYPRE_Real)(gz + 1) * hz, params->dom[2]);
-
-      for (HYPRE_BigInt gy = pstarts[1][p[1]]; gy < pstarts[1][p[1] + 1]; gy++)
+#ifdef _OPENMP
+#pragma omp for
+#endif
+      for (HYPRE_BigInt gz = pstarts[2][p[2]]; gz < pstarts[2][p[2] + 1]; gz++)
       {
-         const HYPRE_Real y = ((HYPRE_Real)gy + 0.5) * hy;
+         const HYPRE_Real z = ((HYPRE_Real)gz + 0.5) * hz;
 
-         /* Axial mass flux through both x-faces of this row of cells */
-         const HYPRE_Real Cf =
-            AxialVelocity(y, z, params->dom[1], params->dom[2], params->umax) * Ax;
-         const HYPRE_Real Cf_pos = (Cf > 0.0) ? Cf : 0.0;
-         const HYPRE_Real Cf_neg = (Cf < 0.0) ? -Cf : 0.0;
+         /* Stream function at the two z-faces bounding this slab */
+         const HYPRE_Real Gz_lo = SwirlShape((HYPRE_Real)gz * hz, params->dom[2]);
+         const HYPRE_Real Gz_hi = SwirlShape((HYPRE_Real)(gz + 1) * hz, params->dom[2]);
 
-         /* Transverse mass fluxes from the cross-plane stream function. They
-          * vanish on the walls because the shape function does */
-         const HYPRE_Real Gy_lo = SwirlShape((HYPRE_Real)gy * hy, params->dom[1]);
-         const HYPRE_Real Gy_hi = SwirlShape((HYPRE_Real)(gy + 1) * hy, params->dom[1]);
-
-         const HYPRE_Real My_lo = -swirl_amp * Gy_lo * (Gz_hi - Gz_lo);
-         const HYPRE_Real My_hi = -swirl_amp * Gy_hi * (Gz_hi - Gz_lo);
-         const HYPRE_Real Mz_lo = swirl_amp * (Gy_hi - Gy_lo) * Gz_lo;
-         const HYPRE_Real Mz_hi = swirl_amp * (Gy_hi - Gy_lo) * Gz_hi;
-
-         /* Outward fluxes: the low faces point along the negative axes */
-         const HYPRE_Real Sy_lo = -My_lo, Sy_hi = My_hi;
-         const HYPRE_Real Sz_lo = -Mz_lo, Sz_hi = Mz_hi;
-
-         HYPRE_Int nrows = 0, off = 0;
-         for (HYPRE_BigInt gx = pstarts[0][p[0]]; gx < pstarts[0][p[0] + 1]; gx++)
+         for (HYPRE_BigInt gy = pstarts[1][p[1]]; gy < pstarts[1][p[1] + 1]; gy++)
          {
-            HYPRE_Int     nentries;
-            HYPRE_BigInt  row;
-            HYPRE_BigInt *cols   = &line_cols[off];
-            HYPRE_Real   *values = &line_vals[off];
-            HYPRE_Real    diag, rhs_value, x0_value;
+            const HYPRE_Real y = ((HYPRE_Real)gy + 0.5) * hy;
 
-            /* Global index in block-partitioned ordering */
-            row = grid2idx((HYPRE_BigInt[]){gx, gy, gz}, p, gdims, pstarts);
+            /* Axial mass flux through both x-faces of this row of cells */
+            const HYPRE_Real Cf =
+               AxialVelocity(y, z, params->dom[1], params->dom[2], params->umax) * Ax;
+            const HYPRE_Real Cf_pos = (Cf > 0.0) ? Cf : 0.0;
+            const HYPRE_Real Cf_neg = (Cf < 0.0) ? -Cf : 0.0;
 
-            /* Reserve the first slot for the diagonal entry */
-            cols[0]  = row;
-            nentries = 1;
+            /* Transverse mass fluxes from the cross-plane stream function. They
+             * vanish on the walls because the shape function does */
+            const HYPRE_Real Gy_lo = SwirlShape((HYPRE_Real)gy * hy, params->dom[1]);
+            const HYPRE_Real Gy_hi =
+               SwirlShape((HYPRE_Real)(gy + 1) * hy, params->dom[1]);
 
-            /* Backward Euler contributions */
-            diag      = vol / dt;
-            rhs_value = (vol / dt) * c_old[row - ilower];
-            x0_value  = c_old[row - ilower];
+            const HYPRE_Real My_lo = -swirl_amp * Gy_lo * (Gz_hi - Gz_lo);
+            const HYPRE_Real My_hi = -swirl_amp * Gy_hi * (Gz_hi - Gz_lo);
+            const HYPRE_Real Mz_lo = swirl_amp * (Gy_hi - Gy_lo) * Gz_lo;
+            const HYPRE_Real Mz_hi = swirl_amp * (Gy_hi - Gy_lo) * Gz_hi;
 
-            /* West face: inlet boundary or upwind/diffusive coupling */
-            if (gx > 0)
+            /* Outward fluxes: the low faces point along the negative axes */
+            const HYPRE_Real Sy_lo = -My_lo, Sy_hi = My_hi;
+            const HYPRE_Real Sz_lo = -Mz_lo, Sz_hi = Mz_hi;
+
+            HYPRE_Int nrows = 0;
+            size_t    off   = 0;
+            for (HYPRE_BigInt gx = pstarts[0][p[0]]; gx < pstarts[0][p[0] + 1]; gx++)
             {
-               diag += Dx + Cf_neg;
-               cols[nentries] =
-                  (gx > pstarts[0][p[0]])
-                     ? row - 1
-                     : grid2idx((HYPRE_BigInt[]){gx - 1, gy, gz},
-                                (HYPRE_Int[]){p[0] - 1, p[1], p[2]}, gdims, pstarts);
-               values[nentries++] = -(Dx + Cf_pos);
-            }
-            else
-            {
-               diag += 2.0 * Dx + Cf_neg;
-               rhs_value += (2.0 * Dx + Cf_pos) * c_in;
+               HYPRE_Int     nentries;
+               HYPRE_BigInt  row;
+               HYPRE_BigInt *cols   = &line_cols[off];
+               HYPRE_Real   *values = &line_vals[off];
+               HYPRE_Real    diag, rhs_value;
+
+               /* Global index in block-partitioned ordering */
+               row = Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz}, p, gdims, pstarts);
+
+               /* Reserve the first slot for the diagonal entry */
+               cols[0]  = row;
+               nentries = 1;
+
+               /* Backward Euler contributions */
+               diag      = vol / dt;
+               rhs_value = (vol / dt) * c_old[row - ilower];
+
+               /* West face: inlet boundary or upwind/diffusive coupling */
+               if (gx > 0)
+               {
+                  diag += Dx + Cf_neg;
+                  cols[nentries] =
+                     (gx > pstarts[0][p[0]])
+                        ? row - 1
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx - 1, gy, gz},
+                                     (HYPRE_Int[]){p[0] - 1, p[1], p[2]}, gdims, pstarts);
+                  values[nentries++] = -(Dx + Cf_pos);
+               }
+               else
+               {
+                  diag += 2.0 * Dx + Cf_neg;
+                  rhs_value += (2.0 * Dx + Cf_pos) * c_in;
+               }
+
+               /* East face: outflow boundary or upwind/diffusive coupling.
+                * Backflow at the outlet would draw in c = 0 */
+               if (gx < gdims[0] - 1)
+               {
+                  diag += Dx + Cf_pos;
+                  cols[nentries] =
+                     (gx < pstarts[0][p[0] + 1] - 1)
+                        ? row + 1
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx + 1, gy, gz},
+                                     (HYPRE_Int[]){p[0] + 1, p[1], p[2]}, gdims, pstarts);
+                  values[nentries++] = -(Dx + Cf_neg);
+               }
+               else
+               {
+                  diag += Cf_pos;
+               }
+
+               /* Y-faces: diffusion plus upwinded swirl, no flux through the walls */
+               if (gy > 0)
+               {
+                  diag += Dy + ((Sy_lo > 0.0) ? Sy_lo : 0.0);
+                  cols[nentries] =
+                     (gy > pstarts[1][p[1]])
+                        ? row - n[0]
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx, gy - 1, gz},
+                                     (HYPRE_Int[]){p[0], p[1] - 1, p[2]}, gdims, pstarts);
+                  values[nentries++] = -(Dy + ((Sy_lo < 0.0) ? -Sy_lo : 0.0));
+               }
+               if (gy < gdims[1] - 1)
+               {
+                  diag += Dy + ((Sy_hi > 0.0) ? Sy_hi : 0.0);
+                  cols[nentries] =
+                     (gy < pstarts[1][p[1] + 1] - 1)
+                        ? row + n[0]
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx, gy + 1, gz},
+                                     (HYPRE_Int[]){p[0], p[1] + 1, p[2]}, gdims, pstarts);
+                  values[nentries++] = -(Dy + ((Sy_hi < 0.0) ? -Sy_hi : 0.0));
+               }
+
+               /* Z-faces: diffusion plus upwinded swirl, no flux through the walls */
+               if (gz > 0)
+               {
+                  diag += Dz + ((Sz_lo > 0.0) ? Sz_lo : 0.0);
+                  cols[nentries] =
+                     (gz > pstarts[2][p[2]])
+                        ? row - n[0] * n[1]
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz - 1},
+                                     (HYPRE_Int[]){p[0], p[1], p[2] - 1}, gdims, pstarts);
+                  values[nentries++] = -(Dz + ((Sz_lo < 0.0) ? -Sz_lo : 0.0));
+               }
+               if (gz < gdims[2] - 1)
+               {
+                  diag += Dz + ((Sz_hi > 0.0) ? Sz_hi : 0.0);
+                  cols[nentries] =
+                     (gz < pstarts[2][p[2] + 1] - 1)
+                        ? row + n[0] * n[1]
+                        : Grid2Idx3D((HYPRE_BigInt[]){gx, gy, gz + 1},
+                                     (HYPRE_Int[]){p[0], p[1], p[2] + 1}, gdims, pstarts);
+                  values[nentries++] = -(Dz + ((Sz_hi < 0.0) ? -Sz_hi : 0.0));
+               }
+
+               /* Queue the row; its entries are already in place */
+               values[0]         = diag;
+               line_ncols[nrows] = nentries;
+               line_rows[nrows]  = row;
+               line_rhs[nrows]   = rhs_value;
+               nrows++;
+               off += nentries;
             }
 
-            /* East face: outflow boundary or upwind/diffusive coupling.
-             * Backflow at the outlet would draw in c = 0 */
-            if (gx < gdims[0] - 1)
-            {
-               diag += Dx + Cf_pos;
-               cols[nentries] =
-                  (gx < pstarts[0][p[0] + 1] - 1)
-                     ? row + 1
-                     : grid2idx((HYPRE_BigInt[]){gx + 1, gy, gz},
-                                (HYPRE_Int[]){p[0] + 1, p[1], p[2]}, gdims, pstarts);
-               values[nentries++] = -(Dx + Cf_neg);
-            }
-            else
-            {
-               diag += Cf_pos;
-            }
-
-            /* Y-faces: diffusion plus upwinded swirl, no flux through the walls */
-            if (gy > 0)
-            {
-               diag += Dy + ((Sy_lo > 0.0) ? Sy_lo : 0.0);
-               cols[nentries] =
-                  (gy > pstarts[1][p[1]])
-                     ? row - n[0]
-                     : grid2idx((HYPRE_BigInt[]){gx, gy - 1, gz},
-                                (HYPRE_Int[]){p[0], p[1] - 1, p[2]}, gdims, pstarts);
-               values[nentries++] = -(Dy + ((Sy_lo < 0.0) ? -Sy_lo : 0.0));
-            }
-            if (gy < gdims[1] - 1)
-            {
-               diag += Dy + ((Sy_hi > 0.0) ? Sy_hi : 0.0);
-               cols[nentries] =
-                  (gy < pstarts[1][p[1] + 1] - 1)
-                     ? row + n[0]
-                     : grid2idx((HYPRE_BigInt[]){gx, gy + 1, gz},
-                                (HYPRE_Int[]){p[0], p[1] + 1, p[2]}, gdims, pstarts);
-               values[nentries++] = -(Dy + ((Sy_hi < 0.0) ? -Sy_hi : 0.0));
-            }
-
-            /* Z-faces: diffusion plus upwinded swirl, no flux through the walls */
-            if (gz > 0)
-            {
-               diag += Dz + ((Sz_lo > 0.0) ? Sz_lo : 0.0);
-               cols[nentries] =
-                  (gz > pstarts[2][p[2]])
-                     ? row - n[0] * n[1]
-                     : grid2idx((HYPRE_BigInt[]){gx, gy, gz - 1},
-                                (HYPRE_Int[]){p[0], p[1], p[2] - 1}, gdims, pstarts);
-               values[nentries++] = -(Dz + ((Sz_lo < 0.0) ? -Sz_lo : 0.0));
-            }
-            if (gz < gdims[2] - 1)
-            {
-               diag += Dz + ((Sz_hi > 0.0) ? Sz_hi : 0.0);
-               cols[nentries] =
-                  (gz < pstarts[2][p[2] + 1] - 1)
-                     ? row + n[0] * n[1]
-                     : grid2idx((HYPRE_BigInt[]){gx, gy, gz + 1},
-                                (HYPRE_Int[]){p[0], p[1], p[2] + 1}, gdims, pstarts);
-               values[nentries++] = -(Dz + ((Sz_hi < 0.0) ? -Sz_hi : 0.0));
-            }
-
-            /* Queue the row; its entries are already in place */
-            values[0]         = diag;
-            line_ncols[nrows] = nentries;
-            line_rows[nrows]  = row;
-            line_rhs[nrows]   = rhs_value;
-            line_x0[nrows]    = x0_value;
-            nrows++;
-            off += nentries;
+            HYPRE_IJMatrixSetValues(A, nrows, line_ncols, line_rows, line_cols,
+                                    line_vals);
+            HYPRE_IJVectorSetValues(b, nrows, line_rows, line_rhs);
          }
-
-         HYPRE_IJMatrixSetValues(A, nrows, line_ncols, line_rows, line_cols, line_vals);
-         HYPRE_IJVectorSetValues(b, nrows, line_rows, line_rhs);
-         HYPRE_IJVectorSetValues(x0, nrows, line_rows, line_x0);
       }
-
       free(line_ncols);
       free(line_rows);
       free(line_cols);
       free(line_vals);
       free(line_rhs);
-      free(line_x0);
    }
 
    /* Assemble the matrix and vectors */
    HYPRE_IJMatrixAssemble(A);
    HYPRE_IJVectorAssemble(b);
+   HYPRE_IJVectorSetValues(x0, local_size, NULL, c_old);
    HYPRE_IJVectorAssemble(x0);
 
    /* Return matrix and vectors through pointers */
@@ -1040,20 +1017,6 @@ BuildSystem(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c_old, HYPRE_Real
 /*--------------------------------------------------------------------------
  * Write an array of equally spaced coordinates to a VTK file
  *--------------------------------------------------------------------------*/
-static void
-WriteCoordArray(FILE *fp, const char *name, double start, double delta, int count)
-{
-   fprintf(fp, "        <DataArray type=\"Float64\" Name=\"%s\" format=\"ascii\">\n",
-           name);
-   fprintf(fp, "          ");
-   for (int i = 0; i < count; i++)
-   {
-      fprintf(fp, "%.15g ", start + i * delta);
-      if ((i + 1) % 6 == 0) fprintf(fp, "\n          ");
-   }
-   fprintf(fp, "\n        </DataArray>\n");
-}
-
 /*--------------------------------------------------------------------------
  * Write VTK solution to file
  *
@@ -1107,7 +1070,7 @@ WriteVTKsolution(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c, HYPRE_Int
                (long long)params->P[0], (long long)params->P[1], (long long)params->P[2],
                (int)step, myid);
    }
-   FILE *fp = fopen(filename, "w");
+   FILE *fp = fopen(filename, "wb");
    if (!fp)
    {
       printf("Error: Cannot open file %s\n", filename);
@@ -1115,7 +1078,8 @@ WriteVTKsolution(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c, HYPRE_Int
    }
 
    fprintf(fp, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"0.1\">\n");
+   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"1.0\" "
+               "byte_order=\"LittleEndian\" header_type=\"UInt64\">\n");
    fprintf(fp, "  <RectilinearGrid WholeExtent=\"%d %d %d %d %d %d\">\n", ix_start,
            ix_start + nx, iy_start, iy_start + ny, iz_start, iz_start + nz);
    fprintf(fp, "    <Piece Extent=\"%d %d %d %d %d %d\">\n", ix_start, ix_start + nx,
@@ -1139,9 +1103,17 @@ WriteVTKsolution(DistMesh *mesh, ProblemParams *params, HYPRE_Real *c, HYPRE_Int
 
    /* Write appended binary data */
    fprintf(fp, "  <AppendedData encoding=\"raw\">\n   _");
-   int data_size_int = (int)((size_t)mesh->local_size * sizeof(double));
-   fwrite(&data_size_int, sizeof(int), 1, fp);
+   uint64_t data_size = (uint64_t)mesh->local_size * sizeof(double);
+   fwrite(&data_size, sizeof(data_size), 1, fp);
+#if defined(HYPRE_SINGLE) || defined(HYPRE_LONG_DOUBLE)
+   for (HYPRE_Int i = 0; i < mesh->local_size; i++)
+   {
+      double value = (double)c[i];
+      fwrite(&value, sizeof(value), 1, fp);
+   }
+#else
    fwrite(c, sizeof(double), (size_t)mesh->local_size, fp);
+#endif
    fprintf(fp, "\n  </AppendedData>\n");
    fprintf(fp, "</VTKFile>\n");
    fclose(fp);
@@ -1218,7 +1190,7 @@ WriteVTKseries(DistMesh *mesh, ProblemParams *params, HYPRE_Int nsteps,
          fprintf(fp,
                  "    <DataSet timestep=\"%g\" part=\"%d\" "
                  "file=\"convdif_%lldx%lldx%lld_%lldx%lldx%lld_s%04d_%d.vtr\"/>\n",
-                 times[s], i, (long long)params->N[0], (long long)params->N[1],
+                 (double)times[s], i, (long long)params->N[0], (long long)params->N[1],
                  (long long)params->N[2], (long long)params->P[0],
                  (long long)params->P[1], (long long)params->P[2], (int)s, i);
       }

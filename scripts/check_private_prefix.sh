@@ -21,7 +21,7 @@ Usage: scripts/check_private_prefix.sh [--root <repo>] [--quiet] [--fix] [--fix-
 Checks that libHYPREDRV private callable functions use the `hypredrv_` prefix.
 
 Validation rules:
-  1) Internal header declarations (`include/*.h`, excluding `HYPREDRV.h`)
+  1) Internal header declarations (`include/**/*.h`, excluding public headers)
      must start with `hypredrv_`.
   2) Non-static global function definitions in `src/*.c` and `src/internal/*.c`:
      - `src/HYPREDRV.c`: must start with `HYPREDRV_` (public API implementation)
@@ -440,7 +440,7 @@ extract_source_global_defs() {
 
 while IFS= read -r header; do
   base="$(basename "$header")"
-  if [[ "$base" == "HYPREDRV.h" || "$base" == "compatibility.h" || "$base" == "gen_macros.h" ]]; then
+  if [[ "$base" == "HYPREDRV.h" || "$base" == "HYPREDRV_utils.h" || "$base" == "compatibility.h" || "$base" == "gen_macros.h" ]]; then
     continue
   fi
 
@@ -456,7 +456,7 @@ while IFS= read -r header; do
       FIX_CANDIDATES["$name"]=1
     fi
   done < <(extract_header_decls "$header")
-done < <(LC_ALL=C find "$INCLUDE_DIR" -maxdepth 1 -type f -name '*.h' | sort)
+done < <(LC_ALL=C find "$INCLUDE_DIR" -type f -name '*.h' | LC_ALL=C sort)
 
 while IFS= read -r source; do
   rel="${source#"${SRC_DIR}"/}"

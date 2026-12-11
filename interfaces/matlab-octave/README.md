@@ -125,6 +125,14 @@ opts.preconditioner.amg.print_level = 0;
 [x, info] = hypredrive_solve(A, b, opts);
 ```
 
+The direct solvers `dsuperlu` and `mumps` take no preconditioner. They need a
+library built with `HYPREDRV_ENABLE_DSUPERLU` or `HYPREDRV_ENABLE_MUMPS`:
+
+```matlab
+opts = hypredrive_options('solver', 'mumps', ...
+                          'mumps', struct('reuse', 'factors'));
+```
+
 MATLAB/Octave usage is quiet by default: `hypredrive_options` adds
 `general.statistics = 0`, and the no-options path uses the same policy. Request
 the HYPREDRV statistics table explicitly when needed:
@@ -145,13 +153,18 @@ addpath("/path/to/source/interfaces/matlab-octave/examples")
 
 laplacian(16, 16, 16)
 elasticity(16, 16, 16)
+elasticity(1, 8, 1, 'bar-y.vti')
 ```
 
 `laplacian.m` assembles 1D, 2D, or 3D finite-difference Poisson problems.
-`elasticity.m` assembles 1D, 2D, or 3D linear-elasticity problems and uses the
-matching elasticity AMG preset. The helper files `build_laplacian.m` and
+`elasticity.m` assembles 1D, 2D, or 3D linear-elasticity problems and uses
+PCG with BoomerAMG configured for the number of active displacement components.
+The helper files `build_laplacian.m` and
 `build_elasticity.m` can also be called directly when a test or script needs
 just the matrix and right-hand side.
+
+The optional filename writes a three-component displacement field. In the
+`bar-y.vti` example the bar extends along y, so only the y component is nonzero.
 
 The optional `info` output has these fields:
 

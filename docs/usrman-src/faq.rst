@@ -69,6 +69,11 @@ Rank 0 writes traces to ``stderr``. Set ``HYPREDRV_LOG_STREAM=stdout`` to write 
 For error trapping, set ``HYPREDRV_DEBUG=1``. Then ``HYPREDRV_SAFE_CALL`` raises
 ``SIGTRAP`` instead of stopping the process.
 
+On complex-valued HYPRE 2.31.0 builds, distributed BoomerAMG setup can fail
+inside ``hypre_BoomerAMGCoarsenPMISHost``. This occurs during HMIS coarsening
+on the four-rank 1D Laplacian. To isolate the preconditioner, run that system
+with PCG and ``preconditioner: none``.
+
 What do I do if I encounter an issue with `hypredrive`?
 --------------------------------------------------------
 

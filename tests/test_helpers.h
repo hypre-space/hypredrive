@@ -12,6 +12,7 @@
 #include <dirent.h>
 #endif
 #include <errno.h>
+#include <float.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
@@ -233,6 +234,13 @@ hypredrv_TestHypreInit(void)
          exit(1); \
       } \
    } while (0)
+
+/* Absolute tolerance for unit-scale results computed in HYPRE_Real. */
+#ifdef HYPRE_SINGLE
+#define TEST_REAL_TOL (8.0 * FLT_EPSILON)
+#else
+#define TEST_REAL_TOL 1.0e-12
+#endif
 
 #define ASSERT_EQ_DOUBLE(a, b, tol)                                                      \
    do                                                                                    \

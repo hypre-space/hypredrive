@@ -87,6 +87,10 @@ solves it through the wrapper:
 
    mpiexec -n 4 ./build-cpp/laplacian-cpp -n 16 16 16 -P 2 2 1 -s 7
 
+The grid sizes count interior unknowns. The stencil uses a unit right-hand side
+and zero Dirichlet values outside this grid. All ranks participate in
+``get_solution_norm("l2")`` when verbosity is positive. Rank zero prints the result.
+
 Pass a custom YAML file with ``-i/--input options.yml``. Append `hypredrive`
 command-line overrides after ``-a`` or ``--args``. For example, use
 ``-a --solver:pcg:max_iter 50``.

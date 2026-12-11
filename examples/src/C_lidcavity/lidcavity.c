@@ -5,7 +5,9 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 
+#include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +16,7 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+#include "../common/example_mpi.h"
 #include "HYPREDRV.h"
 #include "HYPREDRV_utils.h"
 
@@ -163,12 +166,13 @@ typedef struct
    HYPRE_Real dt;                /* Time step */
    HYPRE_Real newton_tol;        /* Non-linear solver tolerance */
    HYPRE_Int  adaptive_dt;       /* Adaptive time stepping flag */
-   HYPRE_Real max_cfl;           /* Maximum CFL for adaptive time stepping (0=no limit) */
-   HYPRE_Int  regularize_bc;     /* Use regularized lid BC (smooth corners) */
-   HYPRE_Int  disc; /* Discretization: 0 = Q1-Q1 stabilized, 1 = Q2-Q1 (Taylor-Hood) */
-   char      *yaml_file;     /* YAML configuration file */
-   HYPRE_Int  hypredrv_argc; /* Number of hypredrive override args (incl. -a) */
-   char     **hypredrv_argv; /* Hypredrive override args, starting at -a */
+   HYPRE_Real
+      max_cfl; /* Cap subsequent steps at CFL times the minimum grid spacing (0=off) */
+   HYPRE_Int regularize_bc; /* Use regularized lid BC (smooth corners) */
+   HYPRE_Int disc; /* Discretization: 0 = Q1-Q1 stabilized, 1 = Q2-Q1 (Taylor-Hood) */
+   char     *yaml_file;     /* YAML configuration file */
+   HYPRE_Int hypredrv_argc; /* Number of hypredrive override args (incl. -a) */
+   char    **hypredrv_argv; /* Hypredrive override args, starting at -a */
 } LidCavityParams;
 
 /*--------------------------------------------------------------------------
@@ -198,8 +202,9 @@ typedef struct
  *--------------------------------------------------------------------------*/
 typedef struct
 {
-   double     *recv_bufs[8]; /* 0:L, 1:R, 2:B, 3:T, 4:BL, 5:TR, 6:TL, 7:BR */
-   double     *send_bufs[8];
+   HYPRE_Real *recv_bufs[8]; /* 0:L, 1:R, 2:B, 3:T, 4:BL, 5:TR, 6:TL, 7:BR */
+   HYPRE_Real *send_bufs[8];
+   int         counts[8];
    MPI_Request reqs[16];
 } GhostData;
 
@@ -216,18 +221,18 @@ int CreateDistMesh2D(MPI_Comm, HYPRE_Real, HYPRE_Real, HYPRE_Int, HYPRE_Int, HYP
 int DestroyDistMesh2D(DistMesh2D **);
 int CreateGhostData(DistMesh2D *, GhostData **);
 int DestroyGhostData(GhostData **);
-int ExchangeVectorGhosts(DistMesh2D *, double *, GhostData *);
+int ExchangeVectorGhosts(DistMesh2D *, HYPRE_Real *, GhostData *);
 int ParseArguments(int, char **, LidCavityParams *, int, int);
 int BuildNewtonSystem(HYPREDRV_t, DistMesh2D *, LidCavityParams *, HYPRE_Real *,
                       HYPRE_Real *, HYPRE_IJMatrix *, HYPRE_IJVector *, HYPRE_Real *,
                       GhostData *, GhostData *);
-double *ComputeDivergence(DistMesh2D *, LidCavityParams *, double *, GhostData *);
+double *ComputeDivergence(DistMesh2D *, LidCavityParams *, HYPRE_Real *, GhostData *);
 int     WriteVTKsolutionVector(DistMesh2D *, LidCavityParams *, HYPRE_Real *, GhostData *,
                                int);
 void    GetVTKBaseName(LidCavityParams *, char *, size_t);
 void    GetVTKDataDir(LidCavityParams *, char *, size_t);
-void WritePVDCollectionFromStats(HYPREDRV_t, LidCavityParams *, int, const double *, int);
-void UpdateTimeStep(LidCavityParams *, int, HYPRE_Real);
+void    WritePVDCollection(LidCavityParams *, int, const double *, int);
+void    UpdateTimeStep(LidCavityParams *, int, HYPRE_Real);
 
 /*--------------------------------------------------------------------------
  * Print usage info
@@ -236,7 +241,7 @@ int
 PrintUsage(void)
 {
    printf("\n");
-   printf("Usage: ${MPIEXEC_COMMAND} <np> ./lidcavity [options]\n");
+   printf("Usage: mpiexec -n <np> ./lidcavity [options]\n");
    printf("\n");
    printf("Options:\n");
    printf("  -i <file>         : YAML configuration file for solver settings (Opt.)\n");
@@ -249,12 +254,12 @@ PrintUsage(void)
    printf("  -L <Lx> <Ly>      : Physical dimensions (1 1)\n");
    printf("  -Re <val>         : Reynolds number (100.0)\n");
    printf("  -dt <val>         : Initial time step size (1)\n");
-   printf("                      (doubled after a step whose Newton loop needs\n");
-   printf("                      one iteration; -adt adds further adaptation)\n");
    printf("  -tf <val>         : Final simulation time (50)\n");
    printf("  -ntol <val>       : Non-linear solver tolerance (1.0e-6)\n");
-   printf("  -adt              : Enable simple adaptive time stepping\n");
-   printf("  -cfl <val>        : Maximum CFL for adaptive time stepping (0=no limit)\n");
+   printf("  -adt              : Adapt subsequent time steps to the Newton iteration "
+          "count\n");
+   printf("  -cfl <val>        : Cap subsequent steps at CFL times the minimum grid "
+          "spacing (0=off)\n");
    printf("  -reg              : Use regularized lid BC (smooth corners)\n");
    printf("  -disc <type>      : Discretization: q1q1 (stabilized, default) or\n");
    printf("                      q2q1 (Taylor-Hood). With q2q1, -n gives the pressure\n");
@@ -262,10 +267,10 @@ PrintUsage(void)
    printf("                      the pressure is not pinned, and its constant null\n");
    printf("                      space mode is projected out by hypredrive\n");
    printf("  -br <n>           : Batch rows for matrix assembly (128)\n");
-   printf("  -vis <m>          : Visualization mode bitset (0)\n");
+   printf("  -vis <m>          : Q1-Q1 visualization mode bitset (0)\n");
    printf("                         Any nonzero value enables visualization\n");
-   printf("                         Bit 2 (0x2): ASCII (1) or binary (0)\n");
-   printf("                         Bit 3 (0x4): All timesteps (1) or last only (0)\n");
+   printf("                         Bit 0x2: ASCII format (default: binary)\n");
+   printf("                         Bit 0x4: All timesteps (default: last only)\n");
    printf("                         Examples: 1=binary last, 4=binary all\n");
    printf("  -v|--verbose <n>  : Verbosity bitset (3)\n");
    printf("                         0x1: Library info and linear solver statistics\n");
@@ -275,15 +280,6 @@ PrintUsage(void)
    printf("\n");
 
    return 0;
-}
-
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
 }
 
 /*--------------------------------------------------------------------------
@@ -465,15 +461,11 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
       }
    }
 
-   if (params->P[0] * params->P[1] != num_procs)
+   if (!GridMatchesCommSize(params->P, 2, num_procs))
    {
       if (!myid)
-      {
-         printf("Error: Number of processes (%d) must match processor grid "
-                "dimensions (%lld x %lld = %lld)\n",
-                num_procs, (long long)params->P[0], (long long)params->P[1],
-                (long long)(params->P[0] * params->P[1]));
-      }
+         printf("Error: processor grid must match the number of MPI ranks (%d)\n",
+                num_procs);
       return 1;
    }
 
@@ -612,36 +604,19 @@ CreateDistMesh2D(MPI_Comm comm, HYPRE_Real Lx, HYPRE_Real Ly, HYPRE_Int Nx, HYPR
 int
 CreateGhostData(DistMesh2D *mesh, GhostData **ghost_ptr)
 {
-   GhostData *g  = (GhostData *)calloc(1, sizeof(GhostData));
-   int        nx = mesh->nlocal[0];
-   int        ny = mesh->nlocal[1];
-
-   if (mesh->nbrs[0] != MPI_PROC_NULL)
+   GhostData *g = calloc(1, sizeof(*g));
+   if (!g) MPI_Abort(mesh->cart_comm, 1);
+   HYPRE_Int       nx = mesh->nlocal[0], ny = mesh->nlocal[1];
+   const HYPRE_Int nodes[8] = {ny, ny, nx, nx, 1, 1, 1, 1};
+   for (int q = 0; q < 8; q++)
    {
-      g->recv_bufs[0] = (double *)calloc((size_t)(ny * 3), sizeof(double));
-      g->send_bufs[0] = (double *)calloc((size_t)(ny * 3), sizeof(double));
+      if (mesh->nbrs[q] == MPI_PROC_NULL) continue;
+      if (nodes[q] > INT_MAX / 3) MPI_Abort(mesh->cart_comm, 1);
+      g->counts[q]    = 3 * (int)nodes[q];
+      g->recv_bufs[q] = calloc((size_t)g->counts[q], sizeof(HYPRE_Real));
+      g->send_bufs[q] = calloc((size_t)g->counts[q], sizeof(HYPRE_Real));
+      if (!g->recv_bufs[q] || !g->send_bufs[q]) MPI_Abort(mesh->cart_comm, 1);
    }
-   if (mesh->nbrs[1] != MPI_PROC_NULL)
-   {
-      g->recv_bufs[1] = (double *)calloc((size_t)(ny * 3), sizeof(double));
-      g->send_bufs[1] = (double *)calloc((size_t)(ny * 3), sizeof(double));
-   }
-   if (mesh->nbrs[2] != MPI_PROC_NULL)
-   {
-      g->recv_bufs[2] = (double *)calloc((size_t)(nx * 3), sizeof(double));
-      g->send_bufs[2] = (double *)calloc((size_t)(nx * 3), sizeof(double));
-   }
-   if (mesh->nbrs[3] != MPI_PROC_NULL)
-   {
-      g->recv_bufs[3] = (double *)calloc((size_t)(nx * 3), sizeof(double));
-      g->send_bufs[3] = (double *)calloc((size_t)(nx * 3), sizeof(double));
-   }
-   for (int i = 4; i < 8; i++)
-      if (mesh->nbrs[i] != MPI_PROC_NULL)
-      {
-         g->recv_bufs[i] = (double *)calloc(3, sizeof(double));
-         g->send_bufs[i] = (double *)calloc(3, sizeof(double));
-      }
 
    *ghost_ptr = g;
    return 0;
@@ -654,8 +629,8 @@ DestroyGhostData(GhostData **ghost_ptr)
    if (!g) return 0;
    for (int i = 0; i < 8; i++)
    {
-      if (g->recv_bufs[i]) free(g->recv_bufs[i]);
-      if (g->send_bufs[i]) free(g->send_bufs[i]);
+      free(g->recv_bufs[i]);
+      free(g->send_bufs[i]);
    }
    free(g);
    *ghost_ptr = NULL;
@@ -663,126 +638,25 @@ DestroyGhostData(GhostData **ghost_ptr)
 }
 
 int
-ExchangeVectorGhosts(DistMesh2D *mesh, double *vec, GhostData *g)
+ExchangeVectorGhosts(DistMesh2D *mesh, HYPRE_Real *vec, GhostData *g)
 {
-   int nx   = mesh->nlocal[0];
-   int ny   = mesh->nlocal[1];
-   int reqc = 0;
-
-   /* Directions: 0 left, 1 right, 2 down, 3 up, 4 down-left, 5 up-right, 6 up-left,
-      7 down-right. A message's tag is the sender's direction as seen by the
-      receiver, so the buffer from direction q arrives with tag q. */
-   if (mesh->nbrs[0] != MPI_PROC_NULL)
-      MPI_Irecv(g->recv_bufs[0], ny * 3, MPI_DOUBLE, mesh->nbrs[0], 0, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   if (mesh->nbrs[1] != MPI_PROC_NULL)
-      MPI_Irecv(g->recv_bufs[1], ny * 3, MPI_DOUBLE, mesh->nbrs[1], 1, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   if (mesh->nbrs[2] != MPI_PROC_NULL)
-      MPI_Irecv(g->recv_bufs[2], nx * 3, MPI_DOUBLE, mesh->nbrs[2], 2, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   if (mesh->nbrs[3] != MPI_PROC_NULL)
-      MPI_Irecv(g->recv_bufs[3], nx * 3, MPI_DOUBLE, mesh->nbrs[3], 3, mesh->cart_comm,
-                &g->reqs[reqc++]);
-
-   if (mesh->nbrs[4] != MPI_PROC_NULL)
-      MPI_Irecv(g->recv_bufs[4], 3, MPI_DOUBLE, mesh->nbrs[4], 4, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   if (mesh->nbrs[5] != MPI_PROC_NULL)
-      MPI_Irecv(g->recv_bufs[5], 3, MPI_DOUBLE, mesh->nbrs[5], 5, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   if (mesh->nbrs[6] != MPI_PROC_NULL)
-      MPI_Irecv(g->recv_bufs[6], 3, MPI_DOUBLE, mesh->nbrs[6], 6, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   if (mesh->nbrs[7] != MPI_PROC_NULL)
-      MPI_Irecv(g->recv_bufs[7], 3, MPI_DOUBLE, mesh->nbrs[7], 7, mesh->cart_comm,
-                &g->reqs[reqc++]);
-
-   /* Pack and send each boundary slab, tagged with our direction from the neighbor */
-   if (mesh->nbrs[0] != MPI_PROC_NULL)
+   size_t nx    = (size_t)mesh->nlocal[0];
+   size_t right = nx - 1, top = ((size_t)mesh->nlocal[1] - 1) * nx;
+   /* Left, right, bottom, top, then the four corners BL, TR, TL, BR.
+    * Opposite neighbors form adjacent pairs, so q ^ 1 is the receiver's tag. */
+   const size_t first[8] = {0, right, 0, top, 0, top + right, top, right};
+   int          reqc     = 0;
+   for (int q = 0; q < 8; q++)
    {
-      for (int j = 0; j < ny; j++)
-      {
-         int idx                    = (j * nx + 0) * 3;
-         g->send_bufs[0][3 * j + 0] = vec[idx + 0];
-         g->send_bufs[0][3 * j + 1] = vec[idx + 1];
-         g->send_bufs[0][3 * j + 2] = vec[idx + 2];
-      }
-      MPI_Isend(g->send_bufs[0], ny * 3, MPI_DOUBLE, mesh->nbrs[0], 1, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   }
-   if (mesh->nbrs[1] != MPI_PROC_NULL)
-   {
-      for (int j = 0; j < ny; j++)
-      {
-         int idx                    = (j * nx + (nx - 1)) * 3;
-         g->send_bufs[1][3 * j + 0] = vec[idx + 0];
-         g->send_bufs[1][3 * j + 1] = vec[idx + 1];
-         g->send_bufs[1][3 * j + 2] = vec[idx + 2];
-      }
-      MPI_Isend(g->send_bufs[1], ny * 3, MPI_DOUBLE, mesh->nbrs[1], 0, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   }
-   if (mesh->nbrs[2] != MPI_PROC_NULL)
-   {
-      for (int i = 0; i < nx; i++)
-      {
-         int idx                    = (0 * nx + i) * 3;
-         g->send_bufs[2][3 * i + 0] = vec[idx + 0];
-         g->send_bufs[2][3 * i + 1] = vec[idx + 1];
-         g->send_bufs[2][3 * i + 2] = vec[idx + 2];
-      }
-      MPI_Isend(g->send_bufs[2], nx * 3, MPI_DOUBLE, mesh->nbrs[2], 3, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   }
-   if (mesh->nbrs[3] != MPI_PROC_NULL)
-   {
-      for (int i = 0; i < nx; i++)
-      {
-         int idx                    = ((ny - 1) * nx + i) * 3;
-         g->send_bufs[3][3 * i + 0] = vec[idx + 0];
-         g->send_bufs[3][3 * i + 1] = vec[idx + 1];
-         g->send_bufs[3][3 * i + 2] = vec[idx + 2];
-      }
-      MPI_Isend(g->send_bufs[3], nx * 3, MPI_DOUBLE, mesh->nbrs[3], 2, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   }
-
-   if (mesh->nbrs[4] != MPI_PROC_NULL)
-   {
-      int idx            = (0 * nx + 0) * 3;
-      g->send_bufs[4][0] = vec[idx + 0];
-      g->send_bufs[4][1] = vec[idx + 1];
-      g->send_bufs[4][2] = vec[idx + 2];
-      MPI_Isend(g->send_bufs[4], 3, MPI_DOUBLE, mesh->nbrs[4], 5, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   }
-   if (mesh->nbrs[5] != MPI_PROC_NULL)
-   {
-      int idx            = ((ny - 1) * nx + (nx - 1)) * 3;
-      g->send_bufs[5][0] = vec[idx + 0];
-      g->send_bufs[5][1] = vec[idx + 1];
-      g->send_bufs[5][2] = vec[idx + 2];
-      MPI_Isend(g->send_bufs[5], 3, MPI_DOUBLE, mesh->nbrs[5], 4, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   }
-   if (mesh->nbrs[6] != MPI_PROC_NULL)
-   {
-      int idx            = ((ny - 1) * nx + 0) * 3;
-      g->send_bufs[6][0] = vec[idx + 0];
-      g->send_bufs[6][1] = vec[idx + 1];
-      g->send_bufs[6][2] = vec[idx + 2];
-      MPI_Isend(g->send_bufs[6], 3, MPI_DOUBLE, mesh->nbrs[6], 7, mesh->cart_comm,
-                &g->reqs[reqc++]);
-   }
-   if (mesh->nbrs[7] != MPI_PROC_NULL)
-   {
-      int idx            = (0 * nx + (nx - 1)) * 3;
-      g->send_bufs[7][0] = vec[idx + 0];
-      g->send_bufs[7][1] = vec[idx + 1];
-      g->send_bufs[7][2] = vec[idx + 2];
-      MPI_Isend(g->send_bufs[7], 3, MPI_DOUBLE, mesh->nbrs[7], 6, mesh->cart_comm,
-                &g->reqs[reqc++]);
+      if (mesh->nbrs[q] == MPI_PROC_NULL) continue;
+      MPI_Irecv(g->recv_bufs[q], g->counts[q], HYPRE_MPI_REAL, mesh->nbrs[q], q,
+                mesh->cart_comm, &g->reqs[reqc++]);
+      size_t stride = q < 2 ? nx : 1;
+      size_t node   = first[q];
+      for (int j = 0; j < g->counts[q]; j += 3, node += stride)
+         memcpy(g->send_bufs[q] + j, vec + 3 * node, 3 * sizeof(*vec));
+      MPI_Isend(g->send_bufs[q], g->counts[q], HYPRE_MPI_REAL, mesh->nbrs[q], q ^ 1,
+                mesh->cart_comm, &g->reqs[reqc++]);
    }
 
    if (reqc > 0)
@@ -848,54 +722,31 @@ q1_shape_ref_2d(const HYPRE_Real xi, const HYPRE_Real eta, HYPRE_Real N[4],
  *--------------------------------------------------------------------------*/
 typedef struct
 {
-   HYPRE_Int    nvx, nvy;          /* global velocity grid dims */
-   HYPRE_BigInt nvel, npre, ndofs; /* global counts */
-   HYPRE_BigInt vps[2][64];        /* velocity grid pstarts (up to 63 ranks per dim) */
-   HYPRE_Int    wvx, wvy;          /* owned velocity node widths */
-   HYPRE_Int    wpx, wpy;          /* owned pressure node widths */
-   HYPRE_BigInt Wv, Wp;            /* owned node counts */
-   HYPRE_BigInt dof_ilower, dof_iupper;
+   HYPRE_Int     nvx, nvy; /* global velocity grid dims */
+   HYPRE_BigInt *vps[2];   /* velocity partition starts */
+   HYPRE_Int     wvx, wvy; /* owned velocity node widths */
+   HYPRE_Int     wpx, wpy; /* owned pressure node widths */
+   HYPRE_BigInt  Wv, Wp;   /* owned node counts */
+   HYPRE_BigInt  dof_ilower, dof_iupper;
    /* halo values (right column, top row, top-right corner) for the current
       Newton iterate (k) and the previous time step (n) */
-   double *halo_col_k, *halo_row_k;
-   double *halo_col_n, *halo_row_n;
-   double  halo_cor_k[3], halo_cor_n[3];
-   double *send_col, *send_row;
-   double  send_cor[3];
+   HYPRE_Real *halo_col_k, *halo_row_k;
+   HYPRE_Real *halo_col_n, *halo_row_n;
+   HYPRE_Real  halo_cor_k[3], halo_cor_n[3];
+   HYPRE_Real *send_col, *send_row;
+   HYPRE_Real  send_cor[3];
 } Q2Q1Ctx;
 
-/* Size of the dof block owned by the rank with block coordinates (bx, by) */
-static HYPRE_BigInt
-q2q1_block_ndofs(const DistMesh2D *mesh, const Q2Q1Ctx *ctx, HYPRE_Int bx, HYPRE_Int by)
-{
-   HYPRE_BigInt wv =
-      (ctx->vps[0][bx + 1] - ctx->vps[0][bx]) * (ctx->vps[1][by + 1] - ctx->vps[1][by]);
-   HYPRE_BigInt wp = (mesh->pstarts[0][bx + 1] - mesh->pstarts[0][bx]) *
-                     (mesh->pstarts[1][by + 1] - mesh->pstarts[1][by]);
-   return 2 * wv + wp;
-}
-
-/* First global dof of the rank with block coordinates (bx, by); blocks are
-   numbered in (bx-major, by-minor) order so that the dof ranges are monotone
-   in the cartesian communicator rank order (rank = bx * pdims[1] + by), as
-   required by the off-rank contribution routing of the IJ assembly */
+/* Skip complete x strips, then the blocks below (bx, by) in its strip.
+ * Each block holds two velocity components and one pressure component. */
 static HYPRE_BigInt
 q2q1_block_offset(const DistMesh2D *mesh, const Q2Q1Ctx *ctx, HYPRE_Int bx, HYPRE_Int by)
 {
-   HYPRE_BigInt offset = 0;
-
-   for (HYPRE_Int b0 = 0; b0 < bx; b0++)
-   {
-      for (HYPRE_Int b1 = 0; b1 < mesh->pdims[1]; b1++)
-      {
-         offset += q2q1_block_ndofs(mesh, ctx, b0, b1);
-      }
-   }
-   for (HYPRE_Int b1 = 0; b1 < by; b1++)
-   {
-      offset += q2q1_block_ndofs(mesh, ctx, bx, b1);
-   }
-   return offset;
+   HYPRE_BigInt vx = ctx->vps[0][bx], px = mesh->pstarts[0][bx];
+   HYPRE_BigInt vel_before = vx * ctx->nvy + (ctx->vps[0][bx + 1] - vx) * ctx->vps[1][by];
+   HYPRE_BigInt pre_before =
+      px * mesh->gdims[1] + (mesh->pstarts[0][bx + 1] - px) * mesh->pstarts[1][by];
+   return 2 * vel_before + pre_before;
 }
 
 /* Locate the owner block of a grid index along dimension d */
@@ -937,23 +788,16 @@ CreateQ2Q1Ctx(DistMesh2D *mesh, LidCavityParams *params, Q2Q1Ctx **ctx_ptr)
 {
    HYPRE_Int npx = params->N[0], npy = params->N[1];
 
-   if (mesh->pdims[0] >= 64 || mesh->pdims[1] >= 64)
-   {
-      printf("Error: the Q2-Q1 discretization supports at most 63 ranks per "
-             "dimension\n");
-      return 1;
-   }
-   Q2Q1Ctx *ctx = (Q2Q1Ctx *)calloc(1, sizeof(Q2Q1Ctx));
-
-   ctx->nvx   = 2 * npx - 1;
-   ctx->nvy   = 2 * npy - 1;
-   ctx->nvel  = (HYPRE_BigInt)ctx->nvx * (HYPRE_BigInt)ctx->nvy;
-   ctx->npre  = (HYPRE_BigInt)npx * (HYPRE_BigInt)npy;
-   ctx->ndofs = 2 * ctx->nvel + ctx->npre;
+   Q2Q1Ctx *ctx = calloc(1, sizeof(*ctx));
+   if (!ctx) MPI_Abort(mesh->cart_comm, 1);
+   ctx->nvx = 2 * npx - 1;
+   ctx->nvy = 2 * npy - 1;
 
    /* Velocity grid pstarts: twice the pressure pstarts (last entry capped) */
    for (int d = 0; d < 2; d++)
    {
+      ctx->vps[d] = malloc(((size_t)mesh->pdims[d] + 1) * sizeof(*ctx->vps[d]));
+      if (!ctx->vps[d]) MPI_Abort(mesh->cart_comm, 1);
       for (HYPRE_Int b = 0; b < mesh->pdims[d]; b++)
       {
          ctx->vps[d][b] = 2 * mesh->pstarts[d][b];
@@ -975,12 +819,12 @@ CreateQ2Q1Ctx(DistMesh2D *mesh, LidCavityParams *params, Q2Q1Ctx **ctx_ptr)
    /* Halo buffers: one velocity (u, v) + one pressure line from right/top */
    size_t col_len  = 2 * (size_t)ctx->wvy + (size_t)ctx->wpy;
    size_t row_len  = 2 * (size_t)ctx->wvx + (size_t)ctx->wpx;
-   ctx->halo_col_k = (double *)calloc(col_len, sizeof(double));
-   ctx->halo_col_n = (double *)calloc(col_len, sizeof(double));
-   ctx->halo_row_k = (double *)calloc(row_len, sizeof(double));
-   ctx->halo_row_n = (double *)calloc(row_len, sizeof(double));
-   ctx->send_col   = (double *)calloc(col_len, sizeof(double));
-   ctx->send_row   = (double *)calloc(row_len, sizeof(double));
+   ctx->halo_col_k = (HYPRE_Real *)calloc(col_len, sizeof(HYPRE_Real));
+   ctx->halo_col_n = (HYPRE_Real *)calloc(col_len, sizeof(HYPRE_Real));
+   ctx->halo_row_k = (HYPRE_Real *)calloc(row_len, sizeof(HYPRE_Real));
+   ctx->halo_row_n = (HYPRE_Real *)calloc(row_len, sizeof(HYPRE_Real));
+   ctx->send_col   = (HYPRE_Real *)calloc(col_len, sizeof(HYPRE_Real));
+   ctx->send_row   = (HYPRE_Real *)calloc(row_len, sizeof(HYPRE_Real));
 
    *ctx_ptr = ctx;
    return 0;
@@ -991,6 +835,8 @@ DestroyQ2Q1Ctx(Q2Q1Ctx **ctx_ptr)
 {
    Q2Q1Ctx *ctx = *ctx_ptr;
    if (!ctx) return 0;
+   free(ctx->vps[0]);
+   free(ctx->vps[1]);
    free(ctx->halo_col_k);
    free(ctx->halo_col_n);
    free(ctx->halo_row_k);
@@ -1006,8 +852,8 @@ DestroyQ2Q1Ctx(Q2Q1Ctx **ctx_ptr)
    its first owned velocity/pressure column, row, and corner values to its
    left, bottom, and bottom-left neighbors. MPI_PROC_NULL neighbors no-op. */
 static int
-Q2Q1ExchangeHalo(DistMesh2D *mesh, Q2Q1Ctx *ctx, double *u, double *halo_col,
-                 double *halo_row, double halo_cor[3])
+Q2Q1ExchangeHalo(DistMesh2D *mesh, Q2Q1Ctx *ctx, HYPRE_Real *u, HYPRE_Real *halo_col,
+                 HYPRE_Real *halo_row, HYPRE_Real halo_cor[3])
 {
    const HYPRE_Int bx = mesh->coords[0], by = mesh->coords[1];
    const size_t    col_len = 2 * (size_t)ctx->wvy + (size_t)ctx->wpy;
@@ -1046,26 +892,27 @@ Q2Q1ExchangeHalo(DistMesh2D *mesh, Q2Q1Ctx *ctx, double *u, double *halo_col,
    ctx->send_cor[2] = u[2 * ctx->Wv];
 
    /* nbrs: 0:L, 1:R, 2:B, 3:T, 4:BL, 5:TR (MPI_PROC_NULL when absent) */
-   MPI_Irecv(halo_col, (int)col_len, MPI_DOUBLE, mesh->nbrs[1], 101, mesh->cart_comm,
+   MPI_Irecv(halo_col, (int)col_len, HYPRE_MPI_REAL, mesh->nbrs[1], 101, mesh->cart_comm,
              &reqs[0]);
-   MPI_Irecv(halo_row, (int)row_len, MPI_DOUBLE, mesh->nbrs[3], 102, mesh->cart_comm,
+   MPI_Irecv(halo_row, (int)row_len, HYPRE_MPI_REAL, mesh->nbrs[3], 102, mesh->cart_comm,
              &reqs[1]);
-   MPI_Irecv(halo_cor, 3, MPI_DOUBLE, mesh->nbrs[5], 103, mesh->cart_comm, &reqs[2]);
-   MPI_Isend(ctx->send_col, (int)col_len, MPI_DOUBLE, mesh->nbrs[0], 101, mesh->cart_comm,
-             &reqs[3]);
-   MPI_Isend(ctx->send_row, (int)row_len, MPI_DOUBLE, mesh->nbrs[2], 102, mesh->cart_comm,
-             &reqs[4]);
-   MPI_Isend(ctx->send_cor, 3, MPI_DOUBLE, mesh->nbrs[4], 103, mesh->cart_comm, &reqs[5]);
+   MPI_Irecv(halo_cor, 3, HYPRE_MPI_REAL, mesh->nbrs[5], 103, mesh->cart_comm, &reqs[2]);
+   MPI_Isend(ctx->send_col, (int)col_len, HYPRE_MPI_REAL, mesh->nbrs[0], 101,
+             mesh->cart_comm, &reqs[3]);
+   MPI_Isend(ctx->send_row, (int)row_len, HYPRE_MPI_REAL, mesh->nbrs[2], 102,
+             mesh->cart_comm, &reqs[4]);
+   MPI_Isend(ctx->send_cor, 3, HYPRE_MPI_REAL, mesh->nbrs[4], 103, mesh->cart_comm,
+             &reqs[5]);
    MPI_Waitall(6, reqs, statuses);
 
    return 0;
 }
 
 /* Velocity component c at velocity node (gvx, gvy): owned value or halo */
-static double
-q2q1_vel_val(const DistMesh2D *mesh, const Q2Q1Ctx *ctx, const double *u,
-             const double *halo_col, const double *halo_row, const double halo_cor[3],
-             HYPRE_Int gvx, HYPRE_Int gvy, int c)
+static HYPRE_Real
+q2q1_vel_val(const DistMesh2D *mesh, const Q2Q1Ctx *ctx, const HYPRE_Real *u,
+             const HYPRE_Real *halo_col, const HYPRE_Real *halo_row,
+             const HYPRE_Real halo_cor[3], HYPRE_Int gvx, HYPRE_Int gvy, int c)
 {
    const HYPRE_Int bx = mesh->coords[0], by = mesh->coords[1];
    const HYPRE_Int lx = (HYPRE_Int)(gvx - ctx->vps[0][bx]);
@@ -1087,10 +934,10 @@ q2q1_vel_val(const DistMesh2D *mesh, const Q2Q1Ctx *ctx, const double *u,
 }
 
 /* Pressure at pressure node (gpx, gpy): owned value or halo */
-static double
-q2q1_pre_val(const DistMesh2D *mesh, const Q2Q1Ctx *ctx, const double *u,
-             const double *halo_col, const double *halo_row, const double halo_cor[3],
-             HYPRE_Int gpx, HYPRE_Int gpy)
+static HYPRE_Real
+q2q1_pre_val(const DistMesh2D *mesh, const Q2Q1Ctx *ctx, const HYPRE_Real *u,
+             const HYPRE_Real *halo_col, const HYPRE_Real *halo_row,
+             const HYPRE_Real halo_cor[3], HYPRE_Int gpx, HYPRE_Int gpy)
 {
    const HYPRE_Int bx = mesh->coords[0], by = mesh->coords[1];
    const HYPRE_Int lx = (HYPRE_Int)(gpx - mesh->pstarts[0][bx]);
@@ -1621,7 +1468,7 @@ DiscretizationDestroy(Discretization **disc_ptr)
 
 /* Make the off-rank solution values needed by the element loops available */
 static int
-DiscretizationExchangeGhosts(Discretization *disc, double *u, int which)
+DiscretizationExchangeGhosts(Discretization *disc, HYPRE_Real *u, int which)
 {
    if (disc->params->disc)
    {
@@ -1705,7 +1552,7 @@ DiscretizationComputeNorms(Discretization *disc, HYPRE_IJVector b, double *norm_
    grids: Q2-Q1 with an N x N pressure grid and Q1-Q1 with (2N-1) x (2N-1)
    nodes share the same velocity grid */
 static double
-DiscretizationKineticEnergy(Discretization *disc, const double *u)
+DiscretizationKineticEnergy(Discretization *disc, const HYPRE_Real *u)
 {
    DistMesh2D *mesh      = disc->mesh;
    double      local_sum = 0.0, global_sum = 0.0;
@@ -1740,7 +1587,7 @@ DiscretizationKineticEnergy(Discretization *disc, const double *u)
  * Returns divergence at local nodes (caller must free the returned array).
  *--------------------------------------------------------------------------*/
 double *
-ComputeDivergence(DistMesh2D *mesh, LidCavityParams *params, double *u_vec,
+ComputeDivergence(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *u_vec,
                   GhostData *ghost)
 {
    int            nx      = mesh->nlocal[0];
@@ -1981,13 +1828,13 @@ BuildNewtonSystem(HYPREDRV_t hypredrv, DistMesh2D *mesh, LidCavityParams *params
             }
             else
             {
-               int     lx    = (int)(ng[a][0] - pstarts[0][p[0]]);
-               int     ly    = (int)(ng[a][1] - pstarts[1][p[1]]);
-               int     nx    = (int)mesh->nlocal[0];
-               int     ny    = (int)mesh->nlocal[1];
-               double *src_k = NULL;
-               double *src_n = NULL;
-               int     off   = 0;
+               int         lx    = (int)(ng[a][0] - pstarts[0][p[0]]);
+               int         ly    = (int)(ng[a][1] - pstarts[1][p[1]]);
+               int         nx    = (int)mesh->nlocal[0];
+               int         ny    = (int)mesh->nlocal[1];
+               HYPRE_Real *src_k = NULL;
+               HYPRE_Real *src_n = NULL;
+               int         off   = 0;
 
                if (lx == -1 && ly >= 0 && ly < ny)
                { // Left
@@ -2395,20 +2242,6 @@ BuildNewtonSystem(HYPREDRV_t hypredrv, DistMesh2D *mesh, LidCavityParams *params
 /*--------------------------------------------------------------------------
  * Write vector VTK (RectilinearGrid, point vectors named "velocity")
  *--------------------------------------------------------------------------*/
-static void
-WriteCoordArray(FILE *fp, const char *name, double start, double delta, int count)
-{
-   fprintf(fp, "        <DataArray type=\"Float64\" Name=\"%s\" format=\"ascii\">\n",
-           name);
-   fprintf(fp, "          ");
-   for (int i = 0; i < count; i++)
-   {
-      fprintf(fp, "%.15g ", start + i * delta);
-      if ((i + 1) % 6 == 0) fprintf(fp, "\n          ");
-   }
-   fprintf(fp, "\n        </DataArray>\n");
-}
-
 int
 WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *sol_data,
                        GhostData *ghost, int time_step_idx)
@@ -2440,15 +2273,16 @@ WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *so
    double *ext = (double *)calloc((size_t)(nxg * nyg * 3), sizeof(double));
    for (int j = 0; j < ny; j++)
    {
-      memcpy(&ext[((j + ofj) * nxg + ofi) * 3], &sol_data[j * nx * 3],
-             (size_t)nx * 3 * sizeof(double));
+      for (int i = 0; i < 3 * nx; i++)
+         ext[((j + ofj) * nxg + ofi) * 3 + i] = (double)sol_data[j * nx * 3 + i];
       if (ofi)
-         memcpy(&ext[(j + ofj) * nxg * 3], &ghost->recv_bufs[0][j * 3],
-                3 * sizeof(double));
+         for (int c = 0; c < 3; c++)
+            ext[(j + ofj) * nxg * 3 + c] = (double)ghost->recv_bufs[0][j * 3 + c];
    }
-   if (ofj) memcpy(&ext[ofi * 3], ghost->recv_bufs[2], (size_t)nx * 3 * sizeof(double));
+   if (ofj)
+      for (int i = 0; i < 3 * nx; i++) ext[ofi * 3 + i] = (double)ghost->recv_bufs[2][i];
    if (mesh->nbrs[4] != MPI_PROC_NULL)
-      memcpy(ext, ghost->recv_bufs[4], 3 * sizeof(double));
+      for (int c = 0; c < 3; c++) ext[c] = (double)ghost->recv_bufs[4][c];
 
    /* Create data directory if it doesn't exist (all ranks) */
    char data_dir[256];
@@ -2464,7 +2298,7 @@ WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *so
    char filename[512];
    snprintf(filename, sizeof(filename), "%s/step_%05d_%d.vtr", data_dir,
             time_step_idx - 1, myid);
-   FILE *fp = fopen(filename, "w");
+   FILE *fp = fopen(filename, "wb");
    if (!fp)
    {
       printf("Error: Cannot open file %s\n", filename);
@@ -2478,7 +2312,8 @@ WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *so
    double y_start = (iy_start - ofj) * y_step;
 
    fprintf(fp, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"0.1\">\n");
+   fprintf(fp, "<VTKFile type=\"RectilinearGrid\" version=\"1.0\" "
+               "byte_order=\"LittleEndian\" header_type=\"UInt64\">\n");
    fprintf(fp, "  <RectilinearGrid WholeExtent=\"%d %d %d %d 0 0\">\n", ix_start - ofi,
            ix_start + nx - 1, iy_start - ofj, iy_start + ny - 1);
    fprintf(fp, "    <Piece Extent=\"%d %d %d %d 0 0\">\n", ix_start - ofi,
@@ -2505,17 +2340,17 @@ WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *so
    }
    free(div_local);
 
-   /* Fill ghost regions of divergence with zeros (boundary/overlap regions) */
-   /* Left ghost column (if present) */
-   if (ofi > 0)
-   {
-      for (int j = 0; j < nyg; j++) div_u[j * nxg + 0] = 0.0;
-   }
-   /* Bottom ghost row (if present) */
-   if (ofj > 0)
-   {
-      for (int i = 0; i < nxg; i++) div_u[0 * nxg + i] = 0.0;
-   }
+   /* Send the rightmost column, then the top row including its received
+    * corner. Neighboring VTK pieces must agree on their shared nodes. */
+   MPI_Datatype column;
+   MPI_Type_vector(ny, 1, nxg, MPI_DOUBLE, &column);
+   MPI_Type_commit(&column);
+   MPI_Sendrecv(div_u + ofj * nxg + nxg - 1, 1, column, mesh->nbrs[1], 0,
+                div_u + ofj * nxg, 1, column, mesh->nbrs[0], 0, mesh->cart_comm,
+                MPI_STATUS_IGNORE);
+   MPI_Type_free(&column);
+   MPI_Sendrecv(div_u + (nyg - 1) * nxg, nxg, MPI_DOUBLE, mesh->nbrs[3], 1, div_u, nxg,
+                MPI_DOUBLE, mesh->nbrs[2], 1, mesh->cart_comm, MPI_STATUS_IGNORE);
 
    /* Point data: vectors and scalars */
    fprintf(fp, "      <PointData Vectors=\"velocity\" Scalars=\"pressure\">\n");
@@ -2573,20 +2408,15 @@ WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *so
    else
    {
       /* Binary (bit 1 = 0 means binary) */
-      int    npts      = nxg * nyg;
-      size_t vel_size  = (size_t)(npts * 3) * sizeof(double);
-      size_t pres_size = (size_t)(npts * 1) * sizeof(double);
-      size_t div_size  = (size_t)(npts * 1) * sizeof(double);
-
-      double *vel_buf  = (double *)malloc(vel_size);
-      double *pres_buf = (double *)malloc(pres_size);
-
-      for (int k = 0; k < npts; k++)
+      size_t   npts        = (size_t)nxg * (size_t)nyg;
+      uint64_t vel_size    = npts * 3 * sizeof(double);
+      uint64_t scalar_size = npts * sizeof(double);
+      double  *pres_buf    = malloc(npts * sizeof(*pres_buf));
+      if (!pres_buf) MPI_Abort(mesh->cart_comm, 1);
+      for (size_t k = 0; k < npts; k++)
       {
-         vel_buf[3 * k + 0] = ext[3 * k + 0];
-         vel_buf[3 * k + 1] = ext[3 * k + 1];
-         vel_buf[3 * k + 2] = 0.0;
-         pres_buf[k]        = ext[3 * k + 2];
+         pres_buf[k]    = ext[3 * k + 2];
+         ext[3 * k + 2] = 0.0;
       }
 
       fprintf(fp, "        <DataArray type=\"Float64\" Name=\"velocity\" "
@@ -2595,14 +2425,14 @@ WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *so
 
       fprintf(fp,
               "        <DataArray type=\"Float64\" Name=\"pressure\" "
-              "NumberOfComponents=\"1\" format=\"appended\" offset=\"%lu\">\n",
-              sizeof(int) + (unsigned long)vel_size);
+              "NumberOfComponents=\"1\" format=\"appended\" offset=\"%llu\">\n",
+              (unsigned long long)(sizeof(vel_size) + vel_size));
       fprintf(fp, "        </DataArray>\n");
 
       fprintf(fp,
               "        <DataArray type=\"Float64\" Name=\"div_velocity\" "
-              "NumberOfComponents=\"1\" format=\"appended\" offset=\"%lu\">\n",
-              2 * sizeof(int) + (unsigned long)vel_size + (unsigned long)pres_size);
+              "NumberOfComponents=\"1\" format=\"appended\" offset=\"%llu\">\n",
+              (unsigned long long)(2 * sizeof(vel_size) + vel_size + scalar_size));
       fprintf(fp, "        </DataArray>\n");
 
       fprintf(fp, "      </PointData>\n");
@@ -2610,18 +2440,17 @@ WriteVTKsolutionVector(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *so
       fprintf(fp, "  </RectilinearGrid>\n");
       fprintf(fp, "  <AppendedData encoding=\"raw\">\n   _");
 
-      fwrite(&vel_size, sizeof(int), 1, fp);
-      fwrite(vel_buf, sizeof(double), (size_t)(npts * 3), fp);
+      fwrite(&vel_size, sizeof(vel_size), 1, fp);
+      fwrite(ext, sizeof(double), npts * 3, fp);
 
-      fwrite(&pres_size, sizeof(int), 1, fp);
+      fwrite(&scalar_size, sizeof(scalar_size), 1, fp);
       fwrite(pres_buf, sizeof(double), (size_t)npts, fp);
 
-      fwrite(&div_size, sizeof(int), 1, fp);
+      fwrite(&scalar_size, sizeof(scalar_size), 1, fp);
       fwrite(div_u, sizeof(double), (size_t)npts, fp);
 
       fprintf(fp, "\n  </AppendedData>\n");
 
-      free(vel_buf);
       free(pres_buf);
    }
    free(div_u);
@@ -2661,14 +2490,12 @@ GetVTKDataDir(LidCavityParams *params, char *buf, size_t bufsize)
 }
 
 /*--------------------------------------------------------------------------
- * Write PVD collection file (using internal stats system)
+ * Write PVD collection file
  *--------------------------------------------------------------------------*/
 void
-WritePVDCollectionFromStats(HYPREDRV_t hypredrv, LidCavityParams *params, int num_procs,
-                            const double *step_times, int num_recorded)
+WritePVDCollection(LidCavityParams *params, int num_procs, const double *step_times,
+                   int num_steps)
 {
-   int num_steps = 0;
-   HYPREDRV_StatsLevelGetCount(hypredrv, 0, &num_steps);
    if (num_steps == 0) return;
 
    char filename[256];
@@ -2691,17 +2518,10 @@ WritePVDCollectionFromStats(HYPREDRV_t hypredrv, LidCavityParams *params, int nu
 
    /* Determine which timesteps to include in PVD */
    int start_idx = write_all ? 0 : (num_steps - 1); /* All timesteps or only last */
-   int end_idx   = num_steps;
 
-   for (int i = start_idx; i < end_idx; i++)
+   for (int file_idx = start_idx; file_idx < num_steps; file_idx++)
    {
-      int timestep_id;
-      HYPREDRV_StatsLevelGetEntry(hypredrv, 0, i, &timestep_id, NULL, NULL, NULL, NULL);
-
-      /* timestep_id is 1-indexed, file names are 0-indexed */
-      int file_idx = timestep_id - 1;
-      if (file_idx < 0 || file_idx >= num_recorded) continue;
-      double sim_time = step_times[file_idx];
+      double sim_time = step_times[write_all ? file_idx : 0];
 
       for (int r = 0; r < num_procs; r++)
       {
@@ -2732,15 +2552,10 @@ WritePVDCollectionFromStats(HYPREDRV_t hypredrv, LidCavityParams *params, int nu
 void
 UpdateTimeStep(LidCavityParams *params, int newton_iter_count, HYPRE_Real h_min)
 {
-   /* Simple adaptive stepping: double dt if Newton iteration count is 1 */
-   if (newton_iter_count == 1)
-   {
-      params->dt *= 2.0;
-   }
-
-   /* More sophisticated adaptive stepping if enabled */
+   /* Grow or shrink the step only when adaptive stepping was requested. */
    if (params->adaptive_dt)
    {
+      if (newton_iter_count == 1) params->dt *= 2.0;
       if (newton_iter_count <= 3)
       {
          params->dt *= 1.2;
@@ -2829,17 +2644,17 @@ main(int argc, char *argv[])
       printf("Physical dimensions:     %d x %d\n", (int)params.L[0], (int)params.L[1]);
       printf("Grid dimensions (nodes): %d x %d\n", (int)params.N[0], (int)params.N[1]);
       printf("Processor topology:      %d x %d\n", (int)params.P[0], (int)params.P[1]);
-      printf("Reynolds number:         %.1e\n", params.Re);
-      printf("Initial time step:       %.1e\n", params.dt);
+      printf("Reynolds number:         %.1e\n", (double)params.Re);
+      printf("Initial time step:       %.1e\n", (double)params.dt);
       printf("Adaptive time stepping:  %s\n", params.adaptive_dt ? "true" : "false");
       if (params.max_cfl > 0.0)
       {
-         printf("Maximum CFL:             %.1f\n", params.max_cfl);
+         printf("Maximum CFL:             %.1f\n", (double)params.max_cfl);
       }
       printf("Regularized lid BC:      %s\n", params.regularize_bc ? "true" : "false");
       printf("Discretization:          %s\n",
              params.disc ? "Q2-Q1 (Taylor-Hood)" : "Q1-Q1 stabilized");
-      printf("Final time:              %.1e\n", params.final_time);
+      printf("Final time:              %.1e\n", (double)params.final_time);
       if (params.visualize)
       {
          const char *format    = (params.visualize & 0x2) ? "ASCII" : "binary";
@@ -2928,19 +2743,23 @@ main(int argc, char *argv[])
       current_time += params.dt;
 
       /* Record each step's physical time for the PVD collection (dt may vary) */
-      if (t_step >= step_cap)
+      if (!myid && (params.visualize & 0x4))
       {
-         step_cap      = step_cap ? 2 * step_cap : 64;
-         double *grown = (double *)realloc(step_times, (size_t)step_cap * sizeof(double));
-         if (!grown)
+         if (t_step >= step_cap)
          {
-            fprintf(stderr, "[rank %d] Error: cannot record %d time steps\n", myid,
-                    step_cap);
-            MPI_Abort(MPI_COMM_WORLD, -1);
+            step_cap = step_cap ? 2 * step_cap : 64;
+            double *grown =
+               (double *)realloc(step_times, (size_t)step_cap * sizeof(double));
+            if (!grown)
+            {
+               fprintf(stderr, "[rank %d] Error: cannot record %d time steps\n", myid,
+                       step_cap);
+               MPI_Abort(MPI_COMM_WORLD, -1);
+            }
+            step_times = grown;
          }
-         step_times = grown;
+         step_times[t_step] = current_time;
       }
-      step_times[t_step] = current_time;
 
       /* Begin timestep annotation (level 0) - stats accumulated automatically */
       HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateLevelBegin(hypredrv, 0, "timestep", t_step));
@@ -3043,7 +2862,7 @@ main(int argc, char *argv[])
       /* Save output */
       if (params.visualize)
       {
-         int is_last_timestep = (current_time >= params.final_time - 1e-10);
+         int is_last_timestep = (current_time >= params.final_time);
          int write_all        = (params.visualize & 0x4) != 0;
          if (write_all || is_last_timestep)
          {
@@ -3082,7 +2901,8 @@ main(int argc, char *argv[])
 
    if (!myid && params.visualize)
    {
-      WritePVDCollectionFromStats(hypredrv, &params, num_procs, step_times, t_step);
+      WritePVDCollection(&params, num_procs, step_times ? step_times : &current_time,
+                         t_step);
    }
    free(step_times);
 

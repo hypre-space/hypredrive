@@ -1,8 +1,8 @@
 """MPI smoke tests for the Python Laplacian example helpers.
 
 Unlike ``test_solve_mpi.py``, this exercises the example path used by users:
-Cartesian rank layout, 3D CSR assembly, ``Allgatherv`` of the distributed
-solution, and a global residual reduction.
+Cartesian rank layout, 3D CSR assembly, exchange of off-rank solution entries,
+and a global residual reduction.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def _load_laplacian_example():
     return module
 
 
-@pytest.mark.parametrize("stencil", [7, 19])
+@pytest.mark.parametrize("stencil", [7, 19, 27, 125])
 def test_laplacian_example_distributed_residual(stencil: int) -> None:
     _require_parallel_world()
     example = _load_laplacian_example()
@@ -73,7 +73,4 @@ def test_laplacian_example_distributed_residual(stencil: int) -> None:
     assert np.all(np.isfinite(x_local))
     assert np.isfinite(solution_norm)
 
-    x_global = example.gather_solution(grid, x_local)
-    local_r2 = example.residual_norm(indptr, cols, data, rhs, x_global)
-    residual = np.sqrt(grid.comm.allreduce(local_r2, op=MPI.SUM))
-    assert residual < 1.0e-6
+    assert example.residual_norm(grid, indptr, cols, data, rhs, x_local) < 1.0e-6

@@ -98,11 +98,11 @@ test_distributed_eigenspectrum(void)
       ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_FILE_NOT_FOUND);
 
       /* Rank-local invalid input must stop all ranks before the collective gather. */
-      HYPRE_IJMatrix saved = hypredrv_MatrixSlotIJ(&obj->mat_A);
-      if (rank == size - 1) obj->mat_A.handle = (HYPRE_Matrix)NULL;
+      HYPRE_IJMatrix saved = obj->mat_A.handle;
+      if (rank == size - 1) obj->mat_A.handle = NULL;
       ASSERT_EQ(HYPREDRV_LinearSystemComputeEigenspectrum(obj), ERROR_FILE_NOT_FOUND);
       ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_FILE_NOT_FOUND);
-      obj->mat_A.handle = (HYPRE_Matrix)saved;
+      obj->mat_A.handle = saved;
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 }

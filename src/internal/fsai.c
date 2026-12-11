@@ -8,61 +8,30 @@
 #include "internal/fsai.h"
 #include "internal/gen_macros.h"
 
-/*-----------------------------------------------------------------------------
- * Define Field/Offset/Setter mapping
- *-----------------------------------------------------------------------------*/
+FIELD_MAP(k_fsai_algo, {"bj-afsai", 1}, {"bj-afsai-omp", 2}, {"bj-sfsai", 3});
 
-#define FSAI_FIELDS(_X, _p)                                   \
-   _X(_p, max_iter, hypredrv_FieldTypeIntSet, 1)              \
-   _X(_p, print_level, hypredrv_FieldTypeIntSet, 0)           \
-   _X(_p, algo_type, hypredrv_FieldTypeIntSet, 1)             \
-   _X(_p, ls_type, hypredrv_FieldTypeIntSet, 1)               \
-   _X(_p, max_steps, hypredrv_FieldTypeIntSet, 5)             \
-   _X(_p, max_step_size, hypredrv_FieldTypeIntSet, 3)         \
-   _X(_p, max_nnz_row, hypredrv_FieldTypeIntSet, 15)          \
-   _X(_p, num_levels, hypredrv_FieldTypeIntSet, 1)            \
-   _X(_p, eig_max_iters, hypredrv_FieldTypeIntSet, 5)         \
-   _X(_p, threshold, hypredrv_FieldTypeDoubleSet, 1.0e-3)     \
-   _X(_p, kap_tolerance, hypredrv_FieldTypeDoubleSet, 1.0e-3) \
-   _X(_p, tolerance, hypredrv_FieldTypeDoubleSet, 0.0)
+#define FSAI_FIELDS(_X, _s)                                     \
+   _X(_s, max_iter, FIELD_INT, .i = 1)                          \
+   _X(_s, print_level, FIELD_INT)                               \
+   _X(_s, algo_type, FIELD_INT, .i = 1, .values = &k_fsai_algo) \
+   _X(_s, ls_type, FIELD_INT, .i = 1)                           \
+   _X(_s, max_steps, FIELD_INT, .i = 5)                         \
+   _X(_s, max_step_size, FIELD_INT, .i = 3)                     \
+   _X(_s, max_nnz_row, FIELD_INT, .i = 15)                      \
+   _X(_s, num_levels, FIELD_INT, .i = 1)                        \
+   _X(_s, eig_max_iters, FIELD_INT, .i = 5)                     \
+   _X(_s, threshold, FIELD_REAL, .r = 1.0e-3)                   \
+   _X(_s, kap_tolerance, FIELD_REAL, .r = 1.0e-3)               \
+   _X(_s, tolerance, FIELD_REAL)
 
-/* Define num_fields macro */
-#define FSAI_NUM_FIELDS (sizeof(FSAI_field_offset_map) / sizeof(FSAI_field_offset_map[0]))
-
-/* Generate the various function declarations/definitions and the field_offset_map object
- */
-GENERATE_PREFIXED_COMPONENTS_WITH_DEFAULTS(FSAI) // LCOV_EXCL_LINE
-
-/*-----------------------------------------------------------------------------
- * FSAIGetValidValues
- *-----------------------------------------------------------------------------*/
-
-StrIntMapArray
-hypredrv_FSAIGetValidValues(const char *key)
-{
-   if (!strcmp(key, "algo_type"))
-   {
-      static StrIntMap map[] = {{"bj-afsai", 1}, {"bj-afsai-omp", 2}, {"bj-sfsai", 3}};
-
-      return STR_INT_MAP_ARRAY_CREATE(map);
-   }
-   else
-   {
-      return STR_INT_MAP_ARRAY_VOID();
-   }
-}
-
-/*-----------------------------------------------------------------------------
- * hypredrv_FSAICreate
- *-----------------------------------------------------------------------------*/
+FIELD_SCHEMA(FSAI, FSAI_args)
 
 void
 hypredrv_FSAICreate(const FSAI_args *args, HYPRE_Solver *precon_ptr)
 {
 #if !HYPRE_CHECK_MIN_VERSION(22500, 0)
    (void)args;
-   hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
-   hypredrv_ErrorMsgAdd("FSAI requires hypre >= 2.25.0");
+   hypredrv_ErrorFail(ERROR_INVALID_PRECON, "FSAI requires hypre >= 2.25.0");
    *precon_ptr = NULL;
    return;
 #else

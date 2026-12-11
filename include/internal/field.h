@@ -12,40 +12,76 @@
 #include "internal/containers.h"
 #include "internal/yaml.h"
 
-typedef void (*SetterFnc)(void *, YAMLnode *);
+typedef enum
+{
+   FIELD_INT,
+   FIELD_REAL,
+   FIELD_STRING,
+   FIELD_CHAR,
+   FIELD_INT_ARRAY,
+   FIELD_REAL_ARRAY,
+   FIELD_STACK_ARRAY,
+   FIELD_NESTED,
+   FIELD_CUSTOM,
+   FIELD_NOOP,
+   FIELD_KIND_COUNT
+} FieldKind;
 
-typedef struct FieldOffsetMap_struct
+/* Range constraint applied to integer values; kept separate from the kind so other
+ * kinds can reuse it. */
+typedef enum
+{
+   FIELD_ANY,
+   FIELD_GE0,
+   FIELD_GT0
+} FieldCheck;
+
+typedef struct FieldSchema_struct FieldSchema;
+
+typedef struct FieldDesc_struct
 {
    const char *name;
-   size_t      offset;
-   size_t      size; /* sizeof the member (HYPRE_Int may be 64-bit) */
-   SetterFnc   setter;
-} FieldOffsetMap;
+   size_t      offset, size;
+   FieldKind   kind;
+   FieldCheck  check;
+   union
+   {
+      long long   i;
+      double      r;
+      const char *s;
+   };
+   const StrIntMapArray *values;
+   const FieldSchema    *schema;
+   void (*set)(void *field, YAMLnode *node);
+} FieldDesc;
 
-/*-----------------------------------------------------------------------------
- * Macros
- *-----------------------------------------------------------------------------*/
+/* Optional hooks cover what a table row cannot express: init sets state that is not a
+ * YAML key, release frees allocations before a nested section is replaced, and parse
+ * replaces the generic key walk for sections with irregular syntax (tag lets one hook
+ * serve several schemas). */
+struct FieldSchema_struct
+{
+   const FieldDesc *fields;
+   StrArray         keys;
+   size_t           size;
+   int              tag;
+   void (*init)(void *base);
+   void (*release)(void *base);
+   void (*parse)(const FieldSchema *schema, void *base, YAMLnode *parent);
+};
 
-// clang-format off
-/* `size` is taken for every member (pointers included); only integer members use it. */
-#define FIELD_OFFSET_MAP_ENTRY(_st, _field_name, _setter) \
-   {#_field_name, offsetof(_st, _field_name), sizeof(((_st *)0)->_field_name), _setter} /* NOLINT(bugprone-sizeof-expression) */
-// clang-format on
+void   hypredrv_FieldDefaults(const FieldSchema *, void *);
+size_t hypredrv_FieldValidate(const FieldSchema *, YAMLnode *);
+void   hypredrv_FieldAssign(const FieldDesc *, void *, YAMLnode *);
+bool   hypredrv_FieldParse(const FieldSchema *, void *, YAMLnode *, const YAMLnode *);
+void   hypredrv_FieldSetNested(const FieldSchema *, void *, YAMLnode *);
+StrIntMapArray hypredrv_FieldValues(const FieldSchema *, const char *);
 
-/*-----------------------------------------------------------------------------
- * Prototypes
- *-----------------------------------------------------------------------------*/
+#define FIELD_ONOFF .values = &hypredrv_OnOffMapArray
 
-void hypredrv_FieldOffsetMapSet(const FieldOffsetMap *, void *, YAMLnode *);
-void hypredrv_FieldTypeIntSet(void *, YAMLnode *);
-void hypredrv_FieldTypeNonNegIntSet(void *, YAMLnode *);
-void hypredrv_FieldTypePositiveIntSet(void *, YAMLnode *);
-void hypredrv_FieldTypeIntArraySet(void *, YAMLnode *);
-void hypredrv_FieldTypeStackIntArraySet(void *, YAMLnode *);
-void hypredrv_FieldTypeDoubleSet(void *, YAMLnode *);
-void hypredrv_FieldTypeDoubleArraySet(void *, YAMLnode *);
-void hypredrv_FieldTypeCharSet(void *, YAMLnode *);
-void hypredrv_FieldTypeStringSet(void *, YAMLnode *);
-void hypredrv_FieldTypeNoopSet(void *, YAMLnode *);
+#define FIELD_MAP(_name, ...)                                                            \
+   static const StrIntMap      _name##_pairs[] = {__VA_ARGS__};                          \
+   static const StrIntMapArray _name           = {_name##_pairs, sizeof(_name##_pairs) / \
+                                                                    sizeof(_name##_pairs[0])}
 
 #endif /* FIELD_HEADER */

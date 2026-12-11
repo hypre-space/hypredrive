@@ -10,34 +10,13 @@
 
 #include "HYPRE_parcsr_ls.h"
 
-struct YAMLnode_struct;
-
-/*--------------------------------------------------------------------------
- * FSAI preconditioner arguments struct
- *--------------------------------------------------------------------------*/
-
 typedef struct FSAI_args_struct
 {
-   HYPRE_Int  max_iter;
-   HYPRE_Int  print_level;
-   HYPRE_Int  algo_type;
-   HYPRE_Int  ls_type;
-   HYPRE_Int  max_steps;
-   HYPRE_Int  max_step_size;
-   HYPRE_Int  max_nnz_row;
-   HYPRE_Int  num_levels;
-   HYPRE_Int  eig_max_iters;
-   HYPRE_Real threshold;
-   HYPRE_Real kap_tolerance;
-   HYPRE_Real tolerance;
+   HYPRE_Int  max_iter, print_level, algo_type, ls_type, max_steps;
+   HYPRE_Int  max_step_size, max_nnz_row, num_levels, eig_max_iters;
+   HYPRE_Real threshold, kap_tolerance, tolerance;
 } FSAI_args;
 
-/*--------------------------------------------------------------------------
- * Public prototypes
- *--------------------------------------------------------------------------*/
-
-void hypredrv_FSAISetDefaultArgs(FSAI_args *);
-void hypredrv_FSAISetArgs(void *, struct YAMLnode_struct *);
 void hypredrv_FSAICreate(const FSAI_args *, HYPRE_Solver *);
 
 #endif /* FSAI_HEADER */

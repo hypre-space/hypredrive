@@ -13,8 +13,7 @@ file. Application code can pass a YAML string to ``HYPREDRV_InputArgsParse``. Bo
 use the same YAML structure.
 
 Most keywords are optional and have default values. In a file-based driver workflow,
-the ``preconditioner`` section is required unless the solver is itself a ParCSR method
-(see :ref:`ParCSRSolvers`); ``solver`` defaults to ``pcg`` and
+iterative solvers require a ``preconditioner`` section. The ``solver`` defaults to ``pcg`` and
 ``linear_system`` must provide a file-backed system. Library callers can omit the
 ``linear_system`` section when they attach in-memory matrices and vectors through the
 C API. The reference marks conditionally required keywords as `possibly required`.
@@ -137,10 +136,6 @@ caller may instead attach the matrix and vectors programmatically.
 - ``type`` - The format of the linear system matrix. Available options are ``online``,
   ``ij``, ``parcsr``, and ``mtx``. The default value is ``ij``. The file reader supports
   ``ij`` and ``mtx``; ``online`` and ``parcsr`` are for programmatic/in-memory workflows.
-
-- ``interface`` - The kind of matrix and vector handles that a library caller attaches.
-  Available options are ``ij``, ``struct``, and ``sstruct``. The default value is
-  ``ij``. See :ref:`StructuredInterfaces`. The file-based driver always uses ``ij``.
 
 - ``matrix_filename`` - (Possibly required) Filename of the linear system matrix. A
   file-based run can use this, ``matrix_basename``, or ``sequence_filename`` as its
@@ -524,304 +519,20 @@ uncompressed manifest contains provenance and debug information. This includes t
 range, input paths, codec, and build metadata. The manifest does not affect run-time
 reconstruction. See :ref:`utilities` for the container structure.
 
-.. _StructuredInterfaces:
-
-Struct and SStruct interfaces
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-With ``interface: struct`` or ``interface: sstruct``, hypredrive solves systems whose
-matrix and vectors are hypre Struct or SStruct objects. This requires hypre 3.0.0 or
-newer; older builds reject both values when the input is parsed.
-
-The application builds and assembles the objects with hypre's own construction
-routines and attaches them with the usual calls:
-``HYPREDRV_LinearSystemSetMatrix``, ``HYPREDRV_LinearSystemSetRHS`` and, optionally,
-``HYPREDRV_LinearSystemSetPrecMatrix``, ``HYPREDRV_LinearSystemSetSolution``,
-``HYPREDRV_LinearSystemSetInitialGuess`` and
-``HYPREDRV_LinearSystemSetReferenceSolution``. The same create, setup, apply and
-query calls then run the solver. ``HYPREDRV_LinearSystemGetMatrix``, ``GetRHS`` and
-``GetSolution`` return the Struct/SStruct handles.
-
-.. code-block:: yaml
-
-    linear_system:
-      interface: struct
-    solver:
-      pfmg:
-        relative_tol: 1.0e-8
-        max_iter: 100
-
-Rules for the Struct/SStruct interfaces:
-
-- **Select the interface before attaching objects.** Parse the configuration first.
-  An omitted ``interface`` key inherits the interface already bound to the object, and
-  an explicit change is rejected while matrices, vectors or solvers are attached.
-- **The interface is a contract.** A ``HYPRE_Matrix`` or ``HYPRE_Vector`` handle does
-  not identify its type, so hypredrive cannot detect a handle of the wrong kind:
-  attaching one is undefined behavior. Set the interface in the application (an inline
-  YAML string or an override argument) and not in a file that users edit.
-- **Objects must be assembled and compatible.** The matrix must be square. All
-  attached objects must share one grid, ghost layout and memory location. SStruct
-  objects must use ``HYPRE_SSTRUCT`` storage; ``HYPRE_PARCSR`` and ``HYPRE_STRUCT``
-  storage are rejected. hypredrive checks compatibility on all ranks before setup.
-- **Objects must live where the solve runs.** hypredrive does not migrate Struct/SStruct
-  objects and does not change hypre's global memory location under these interfaces.
-  With GPU support, hypre creates new objects in device memory, which matches the
-  default ``general.exec_policy: device``. For a host run on a GPU-enabled build, call
-  ``HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST)`` and
-  ``HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST)`` before creating the objects and set
-  ``general.exec_policy: host``. A mismatch is reported as an error before setup.
-- **Assembly values on GPUs.** hypre reads the values passed to
-  ``HYPRE_StructMatrixSetBoxValues``, ``HYPRE_SStructMatrixSetBoxValues`` and the
-  vector equivalents in the memory location of the object, so pass device memory
-  for device objects (see ``StructuredValuesStage`` in ``examples/src/C_laplacian``).
-- **Device limits (observed with hypre 3.2.1 and CUDA 13.3).** ``ssamg`` with
-  ``interp_type: unstructured`` crashes in hypre's setup on device objects, so it is
-  rejected under ``general.exec_policy: device``. SSAMG setup on multi-part grids
-  fails in cuSPARSE SpGEMM, so these interfaces always use hypre's own SpGEMM:
-  ``general.use_vendor_spgemm`` is ignored.
-- **Do not change hypre's global memory location after building Struct/SStruct objects.**
-  hypre's structured solvers require it to match the location their operands were
-  created with, even on CPU-only builds. An ``ij`` object in the same process sets it
-  from its own ``general.exec_policy`` when its solver is created
-  (``HYPRE_SetMemoryLocation``). If an application mixes ``ij`` and Struct/SStruct objects, it
-  should use the same ``general.exec_policy`` for both and build the Struct/SStruct objects
-  after the first ``ij`` solver is created.
-- **Valid solvers and preconditioners:**
-
-  .. list-table::
-     :header-rows: 1
-     :widths: 14 30 28 28
-
-     * - Interface
-       - Standalone ``solver``
-       - Krylov ``solver``
-       - ``preconditioner``
-     * - ``ij``
-       - ``amg``, ``mgr``, ``ilu``, ``fsai``, ``ams``, ``ads``, ``schwarz``
-         (:ref:`ParCSRSolvers`)
-       - ``pcg``, ``gmres``, ``fgmres``, ``bicgstab``
-       - the ParCSR methods, ``none``
-     * - ``struct``
-       - ``pfmg``, ``smg``
-       - the same four
-       - ``pfmg``, ``smg``, ``none``
-     * - ``sstruct``
-       - ``syspfmg``, ``split``, ``ssamg``
-       - the same four
-       - ``syspfmg``, ``split``, ``ssamg``, ``none``
-
-- **An omitted** ``preconditioner`` **section means** ``none``. hypredrive never
-  selects a Struct/SStruct multigrid method implicitly. A standalone solver takes no
-  preconditioner, and it rejects a preconditioning matrix that differs from the
-  system matrix.
-- **These features are IJ-only** and return an error under a Struct/SStruct interface when
-  requested: reading or generating systems (``LinearSystemBuild``, file inputs,
-  ``SetRHS(NULL)``), CSR and array input, ``file`` and ``random`` initial guesses,
-  flat value and length getters, norms other than L2, linear-system dumps and
-  printing, scaling, dofmaps and dof labels, null-space modes, state vectors, the
-  eigenspectrum, adaptive preconditioner reuse, and the MGR/AMS/ADS auxiliary
-  operators.
-
-Read the solution through hypre after ``HYPREDRV_LinearSystemGetSolution``. For an
-SStruct vector, call ``HYPRE_SStructVectorGather`` before ``GetValues`` or
-``GetBoxValues``; hypredrive does not gather for you.
-
 Solver
 ------
 
-The optional ``solver`` section specifies the solver configuration. If it is
-omitted, hypredrive uses ``pcg``. These Krylov solver types are available:
+The optional ``solver`` section specifies the linear solver configuration. If it is
+omitted, hypredrive uses ``pcg``. These solver types are available:
 
 - ``pcg`` - Preconditioned conjugate gradient.
 - ``bicgstab`` - Bi-conjugate gradient stabilized.
 - ``gmres`` - Generalized minimal residual.
 - ``fgmres`` - Flexible generalized minimal residual.
-
-These Struct/SStruct multigrid methods run as standalone solvers, without a Krylov solver or a
-preconditioner (see :ref:`StructuredSolvers`):
-
-- ``pfmg``, ``smg`` - Struct multigrid (``interface: struct``).
-- ``syspfmg``, ``split``, ``ssamg`` - SStruct solvers (``interface: sstruct``).
-
-The ParCSR preconditioner methods also run as standalone solvers (see
-:ref:`ParCSRSolvers`):
-
-- ``amg``, ``mgr``, ``ilu``, ``fsai``, ``ams``, ``ads``, ``schwarz`` (``interface: ij``),
-  and the scalar relaxation solvers ``jacobi`` and ``gauss-seidel``.
+- ``dsuperlu`` - Distributed sparse LU with SuperLU_DIST.
+- ``mumps`` - Distributed sparse direct solve with MUMPS.
 
 Put the solver type on a new indentation level under ``solver``.
-
-.. _ParCSRSolvers:
-
-ParCSR methods as solvers
-~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Any method of the ``preconditioner`` section can be the solver itself: it iterates
-until the residual is small instead of applying one cycle per Krylov iteration. Write
-the method under ``solver`` with the keys of its preconditioner section, and omit the
-``preconditioner`` section (an explicit one is rejected):
-
-.. code-block:: yaml
-
-   solver:
-     amg:
-       tolerance: 1.0e-8
-       max_iter: 50
-       coarsening:
-         type: pmis
-
-The scalar form (``solver: amg``) uses the method defaults. ``solver: jacobi`` and
-``solver: gauss-seidel`` are single-level relaxation solvers.
-
-The method's own ``max_iter`` and ``tolerance`` keys are the stopping options. Their
-defaults depend on the role:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 24 38 38
-
-   * - Behavior
-     - Solver
-     - Preconditioner
-   * - Stopping defaults
-     - ``tolerance: 1.0e-6``, ``max_iter: 100``
-     - ``tolerance: 0``, ``max_iter: 1`` (one application)
-   * - Initial guess
-     - uses the current solution
-     - starts from zero on each application
-   * - Operator
-     - sets up and solves with the system matrix
-     - sets up and applies with the preconditioning matrix
-
-As for the Struct/SStruct solvers, convergence is the verified relative residual
-:math:`\|b - Ax\|_2 / \|b\|_2`, computed once after each solve and compared with
-``tolerance`` (``HYPREDRV_LinearSolverSetRelativeTol`` changes it). A solve that stops at
-``max_iter`` above the tolerance is *not converged*, and the call still returns success.
-``HYPREDRV_LinearSolverGetNumIter`` returns the number of iterations hypre ran, and
-``HYPREDRV_LinearSolverGetSetupTime`` the time of ``HYPREDRV_LinearSolverSetup``.
-
-Differences between the methods:
-
-- ``fsai`` always runs ``max_iter`` iterations: hypre's tolerance test for FSAI is not a
-  relative residual test. ``tolerance`` still defines convergence.
-- ``ilu`` is a Richardson iteration on a one-level factorization and needs many
-  iterations on large systems.
-- ``schwarz`` iterates only for the overlapping variants (``ras-*`` and ``as-*``). The
-  domain-based variants (``mp``, ``ad``, ``par-ad``, ``par-mp`` and ``mp-fw``) apply one
-  sweep per solve in hypre: ``max_iter`` and ``tolerance`` do not drive them, the reported
-  iteration count is 1, and convergence is whatever the verified residual says.
-- ``mgr`` needs a dofmap, and ``ams`` and ``ads`` need their discrete operators and
-  coordinates, exactly as preconditioners. A missing input is reported at setup. An ``mgr``
-  without reduction levels and with a coarsest-level solver other than ``amg`` (or with a
-  nested Krylov solver) applies that solver once per solve, so ``max_iter`` does not
-  drive it and the reported iteration count is 1.
-- ``schwarz`` is not available on GPUs.
-
-Examples: ``examples/ex1-amg-solver.yml``, ``examples/ex1-ilu-solver.yml``,
-``examples/ex5-mgr-solver.yml`` (with ``ex5-solver.yml``),
-``examples/src/C_maxwell/ams-solver.yml`` and ``examples/src/C_graddiv/ads-solver.yml``.
-
-A standalone ParCSR method rejects a preconditioning matrix that differs from the system
-matrix and a ``struct`` or ``sstruct`` interface. It works with ``solver.scaling``.
-Preconditioner reuse and variants apply to preconditioners only.
-
-.. _StructuredSolvers:
-
-Struct and SStruct solvers
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Each Struct/SStruct method accepts the scalar form (``solver: pfmg``) and the mapped form. The
-same keys configure the method as a ``preconditioner``. The two roles differ only in
-their defaults:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 24 38 38
-
-   * - Behavior
-     - Standalone solver
-     - Preconditioner
-   * - Stopping defaults
-     - ``relative_tol: 1.0e-6``, ``max_iter: 100``
-     - ``relative_tol: 0``, ``max_iter: 1`` (one cycle)
-   * - Initial guess
-     - uses the current solution
-     - starts from zero on each application
-   * - Operator
-     - sets up and solves with the system matrix
-     - sets up and applies with the preconditioning matrix
-
-All five methods accept ``relative_tol``, ``max_iter``, ``print_level`` and
-``logging``. The remaining keys are:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 16 84
-
-   * - Method
-     - Additional keys
-   * - ``pfmg``
-     - ``rel_change``, ``max_levels``, ``relax_type`` (``jacobi``, ``weighted-jacobi``,
-       ``rb-gs``, ``rb-gs-nonsym``), ``jacobi_weight``, ``rap_type`` (``galerkin``,
-       ``non-galerkin``, ``general``), ``num_pre_relax``, ``num_post_relax``,
-       ``skip_relax``
-   * - ``smg``
-     - ``rel_change``, ``memory_use``, ``num_pre_relax``, ``num_post_relax``
-   * - ``syspfmg``
-     - ``rel_change``, ``relax_type`` (``jacobi``, ``weighted-jacobi``, ``rb-gs``),
-       ``jacobi_weight``, ``num_pre_relax``, ``num_post_relax``, ``skip_relax``
-   * - ``split``
-     - ``struct_solver`` (``smg``, ``pfmg``, ``jacobi``; default ``smg``)
-   * - ``ssamg``
-     - ``rel_change``, ``max_levels``, ``interp_type`` (``structured``,
-       ``unstructured``), ``relax_type`` (``jacobi``, ``weighted-jacobi``,
-       ``l1-jacobi``, ``rb-gs``), ``relax_weight``, ``num_pre_relax``,
-       ``num_post_relax``, ``num_coarse_relax``, ``skip_relax``,
-       ``coarse_solver_type`` (``weighted-jacobi``, ``boomeramg``),
-       ``max_coarse_size``, ``non_galerkin_rap``, ``print_freq``
-
-A negative ``jacobi_weight`` or ``relax_weight`` (the default) keeps hypre's own weight.
-The array-valued grid-spacing options (``dxyz``) are not available.
-
-**Convergence.** hypre's Struct/SStruct multigrid solvers return successfully when they reach
-``max_iter``, and their own final residual norm is taken in the middle of a cycle. A
-standalone solver therefore reports hypredrive's own result. After each solve,
-hypredrive computes :math:`\|b - Ax\|_2 / \|b\|_2` (the denominator is 1 for a zero
-right-hand side). ``HYPREDRV_LinearSolverGetFinalRelativeResidualNorm`` returns that
-value. ``HYPREDRV_LinearSolverGetConverged`` reports convergence when it is at or below
-``relative_tol``. This test can disagree with hypre's own stopping test near the
-tolerance, in either direction. Consequences:
-
-- A solve that stops at ``max_iter`` above the tolerance is *not converged*, and the
-  call still returns success.
-- With ``relative_tol: 0`` (a fixed number of cycles), the solver is reported as not
-  converged unless the residual is exactly zero.
-- With ``rel_change`` enabled, the hypre solver must also have stopped before
-  ``max_iter``.
-- ``max_iter: 0`` is rejected for a standalone solver.
-
-hypre's early exits are kept as they are. With a positive tolerance and a zero
-right-hand side, ``pfmg``, ``smg``, ``syspfmg`` and ``split`` return a zero solution
-without iterating, even from a nonzero guess; ``ssamg`` keeps iterating. The multigrid
-methods run at least one cycle from an exact initial guess.
-
-``HYPREDRV_LinearSolverGetSetupTime`` returns the time to build the multigrid
-hierarchy. Each ``HYPREDRV_LinearSolverSetup`` call rebuilds it; repeated
-``HYPREDRV_LinearSolverApply`` calls reuse it.
-
-Method restrictions that hypredrive enforces because hypre does not:
-
-- ``syspfmg`` accepts a single part with cell-centered variables.
-- ``ssamg`` accepts one variable per part. Several coupled parts are supported.
-- ``ssamg`` uses structured interpolation by default (hypre's documented default).
-  The ``unstructured`` variant fails for some grid sizes, and in parallel on grids
-  with inter-part graph entries, in hypre 3.2.1.
-- ``split`` is a block-Jacobi iteration over the diagonal Struct blocks. It converges
-  slowly on strongly coupled systems; give it a suitable ``max_iter``.
-
-When a Struct/SStruct multigrid method preconditions ``pcg``, choose symmetric options (for
-example equal ``num_pre_relax`` and ``num_post_relax``, and a symmetric ``relax_type``).
 
 Scaling
 ~~~~~~~
@@ -927,6 +638,11 @@ Available keywords:
 
 Scaling requires hypre 3.0.0 or newer. On older builds, YAML parsing succeeds,
 but hypredrive logs a message and disables scaling at run time.
+
+With ``solver: dsuperlu`` or ``solver: mumps``, hypredrive skips this scaling
+and factors the unscaled system. Scaling does not change a direct solution, and
+both libraries equilibrate the matrix themselves. Direct solvers nested in MGR
+work on the system that the enclosing Krylov solver scaled.
 
 Example configuration with RHS L2 scaling:
 
@@ -1154,13 +870,159 @@ given below:
         relative_tol: 1.0e-6
         absolute_tol: 0.0
 
+Distributed direct solvers
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``solver: dsuperlu`` or ``solver: mumps`` for native defaults. The standalone
+adapters factor the assembled system matrix. They accept an omitted
+``preconditioner`` section or ``preconditioner: none``. Build each adapter with
+the corresponding CMake option in :doc:`installation`.
+
+.. code-block:: yaml
+
+   solver:
+     dsuperlu:
+       reuse: symbolic
+       iterative_refinement: double
+
+.. code-block:: yaml
+
+   solver:
+     mumps:
+       reuse: factors
+       matrix_type: unsymmetric
+       workspace_growth_percent: 30
+       icntl:
+         49: 1
+
+The adapters use real double precision, square ParCSR operators with matching
+row and column partitions, and one RHS per apply. Both libraries take host
+arrays, so the adapters stage device-resident operands through host memory.
+MUMPS ``matrix_type: spd`` and ``matrix_type: symmetric`` use the lower triangle
+of the supplied operator. These choices require a matrix with the specified
+properties. The residual check always uses the full operator.
+
+A successful apply preserves the RHS and returns the solution in the solution
+vector's memory location. ``relative_tol`` (default ``1e-8``) controls the
+verified relative L2 residual, and direct solves report zero iterations.
+A residual above tolerance reports nonconvergence with the computed solution
+still available. Native backend failures return a solver error. A failed apply
+keeps the factors for later applies.
+
+Repeat ``LinearSolverApply`` with a new RHS to use the current factors, even
+with ``reuse: none``. Call setup after attaching a different matrix or modifying
+a matrix in place. The ``reuse`` setting controls how much work setup can reuse.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 45 40
+
+   * - Policy
+     - Same stored graph
+     - Changed graph or communicator
+   * - ``none``
+     - Analyze and factor every time.
+     - Analyze and factor.
+   * - ``ordering`` (SuperLU_DIST)
+     - Reuse the column permutation and elimination tree, then factor.
+     - Analyze and factor.
+   * - ``symbolic``
+     - Reuse analysis and refactor the current values.
+     - Analyze and factor.
+   * - ``factors``
+     - Keep factors when values are bitwise unchanged, otherwise refactor with
+       symbolic reuse.
+     - Analyze and factor.
+
+SuperLU_DIST symbolic reuse also retains row permutation and scaling, so
+numeric changes must remain suitable for those choices. Graph comparison uses
+the actual storage order and includes explicit zeros. With a non-``none``
+policy, ``LinearSolverDestroy`` releases the active solver and keeps its factor
+memory for the next create/setup cycle. Object destruction and accepted
+configuration replacement free retained memory. Verbose logging reports the
+reuse decision, fallback reason, phase timings, and counters. Set
+``HYPREDRV_LOG_LEVEL=2`` and use ``general.num_repetitions: 3`` on a fixed
+system to compare cold setup, symbolic reuse, and factor reuse. On the
+distributed ``ps3d10pt7`` example, both adapters reported three cold setups
+with ``none``, one analysis and three factorizations with ``symbolic``, and
+one analysis and one factorization with ``factors``.
+
+Run ``hypredrive-cli --help solver dsuperlu`` or ``hypredrive-cli --help solver mumps``
+for the available controls. SuperLU_DIST accepts explicit process-grid
+dimensions and checks whether the installed library supplies the requested
+permutations and optional algorithms. Some tuning parameters can be overridden
+by the native ``SUPERLU_*`` environment variables. ``print_statistics: on``
+prints the native phase times after each setup and apply.
+``parallel_symbolic: on`` requires ``column_permutation: natural`` or
+``parmetis``, and selects ``parmetis`` when no column permutation is given.
+``row_permutation: hwpm`` requires a square process grid.
+
+MUMPS accepts named controls and allowlisted one-based ``icntl`` and ``cntl``
+indices. A native control may be set once, using its name or its index.
+Explicit orderings must be available in the installed library.
+``parallel_ordering`` requires ``analysis: parallel``. With fewer than two
+working processes or at most 50 unknowns, MUMPS runs that analysis sequentially
+and uses SCOTCH in place of PT-SCOTCH or METIS in place of ParMETIS. Out-of-core
+paths and prefixes preserve case. Without ``ooc_directory`` or ``ooc_prefix``,
+MUMPS reads its ``MUMPS_OOC_TMPDIR`` or ``MUMPS_OOC_PREFIX`` environment
+variable. For complete null-pivot diagnostics, use
+key ``13: 1`` inside the ``icntl`` mapping to disable the ScaLAPACK root.
+MUMPS distributed RHS mode does not offer native iterative refinement.
+With tree parallelism (key ``48`` in ``icntl``), MUMPS requires the OpenMP
+thread count of its analysis. If the application changes that count, setup
+analyzes the matrix again, and an apply with the retained factors runs without
+tree parallelism.
+
+With ``general.exec_policy: device``, each adapter enables the native GPU
+offload of a library built with GPU support, and logs the effective setting at
+``HYPREDRV_LOG_LEVEL=1``. A library built without GPU support factors on the
+host. Changing the execution policy discards retained factors.
+
+- SuperLU_DIST offloads Schur-complement updates of the factorization
+  (``superlu_acc_offload``). The native ``SUPERLU_ACC_OFFLOAD`` environment
+  variable overrides the execution policy. The triangular solve runs on the
+  host, and setup rejects ``SUPERLU_ACC_SOLVE=1``. SuperLU_DIST uses the GPU
+  that hypre selected, unless ``SUPERLU_BIND_MPI_GPU`` is set.
+- MUMPS 5.9.0 or later offloads dense factorization kernels to one GPU per MPI
+  process (key ``51: 1`` in ``icntl``). The analysis and solve phases
+  stay on the host. An explicit ``icntl`` value for key ``51`` takes precedence
+  over the execution policy, and ``0`` keeps the factorization on the host. The
+  log reports GPU flops and seconds after each factorization. Both are zero when
+  no front is large enough to offload or MUMPS was built without GPU support. MUMPS 5.9.2 GPU builds compiled with
+  ``NDEBUG`` skip the setup and shutdown of their memory-pinning thread and can
+  crash at exit. The bundled build corrects this. With an external build, use
+  ``51: 0`` until it carries the same correction.
+
+MGR accepts these same method blocks under ``coarsest_level``. Per-level
+``f_relaxation`` is available with the version of hypre that provides external
+per-level F-solver callbacks. Both coarse and per-level F use were tested
+with hypre 3.2.1. A retained direct child normally runs setup on
+the rebuilt child matrix. If MGR component reuse explicitly skips that setup,
+the previous factors remain in use for that component.
+
+.. code-block:: yaml
+
+   solver: fgmres
+   preconditioner:
+     mgr:
+       level:
+         0:
+           f_dofs: [0]
+           f_relaxation:
+             dsuperlu:
+               reuse: symbolic
+       coarsest_level:
+         mumps:
+           reuse: factors
+
 Preconditioner
 --------------
 
-The ``preconditioner`` section specifies the preconditioner configuration. It is
-mandatory under ``interface: ij``. Under ``interface: struct`` and ``sstruct``, an
-omitted section means ``none``. Available options for the preconditioner type are:
+The ``preconditioner`` section specifies the preconditioner configuration.
+It is mandatory for iterative solvers. Available options for the preconditioner type are:
 
+- ``none`` - run the Krylov solver without a preconditioner. Use the scalar form
+  ``preconditioner: none``.
 - ``amg`` - algebraic multigrid (BoomerAMG).
 - ``jacobi`` - one Jacobi sweep.
 - ``gauss-seidel`` - one forward hybrid Gauss-Seidel sweep.
@@ -1170,9 +1032,6 @@ omitted section means ``none``. Available options for the preconditioner type ar
 - ``ams``: auxiliary-space Maxwell solver (for H(curl) / edge-element problems).
 - ``ads``: auxiliary-space divergence solver (for H(div) / face-element problems).
 - ``schwarz``: overlapping Schwarz (available with HYPRE 3.1.0 develop number 55 or newer).
-- ``pfmg``, ``smg``: Struct multigrid (``interface: struct``; see :ref:`StructuredSolvers`).
-- ``syspfmg``, ``split``, ``ssamg``: SStruct methods (``interface: sstruct``).
-- ``none``: no preconditioner (scalar form only: ``preconditioner: none``).
 
 Put a configurable preconditioner type at a new indentation level below
 ``preconditioner``. The fixed ``jacobi`` and ``gauss-seidel`` types use scalar forms.
@@ -1212,9 +1071,7 @@ Preconditioner reuse
 For a **sequence of linear systems**, you can reuse one preconditioner across multiple
 systems. Examples include multiple right-hand sides and time steps. This reuse reduces
 setup work. `hypredrive` rebuilds the preconditioner only at selected system indices. At
-other indices, it applies the previous factorization. The reused preconditioner was built
-for the first system's size (and, for Struct/SStruct, its grid and ghost layout), so every
-system of the sequence must keep it: a system of another size needs a rebuild.
+other indices, it applies the previous factorization.
 
 A ``reuse`` subsection under ``preconditioner`` configures this behavior.
 

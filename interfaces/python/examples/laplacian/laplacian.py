@@ -205,33 +205,45 @@ def build_csr(grid: Grid, stencil: int, c: tuple[float, float, float],
     import hypredrive as hd
 
     offsets = stencil_offsets(stencil, c, c2)
-    indptr = [0]
-    cols: list[int] = []
-    data: list[float] = []
-    rhs: list[float] = []
+    nrows = int(np.prod(grid.local_shape))
     nx, ny, nz = grid.shape
+    xs, ys, zs = grid.slices
+    lx, ly, _ = grid.local_shape
+    row_start = grid.row_start
 
-    for x, y, z in owned_points(grid):
-        row = gid(x, y, z, grid)
-        diag = 0.0
-        row_rhs = 1.0 if y == 0 else 0.0
+    # Count the intersection of this block with each shifted global grid.
+    # Allocate CSR storage once, including the diagonal of every owned row.
+    nnz = nrows
+    for dx, dy, dz, _ in offsets:
+        widths = [max(0, min(s.stop, n - shift) - max(s.start, -shift))
+                  for s, n, shift in zip(grid.slices, grid.shape, (dx, dy, dz))]
+        nnz += widths[0] * widths[1] * widths[2]
+    indptr = np.empty(nrows + 1, dtype=hd.BIGINT_DTYPE)
+    cols = np.empty(nnz, dtype=hd.BIGINT_DTYPE)
+    data = np.empty(nnz, dtype=hd.REAL_DTYPE)
+    rhs = np.empty(nrows, dtype=hd.REAL_DTYPE)
+    diag = -sum(weight for _, _, _, weight in offsets)
+    pos = 0
+    indptr[0] = 0
+    for i, (x, y, z) in enumerate(owned_points(grid)):
+        row = row_start + i
         for dx, dy, dz, weight in offsets:
             xn, yn, zn = x + dx, y + dy, z + dz
-            diag -= weight
-            if 0 <= xn < nx and 0 <= yn < ny and 0 <= zn < nz:
-                cols.append(gid(xn, yn, zn, grid))
-                data.append(weight)
-        cols.append(row)
-        data.append(diag)
-        rhs.append(row_rhs)
-        indptr.append(len(cols))
-
-    return (
-        np.asarray(indptr, dtype=hd.BIGINT_DTYPE),
-        np.asarray(cols, dtype=hd.BIGINT_DTYPE),
-        np.asarray(data, dtype=hd.REAL_DTYPE),
-        np.asarray(rhs, dtype=hd.REAL_DTYPE),
-    )
+            if xs.start <= xn < xs.stop and ys.start <= yn < ys.stop and zs.start <= zn < zs.stop:
+                col = row + (dz * ly + dy) * lx + dx
+            elif 0 <= xn < nx and 0 <= yn < ny and 0 <= zn < nz:
+                col = gid(xn, yn, zn, grid)
+            else:
+                continue
+            cols[pos] = col
+            data[pos] = weight
+            pos += 1
+        cols[pos] = row
+        data[pos] = diag
+        pos += 1
+        rhs[i] = 1.0 if y == 0 else 0.0
+        indptr[i + 1] = pos
+    return indptr, cols, data, rhs
 
 
 def default_options():
@@ -247,25 +259,33 @@ def default_options():
     )
 
 
-def mpi_dtype(dtype: np.dtype):
-    return MPI.DOUBLE if np.dtype(dtype) == np.float64 else MPI.FLOAT
+def residual_norm(grid, indptr, cols, data, rhs, x_local) -> float:
+    """Compute the true L2 residual using only locally referenced solution entries."""
+    start = grid.row_start
+    off_rank = (cols < start) | (cols >= start + x_local.size)
+    halo = np.unique(cols[off_rank])
 
+    # Sorted global ids fall into contiguous owner ranges. Replies arrive in
+    # the same order as the requests, including empty ranges on non-neighbors.
+    counts = np.diff(np.searchsorted(halo, grid.rank_offsets), append=halo.size)
+    incoming_counts = np.empty_like(counts)
+    grid.comm.Alltoall(counts, incoming_counts)
+    incoming = np.empty(incoming_counts.sum(), dtype=cols.dtype)
+    id_type = MPI.INT64_T if cols.itemsize == 8 else MPI.INT32_T
+    grid.comm.Alltoallv([halo, counts, id_type], [incoming, incoming_counts, id_type])
+    x = np.empty(x_local.size + halo.size, dtype=x_local.dtype)
+    x[:x_local.size] = x_local
+    grid.comm.Alltoallv([x_local[incoming - start], (incoming_counts, None)],
+                        [x[x_local.size:], (counts, None)])
+    indices = np.subtract(cols, start, dtype=np.intp)
+    indices[off_rank] = x_local.size + np.searchsorted(halo, cols[off_rank])
 
-def gather_solution(grid: Grid, x_local: np.ndarray) -> np.ndarray:
-    counts = np.asarray(grid.comm.allgather(x_local.size), dtype=np.int32)
-    displs = np.asarray(grid.comm.allgather(grid.row_start), dtype=np.int32)
-    x = np.empty(np.prod(grid.shape), dtype=x_local.dtype)
-    grid.comm.Allgatherv(x_local, [x, counts, displs, mpi_dtype(x_local.dtype)])
-    return x
-
-
-def residual_norm(indptr, cols, data, rhs, x_global) -> float:
-    r2 = 0.0
+    local_r2 = 0.0
     for row in range(rhs.size):
-        start, stop = int(indptr[row]), int(indptr[row + 1])
-        r = float(rhs[row]) - float(np.dot(data[start:stop], x_global[cols[start:stop]]))
-        r2 += r * r
-    return r2
+        entries = slice(indptr[row], indptr[row + 1])
+        residual = rhs[row] - np.dot(data[entries], x[indices[entries]])
+        local_r2 += float(residual) ** 2
+    return float(np.sqrt(grid.comm.allreduce(local_r2, op=MPI.SUM)))
 
 
 def write_vtk(grid: Grid, x_local: np.ndarray, stencil: int) -> Path:
@@ -329,9 +349,7 @@ def main() -> None:
         x_local = drv.get_solution()
         solution_norm = drv.solution_norm()
 
-    x_global = gather_solution(grid, x_local)
-    local_r2 = residual_norm(indptr, cols, data, rhs, x_global)
-    res_norm = np.sqrt(grid.comm.allreduce(local_r2, op=MPI.SUM))
+    res_norm = residual_norm(grid, indptr, cols, data, rhs, x_local)
 
     if args.visualize:
         try:

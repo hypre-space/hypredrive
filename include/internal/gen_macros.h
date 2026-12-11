@@ -10,268 +10,61 @@
 
 #include "internal/field.h"
 
-/**
- * @brief Defines a function to get valid keys.
- *
- * @details This macro generates a function that constructs a static array
- * of key names from a given map and returns it as a StrArray object type.
- *
- * @param _funcName Name of the generated function.
- * @param _numFields Number of fields in the map.
- * @param _map Name of the map containing field information.
- */
-#define DEFINE_GET_VALID_KEYS_FUNC(_funcName, _numFields, _map) \
-   StrArray _funcName(void)                                     \
-   {                                                            \
-      static const char *_keys[_numFields];                     \
-      for (size_t i = 0; i < _numFields; i++)                   \
-      {                                                         \
-         _keys[i] = _map[i].name;                               \
-      }                                                         \
-      return STR_ARRAY_CREATE(_keys);                           \
+#define FIELD_KEY(_s, _f, ...) #_f,
+
+#define FIELD_DESC(_s, _f, _kind, ...) \
+   {.name   = #_f,                     \
+    .offset = offsetof(_s, _f),        \
+    .size   = sizeof(((_s *)0)->_f),   \
+    .kind   = (_kind),                 \
+    __VA_ARGS__},
+
+#define FIELD_SCHEMA(_n, _type, ...)                                                \
+   static const char     *_n##_keys[]           = {_n##_FIELDS(FIELD_KEY, _type)};  \
+   static const FieldDesc _n##_descs[]          = {_n##_FIELDS(FIELD_DESC, _type)}; \
+   const FieldSchema      hypredrv_##_n##Schema = {                                 \
+           .fields = _n##_descs,                                                    \
+           .keys   = {_n##_keys, sizeof(_n##_keys) / sizeof(_n##_keys[0])},         \
+           .size   = sizeof(_type),                                                 \
+      __VA_ARGS__};                                                            \
+   StrArray hypredrv_##_n##GetValidKeys(void)                                       \
+   {                                                                                \
+      return hypredrv_##_n##Schema.keys;                                            \
+   }                                                                                \
+   StrIntMapArray hypredrv_##_n##GetValidValues(const char *key)                    \
+   {                                                                                \
+      return hypredrv_FieldValues(&hypredrv_##_n##Schema, key);                     \
    }
 
-/**
- * @brief Declares a function to get valid values.
- *
- * @details This macro generates a function that retrieves valid values
- * as a StrIntMapArray object type. No restrictions are imposed on the
- * valid values, so we create a void map
- *
- * @param _prefix Prefix used in the naming of the declared function.
- */
-#define hypredrv_DEFINE_VOID_GET_VALID_VALUES_FUNC(_prefix) \
-   StrIntMapArray _prefix##GetValidValues(const char *key)  \
-   {                                                        \
-      (void)key;                                            \
-      return STR_INT_MAP_ARRAY_VOID();                      \
-   }
+#define DECLARE_SCHEMA(_n)                                     \
+   extern const FieldSchema hypredrv_##_n##Schema;             \
+   StrArray                 hypredrv_##_n##GetValidKeys(void); \
+   StrIntMapArray           hypredrv_##_n##GetValidValues(const char *);
 
-/**
- * @brief Declares a function to set default arguments.
- *
- * @param _fnPrefix Function name prefix (e.g. hypredrv_AMG).
- * @param _argsType Args struct type (e.g. AMG_args).
- */
-#define DECLARE_SET_DEFAULT_ARGS_FUNC(_fnPrefix, _argsType) \
-   void _fnPrefix##SetDefaultArgs(_argsType *);
-
-/**
- * @brief Define a wrapper setter that also sets a "type" field on the parent struct.
- *
- * @details Useful when a YAML key (e.g., "ilu") selects a variant stored in a union
- * and the parent args struct must record the selected variant type.
- *
- * The generated function has signature compatible with FieldOffsetMap setters:
- *   void (*setter)(void*, const YAMLnode*)
- *
- * @param _func_name Name of the generated wrapper function.
- * @param _parent    Parent struct type (e.g., MGRcls_args).
- * @param _field     Field name within _parent (e.g., amg, ilu).
- * @param _type      Integer type value to write into ((_parent*)...)->type.
- * @param _setter    The real setter to invoke after setting the type.
- */
-#define DEFINE_TYPED_SETTER(_func_name, _parent, _field, _type, _setter)    \
-   static void _func_name(void *v, YAMLnode *n)                             \
-   {                                                                        \
-      ((_parent *)((char *)v - offsetof(_parent, _field)))->type = (_type); \
-      _setter(v, n);                                                        \
-   }
-
-/**
- * @brief Defines a function to set arguments from a YAML node.
- *
- * @param _prefix Struct prefix for args type (e.g. AMG).
- * @param _fnPrefix Function name prefix (e.g. hypredrv_AMG).
- */
-#define DEFINE_SET_ARGS_FROM_YAML_FUNC(_prefix, _fnPrefix)                               \
-   void _fnPrefix##SetArgsFromYAML(void *vargs, YAMLnode *parent)                        \
-   {                                                                                     \
-      _prefix##_args *args = (_prefix##_args *)vargs;                                    \
-      hypredrv_YAMLSetArgsGeneric((void *)args, parent, _fnPrefix##GetValidKeys(),       \
-                                  _fnPrefix##GetValidValues, _prefix##_field_offset_map, \
-                                  NULL);                                                 \
-   }
-
-/**
- * @brief Defines a function to set arguments of a generic struct.
- *
- * @param _prefix Struct prefix for args type.
- * @param _fnPrefix Function name prefix for callables.
- */
-#define DEFINE_SET_ARGS_FUNC(_prefix, _fnPrefix)          \
-   void _fnPrefix##SetArgs(void *vargs, YAMLnode *parent) \
-   {                                                      \
-      _prefix##_args *args = (_prefix##_args *)vargs;     \
-      _fnPrefix##SetDefaultArgs(args);                    \
-      _fnPrefix##SetArgsFromYAML((void *)args, parent);   \
-   }
-
-/**
- * @brief Adds an entry in the field offset map.
- *
- * @details X-macro used to generate an entry in a field offset map array,
- *          associating a structure member with a setter. It is designed to work in
- *          conjunction with the DEFINE_FIELD_OFFSET_MAP macro
- *
- * @param _prefix The prefix to be concatenated with _field to form the structure member.
- * @param _field The field/member of the structure.
- * @param _setter The function or macro to set the value of the field/member.
- */
-#define ADD_FIELD_OFFSET_ENTRY(_prefix, _field, _setter) \
-   FIELD_OFFSET_MAP_ENTRY(_prefix##_args, _field, _setter),
-
-/**
- * @brief A macro to define a field offset map for a given prefix.
- *
- * @details This macro generates a static array of FieldOffsetMap, containing
- *          entries created by ADD_FIELD_OFFSET_ENTRY macro, each associating
- *          a structure field with a setter.
- *
- * @param _prefix The prefix used to identify the structure and its fields/members.
- */
-#define DEFINE_FIELD_OFFSET_MAP(_prefix) \
-   static const FieldOffsetMap _prefix##_field_offset_map[] = {_prefix##_FIELDS(_prefix)};
-
-/**
- * @def GENERATE_PREFIXED_COMPONENTS(prefix)
- *
- * @brief An X-macro for generating a series of component definitions, declarations,
- * and initializations based on the provided prefix.
- *
- * @details This is an aggregate macro that generates several utility functions,
- * declarations and a field offset map. Callable functions use the hypredrv_ prefix
- * (e.g. hypredrv_AMGSetArgs); struct types use the bare prefix (e.g. AMG_args).
- *
- * Usage:
- * @code
- * GENERATE_PREFIXED_COMPONENTS(AMG)
- * @endcode
- *
- * Generates hypredrv_AMGGetValidKeys, hypredrv_AMGSetArgsFromYAML, hypredrv_AMGSetArgs,
- * etc., with AMG_args and AMG_field_offset_map for types.
- */
-#define GENERATE_PREFIXED_COMPONENTS(prefix)                                        \
-   DEFINE_FIELD_OFFSET_MAP(prefix)                                                  \
-   DEFINE_GET_VALID_KEYS_FUNC(hypredrv_##prefix##GetValidKeys, prefix##_NUM_FIELDS, \
-                              prefix##_field_offset_map)                            \
-   DECLARE_SET_DEFAULT_ARGS_FUNC(hypredrv_##prefix, prefix##_args)                  \
-   DEFINE_SET_ARGS_FROM_YAML_FUNC(prefix, hypredrv_##prefix)                        \
-   DEFINE_SET_ARGS_FUNC(prefix, hypredrv_##prefix)
-
-/**
- * @brief Adds an entry in the field offset map from a 4-column field list.
- *
- * @details Applier for X-macro field lists of the form _X(_prefix, field, setter,
- *          default). Generates the same map entry as ADD_FIELD_OFFSET_ENTRY,
- *          ignoring the default value column.
- */
-#define ADD_FIELD_OFFSET_ENTRY4(_prefix, _field, _setter, _default) \
-   FIELD_OFFSET_MAP_ENTRY(_prefix##_args, _field, _setter),
-
-/**
- * @brief Generates a default-value assignment from a 4-column field list entry.
- */
-#define ADD_FIELD_DEFAULT_ENTRY4(_prefix, _field, _setter, _default) \
-   _args->_field = (_default);
-
-/**
- * @brief Defines a field offset map from a 4-column field list.
- *
- * @details Counterpart of DEFINE_FIELD_OFFSET_MAP for field lists that take an
- *          applier macro as first argument: _prefix##_FIELDS(_X, _prefix).
- */
-#define DEFINE_FIELD_OFFSET_MAP4(_prefix)                       \
-   static const FieldOffsetMap _prefix##_field_offset_map[] = { \
-      _prefix##_FIELDS(ADD_FIELD_OFFSET_ENTRY4, _prefix)};
-
-/**
- * @brief Defines a SetDefaultArgs function generated from a 4-column field list,
- *        assigning each field its default value column.
- */
-#define DEFINE_SET_DEFAULT_ARGS_FROM_FIELDS(_prefix)              \
-   void hypredrv_##_prefix##SetDefaultArgs(_prefix##_args *_args) \
-   {                                                              \
-      _prefix##_FIELDS(ADD_FIELD_DEFAULT_ENTRY4, _prefix)         \
-   }
-
-/**
- * @brief Like GENERATE_PREFIXED_COMPONENTS, but for 4-column field lists carrying
- *        default values: SetDefaultArgs is generated from the list instead of
- *        being declared for manual implementation.
- *
- * Prefer this form for flat args structs whose defaults are plain constants.
- * Use GENERATE_PREFIXED_COMPONENTS when defaults cannot live in a macro column
- * (conditional on build flags, nested sub-struct initialization, or unions).
- */
-#define GENERATE_PREFIXED_COMPONENTS_WITH_DEFAULTS(prefix)                          \
-   DEFINE_FIELD_OFFSET_MAP4(prefix)                                                 \
-   DEFINE_GET_VALID_KEYS_FUNC(hypredrv_##prefix##GetValidKeys, prefix##_NUM_FIELDS, \
-                              prefix##_field_offset_map)                            \
-   DEFINE_SET_DEFAULT_ARGS_FROM_FIELDS(prefix)                                      \
-   DEFINE_SET_ARGS_FROM_YAML_FUNC(prefix, hypredrv_##prefix)                        \
-   DEFINE_SET_ARGS_FUNC(prefix, hypredrv_##prefix)
-
-/**
- * @brief Like DEFINE_SET_ARGS_FUNC, for args that own memory. A YAML key may
- *        repeat (last wins), so first release what a previous parse of the same
- *        key allocated; needs a _fnPrefix##ReleaseArgs(_prefix##_args *).
- */
-#define DEFINE_SET_ARGS_RELEASING_FUNC(_prefix, _fnPrefix) \
-   void _fnPrefix##SetArgs(void *vargs, YAMLnode *parent)  \
-   {                                                       \
-      _prefix##_args *args = (_prefix##_args *)vargs;      \
-      _fnPrefix##ReleaseArgs(args);                        \
-      _fnPrefix##SetDefaultArgs(args);                     \
-      _fnPrefix##SetArgsFromYAML((void *)args, parent);    \
-   }
-
-/**
- * @brief Like GENERATE_PREFIXED_COMPONENTS, but uses a custom prefixSetArgsFromYAML;
- *        `_set_args_def` defines prefixSetArgs (DEFINE_SET_ARGS_FUNC or
- *        DEFINE_SET_ARGS_RELEASING_FUNC).
- */
-#define hypredrv_GENERATE_PREFIXED_COMPONENTS_CUSTOM_YAML_WITH(prefix, _set_args_def) \
-   DEFINE_FIELD_OFFSET_MAP(prefix)                                                    \
-   DEFINE_GET_VALID_KEYS_FUNC(hypredrv_##prefix##GetValidKeys, prefix##_NUM_FIELDS,   \
-                              prefix##_field_offset_map)                              \
-   DECLARE_SET_DEFAULT_ARGS_FUNC(hypredrv_##prefix, prefix##_args)                    \
-   _set_args_def(prefix, hypredrv_##prefix)
-
-#define hypredrv_GENERATE_PREFIXED_COMPONENTS_CUSTOM_YAML(prefix) \
-   hypredrv_GENERATE_PREFIXED_COMPONENTS_CUSTOM_YAML_WITH(prefix, DEFINE_SET_ARGS_FUNC)
-
-/**
- * @brief Declares the type-agnostic callables generated for a prefix.
- *
- * @details One prototype per generated function, shared by the defining file, the
- *          help printer, and the tests.
- */
-#define DECLARE_PREFIXED_COMPONENTS(prefix)                               \
-   StrArray       hypredrv_##prefix##GetValidKeys(void);                  \
-   StrIntMapArray hypredrv_##prefix##GetValidValues(const char *);        \
-   void           hypredrv_##prefix##SetArgsFromYAML(void *, YAMLnode *); \
-   void           hypredrv_##prefix##SetArgs(void *, YAMLnode *);
-
-DECLARE_PREFIXED_COMPONENTS(General)
-DECLARE_PREFIXED_COMPONENTS(Scaling)
-DECLARE_PREFIXED_COMPONENTS(EigSpec)
-DECLARE_PREFIXED_COMPONENTS(Cheby)
-DECLARE_PREFIXED_COMPONENTS(AMG)
-DECLARE_PREFIXED_COMPONENTS(AMGint)
-DECLARE_PREFIXED_COMPONENTS(AMGcsn)
-DECLARE_PREFIXED_COMPONENTS(AMGagg)
-DECLARE_PREFIXED_COMPONENTS(AMGrlx)
-DECLARE_PREFIXED_COMPONENTS(AMGsmt)
-DECLARE_PREFIXED_COMPONENTS(ILU)
-DECLARE_PREFIXED_COMPONENTS(FSAI)
-DECLARE_PREFIXED_COMPONENTS(AMS)
-DECLARE_PREFIXED_COMPONENTS(ADS)
-DECLARE_PREFIXED_COMPONENTS(Schwarz)
-DECLARE_PREFIXED_COMPONENTS(MGR)
-DECLARE_PREFIXED_COMPONENTS(MGRlvl)
-DECLARE_PREFIXED_COMPONENTS(MGRcls)
-DECLARE_PREFIXED_COMPONENTS(MGRfrlx)
-DECLARE_PREFIXED_COMPONENTS(MGRgrlx)
+DECLARE_SCHEMA(General)
+DECLARE_SCHEMA(LinearSystem)
+DECLARE_SCHEMA(PCG)
+DECLARE_SCHEMA(GMRES)
+DECLARE_SCHEMA(FGMRES)
+DECLARE_SCHEMA(BiCGSTAB)
+DECLARE_SCHEMA(Scaling)
+DECLARE_SCHEMA(EigSpec)
+DECLARE_SCHEMA(Cheby)
+DECLARE_SCHEMA(AMG)
+DECLARE_SCHEMA(AMGint)
+DECLARE_SCHEMA(AMGcsn)
+DECLARE_SCHEMA(AMGagg)
+DECLARE_SCHEMA(AMGrlx)
+DECLARE_SCHEMA(AMGsmt)
+DECLARE_SCHEMA(ILU)
+DECLARE_SCHEMA(FSAI)
+DECLARE_SCHEMA(AMS)
+DECLARE_SCHEMA(ADS)
+DECLARE_SCHEMA(Schwarz)
+DECLARE_SCHEMA(MGR)
+DECLARE_SCHEMA(MGRlvl)
+DECLARE_SCHEMA(MGRcls)
+DECLARE_SCHEMA(MGRfrlx)
+DECLARE_SCHEMA(MGRgrlx)
 
 #endif /* GEN_MACROS_HEADER */

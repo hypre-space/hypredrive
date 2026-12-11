@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../common/cell_centered.h"
+#include "../common/example_mpi.h"
 #include "HYPREDRV.h"
 #include "HYPREDRV_utils.h"
 
@@ -142,7 +144,7 @@ prod3(const HYPRE_Int n[3])
 static HYPRE_Int
 ceil_div_int(HYPRE_Int numerator, HYPRE_Int denominator)
 {
-   return (numerator + denominator - 1) / denominator;
+   return numerator / denominator + (numerator % denominator != 0);
 }
 
 static void
@@ -153,7 +155,7 @@ factor_mpi_grid(const DarcyMesh *mesh, int nprocs, HYPRE_Int parts[3])
    int factors[64];
    int nfactors  = 0;
    int remaining = nprocs;
-   for (int factor = 2; factor * factor <= remaining; factor++)
+   for (int factor = 2; factor <= remaining / factor; factor++)
    {
       while (remaining % factor == 0 &&
              nfactors < (int)(sizeof(factors) / sizeof(factors[0])))
@@ -656,15 +658,6 @@ print_usage(void)
    return 0;
 }
 
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
-}
-
 static int
 parse_args(int argc, char **argv, DarcyParams *params, int rank, int nprocs)
 {
@@ -831,7 +824,6 @@ parse_args(int argc, char **argv, DarcyParams *params, int rank, int nprocs)
    int has_mpi_grid = params->mpi_grid[0] || params->mpi_grid[1] || params->mpi_grid[2];
    if (has_mpi_grid)
    {
-      HYPRE_BigInt mpi_grid_product = 1;
       for (int d = 0; d < 3; d++)
       {
          if (params->mpi_grid[d] <= 0)
@@ -845,14 +837,12 @@ parse_args(int argc, char **argv, DarcyParams *params, int rank, int nprocs)
                printf("Error: cannot partition inactive dimension %c\n", "xyz"[d]);
             return 1;
          }
-         mpi_grid_product *= params->mpi_grid[d];
       }
-      if (mpi_grid_product != nprocs)
+      if (!GridMatchesCommSize(params->mpi_grid, 3, nprocs))
       {
          if (!rank)
          {
-            printf("Error: -P product must equal MPI ranks (%lld != %d)\n",
-                   (long long)mpi_grid_product, nprocs);
+            printf("Error: -P product must equal MPI ranks (%d)\n", nprocs);
          }
          return 1;
       }
@@ -905,6 +895,7 @@ append_real(HYPRE_Real **values_ptr, size_t *count_ptr, size_t *capacity_ptr,
 {
    if (*count_ptr == *capacity_ptr)
    {
+      if (*capacity_ptr > SIZE_MAX / sizeof(HYPRE_Real) / 2) return 1;
       size_t      next_capacity = *capacity_ptr ? 2 * *capacity_ptr : 4096;
       HYPRE_Real *next_values =
          (HYPRE_Real *)realloc(*values_ptr, next_capacity * sizeof(HYPRE_Real));
@@ -944,6 +935,7 @@ read_permeability_values(MPI_Comm comm, const char *path, HYPRE_Real **values_pt
          int    rc    = fscanf(fp, "%lf", &value);
          if (rc == EOF)
          {
+            failed = ferror(fp) != 0;
             break;
          }
          if (rc != 1 || !isfinite(value))
@@ -996,7 +988,8 @@ read_permeability_values(MPI_Comm comm, const char *path, HYPRE_Real **values_pt
 static HYPRE_BigInt
 nearest_source_index(HYPRE_BigInt dst, HYPRE_BigInt ndst, HYPRE_BigInt nsrc)
 {
-   HYPRE_BigInt src = ((2 * dst + 1) * nsrc) / (2 * ndst);
+   HYPRE_BigInt src =
+      (HYPRE_BigInt)(((2 * (uint64_t)dst + 1) * nsrc) / (2 * (uint64_t)ndst));
    return src < nsrc ? src : nsrc - 1;
 }
 
@@ -1160,9 +1153,16 @@ build_system_csr(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layout
       return 1;
    }
 
-   HYPRE_Int    nloc         = disc->num_cell_flux_dofs(mesh);
-   HYPRE_BigInt nnz_capacity = local_rows * (2 * (nloc + 1));
-   if (nnz_capacity < 0 || (HYPRE_BigInt)(size_t)nnz_capacity != nnz_capacity)
+   HYPRE_Int nloc = disc->num_cell_flux_dofs(mesh);
+   /* A diagonal permeability couples a flux row to at most three parallel
+    * faces and two pressures. Allow one extra diagonal in each continuity row
+    * for the hypre 3.0 compatibility path below. */
+   uint64_t npressure = (uint64_t)layout->count_cells[rank];
+   uint64_t nnz_capacity =
+      5 * ((uint64_t)local_rows - npressure) + (nloc + 1) * npressure;
+   if (nnz_capacity > SIZE_MAX / sizeof(HYPRE_Real) ||
+       nnz_capacity > SIZE_MAX / sizeof(HYPRE_BigInt) ||
+       (uint64_t)(HYPRE_BigInt)nnz_capacity != nnz_capacity)
    {
       fprintf(stderr, "[rank %d] Error: local nonzero count is too large\n", rank);
       free(dofmap);
@@ -1197,7 +1197,7 @@ build_system_csr(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layout
 #define DARCY_APPEND_ROW()                                                           \
    do                                                                                \
    {                                                                                 \
-      if (nnz + nentries > nnz_capacity)                                             \
+      if ((uint64_t)nnz + nentries > nnz_capacity)                                   \
       {                                                                              \
          fprintf(stderr, "[rank %d] Error: local CSR capacity was underestimated\n", \
                  rank);                                                              \
@@ -1395,8 +1395,7 @@ pressure_l2_error(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layou
    HYPRE_Int rx, ry, rz;
    layout_rank_coords(layout, rank, &rx, &ry, &rz);
 
-   HYPRE_Real local_err = 0.0;
-   HYPRE_Real local_ref = 0.0;
+   HYPRE_Real sums[2] = {0.0, 0.0};
    for (HYPRE_BigInt k = layout->z0[rz]; k < layout->z1[rz]; k++)
    {
       for (HYPRE_BigInt j = layout->y0[ry]; j < layout->y1[ry]; j++)
@@ -1408,17 +1407,14 @@ pressure_l2_error(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layou
                                      (k + 0.5) * mesh->h[2]};
             HYPRE_Real   u_ref    = 1.0 - coord[drive_axis] / mesh->L[drive_axis];
             HYPRE_Real   diff     = x[row - ilower] - u_ref;
-            local_err += diff * diff * cell_volume(mesh);
-            local_ref += u_ref * u_ref * cell_volume(mesh);
+            sums[0] += diff * diff;
+            sums[1] += u_ref * u_ref;
          }
       }
    }
 
-   HYPRE_Real global_err = 0.0;
-   HYPRE_Real global_ref = 0.0;
-   MPI_Allreduce(&local_err, &global_err, 1, MPI_DOUBLE, MPI_SUM, comm);
-   MPI_Allreduce(&local_ref, &global_ref, 1, MPI_DOUBLE, MPI_SUM, comm);
-   return sqrt(global_err / global_ref);
+   MPI_Allreduce(MPI_IN_PLACE, sums, 2, HYPRE_MPI_REAL, MPI_SUM, comm);
+   return sqrt(sums[0] / sums[1]);
 }
 
 static const char *
@@ -1508,8 +1504,8 @@ write_vti_piece(const char *filename, const DarcyMesh *mesh, const HYPRE_Int ext
                  "  <ImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" "
                  "Origin=\"0 0 0\" Spacing=\"%.17g %.17g %.17g\">\n",
                  (long long)extent[0], (long long)extent[1], (long long)extent[2],
-                 (long long)extent[3], (long long)extent[4], (long long)extent[5], sx, sy,
-                 sz) < 0;
+                 (long long)extent[3], (long long)extent[4], (long long)extent[5],
+                 (double)sx, (double)sy, (double)sz) < 0;
    rc |= fprintf(fp, "    <Piece Extent=\"%lld %lld %lld %lld %lld %lld\">\n",
                  (long long)extent[0], (long long)extent[1], (long long)extent[2],
                  (long long)extent[3], (long long)extent[4], (long long)extent[5]) < 0;
@@ -1577,8 +1573,8 @@ write_pvti_master(const char *filename, const char *piece_base, const DarcyMesh 
                  "GhostLevel=\"0\" Origin=\"0 0 0\" "
                  "Spacing=\"%.17g %.17g %.17g\">\n",
                  (long long)whole[0], (long long)whole[1], (long long)whole[2],
-                 (long long)whole[3], (long long)whole[4], (long long)whole[5], sx, sy,
-                 sz) < 0;
+                 (long long)whole[3], (long long)whole[4], (long long)whole[5],
+                 (double)sx, (double)sy, (double)sz) < 0;
    rc |= fprintf(fp, "    <PCellData Scalars=\"pressure\" Vectors=\"flux\" "
                      "Tensors=\"permeability\">\n") < 0;
    rc |= fprintf(fp, "      <PDataArray type=\"Float64\" Name=\"pressure\"/>\n") < 0;
@@ -1628,69 +1624,40 @@ write_vtk_output(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layout
    MPI_Comm_rank(comm, &rank);
    MPI_Comm_size(comm, &nprocs);
 
-   int *counts = (int *)calloc((size_t)nprocs, sizeof(int));
-   int *displs = (int *)calloc((size_t)nprocs, sizeof(int));
-   if (!counts || !displs)
-   {
-      free(counts);
-      free(displs);
-      return 1;
-   }
-   for (int r = 0; r < nprocs; r++)
-   {
-      if ((HYPRE_BigInt)(int)layout->total[r] != layout->total[r] ||
-          (HYPRE_BigInt)(int)layout->offset[r] != layout->offset[r])
-      {
-         if (!rank) printf("Error: VTK output is too large for MPI_Allgatherv\n");
-         free(counts);
-         free(displs);
-         return 1;
-      }
-      counts[r] = (int)layout->total[r];
-      displs[r] = (int)layout->offset[r];
-   }
-
-   HYPRE_Real *solution = (HYPRE_Real *)malloc((size_t)layout->N * sizeof(HYPRE_Real));
-   if (!solution)
-   {
-      free(counts);
-      free(displs);
-      return 1;
-   }
-
-   MPI_Allgatherv(local_solution, counts[rank], MPI_DOUBLE, solution, counts, displs,
-                  MPI_DOUBLE, comm);
-   free(counts);
-   free(displs);
-
-   if ((HYPRE_BigInt)(size_t)layout->count_cells[rank] != layout->count_cells[rank])
-   {
-      free(solution);
-      return 1;
-   }
    size_t      n_cells        = (size_t)layout->count_cells[rank];
-   HYPRE_Real *pressure       = (HYPRE_Real *)malloc(n_cells * sizeof(HYPRE_Real));
    HYPRE_Real *flux           = (HYPRE_Real *)calloc(3 * n_cells, sizeof(HYPRE_Real));
    HYPRE_Real *perm           = (HYPRE_Real *)calloc(6 * n_cells, sizeof(HYPRE_Real));
    int         use_uint64_ids = (double)mesh->n_cells > (double)UINT32_MAX;
    void       *cell_ids       = use_uint64_ids ? malloc(n_cells * sizeof(uint64_t))
                                                : malloc(n_cells * sizeof(uint32_t));
-   if (!pressure || !flux || !perm || !cell_ids)
-   {
-      free(solution);
-      free(pressure);
-      free(flux);
-      free(perm);
-      free(cell_ids);
-      return 1;
-   }
+   if (!flux || !perm || !cell_ids) MPI_Abort(comm, 1);
 
    HYPRE_Int rx, ry, rz;
    layout_rank_coords(layout, rank, &rx, &ry, &rz);
-   HYPRE_Real ax = face_area(mesh, 0);
-   HYPRE_Real ay = face_area(mesh, 1);
-   HYPRE_Real az = face_area(mesh, 2);
-   size_t     p  = 0;
+   HYPRE_Int cells[3] = {layout->x1[rx] - layout->x0[rx], layout->y1[ry] - layout->y0[ry],
+                         layout->z1[rz] - layout->z0[rz]};
+   const HYPRE_Int coords[3] = {rx, ry, rz};
+   const int       stride[3] = {1, layout->P[0], layout->P[0] * layout->P[1]};
+   int             lower[3], upper[3];
+   for (int d = 0; d < 3; d++)
+   {
+      lower[d] = coords[d] > 0 ? rank - stride[d] : MPI_PROC_NULL;
+      upper[d] = coords[d] + 1 < layout->P[d] ? rank + stride[d] : MPI_PROC_NULL;
+   }
+   const HYPRE_BigInt count[3] = {layout->count_xf[rank], layout->count_yf[rank],
+                                  layout->count_zf[rank]};
+   for (int dir = 0; dir < mesh->dim; dir++)
+   {
+      const int   staggered[3] = {dir == 0, dir == 1, dir == 2};
+      HYPRE_Real *center =
+         CellCenterValues(comm, lower, upper, cells, staggered, local_solution);
+      HYPRE_Real area = face_area(mesh, dir);
+      for (size_t i = 0; i < n_cells; i++) flux[3 * i + dir] = center[i] / area;
+      free(center);
+      local_solution += count[dir];
+   }
+   const HYPRE_Real *pressure = local_solution; /* pressure follows the flux blocks */
+   size_t            p        = 0;
    for (HYPRE_BigInt k = layout->z0[rz]; k < layout->z1[rz]; k++)
    {
       for (HYPRE_BigInt j = layout->y0[ry]; j < layout->y1[ry]; j++)
@@ -1698,27 +1665,7 @@ write_vtk_output(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layout
          for (HYPRE_BigInt i = layout->x0[rx]; i < layout->x1[rx]; i++)
          {
             HYPRE_BigInt cell = cell_index(mesh, i, j, k);
-            pressure[p]       = solution[layout_cell(layout, i, j, k)];
-            flux[3 * p]       = 0.5 *
-                          (solution[layout_xface(layout, mesh, i, j, k)] +
-                           solution[layout_xface(layout, mesh, i + 1, j, k)]) /
-                          ax;
-            if (mesh->dim >= 2)
-            {
-               flux[3 * p + 1] = 0.5 *
-                                 (solution[layout_yface(layout, mesh, i, j, k)] +
-                                  solution[layout_yface(layout, mesh, i, j + 1, k)]) /
-                                 ay;
-            }
-            if (mesh->dim >= 3)
-            {
-               flux[3 * p + 2] = 0.5 *
-                                 (solution[layout_zface(layout, mesh, i, j, k)] +
-                                  solution[layout_zface(layout, mesh, i, j, k + 1)]) /
-                                 az;
-            }
-
-            HYPRE_Real kx =
+            HYPRE_Real   kx =
                mesh->Kinv_cells ? 1.0 / cell_Kinv(mesh, cell, 0) : mesh->K[0];
             HYPRE_Real ky =
                mesh->Kinv_cells ? 1.0 / cell_Kinv(mesh, cell, 1) : mesh->K[1];
@@ -1804,8 +1751,6 @@ write_vtk_output(MPI_Comm comm, const DarcyMesh *mesh, const DarcyLayout *layout
       free(base);
    }
 
-   free(solution);
-   free(pressure);
    free(flux);
    free(perm);
    free(cell_ids);
@@ -1832,7 +1777,9 @@ main(int argc, char **argv)
 
    DarcyMesh mesh;
    init_mesh(&params, &mesh);
-   if (load_permeability_file(comm, &params, &mesh, rank))
+   int failed = load_permeability_file(comm, &params, &mesh, rank);
+   MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, comm);
+   if (failed)
    {
       destroy_mesh(&mesh);
       MPI_Finalize();
@@ -1882,12 +1829,15 @@ main(int argc, char **argv)
    }
 
    DarcyLayout layout;
-   if (init_layout(&mesh, mpi_grid, &layout))
+   failed = init_layout(&mesh, mpi_grid, &layout);
+   MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, comm);
+   if (failed)
    {
       if (!rank)
       {
          printf("Error: failed to create MPI grid partition layout\n");
       }
+      destroy_layout(&layout);
       destroy_mesh(&mesh);
       HYPREDRV_SAFE_CALL(HYPREDRV_Destroy(&hypredrv));
       HYPREDRV_SAFE_CALL(HYPREDRV_Finalize());
@@ -1944,8 +1894,8 @@ main(int argc, char **argv)
       }
       else
       {
-         printf("Permeability diag:    %.3e %.3e %.3e\n", params.K[0], params.K[1],
-                params.K[2]);
+         printf("Permeability diag:    %.3e %.3e %.3e\n", (double)params.K[0],
+                (double)params.K[1], (double)params.K[2]);
       }
       if (params.output_file)
       {
@@ -1993,13 +1943,16 @@ main(int argc, char **argv)
    HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverApply(hypredrv));
    HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverDestroy(hypredrv));
 
-   HYPRE_BigInt sol_length = 0;
-   HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemGetSolutionLength(hypredrv, &sol_length));
-   HYPRE_Real *sol_data =
-      malloc((size_t)(sol_length > 0 ? sol_length : 1) * sizeof(*sol_data));
-   if (!sol_data) MPI_Abort(comm, 1);
-   HYPREDRV_SAFE_CALL(
-      HYPREDRV_LinearSystemCopySolutionValues(hypredrv, sol_length, sol_data));
+   HYPRE_Real *sol_data = NULL;
+   if (!mesh.Kinv_cells || params.output_file)
+   {
+      HYPRE_BigInt sol_length = 0;
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemGetSolutionLength(hypredrv, &sol_length));
+      sol_data = malloc((size_t)(sol_length > 0 ? sol_length : 1) * sizeof(*sol_data));
+      if (!sol_data) MPI_Abort(comm, 1);
+      HYPREDRV_SAFE_CALL(
+         HYPREDRV_LinearSystemCopySolutionValues(hypredrv, sol_length, sol_data));
+   }
    HYPRE_Real rel_err = 0.0;
    if (!mesh.Kinv_cells)
    {
@@ -2014,7 +1967,7 @@ main(int argc, char **argv)
       }
       else
       {
-         printf("relative pressure L2 error : %.6e\n", rel_err);
+         printf("relative pressure L2 error : %.6e\n", (double)rel_err);
       }
    }
 

@@ -232,7 +232,7 @@ def read_vtk_file_regex(raw_content, xml_content):
     return coords, u, v
 
 
-def read_binary_data_array(data_array, binary_data, offset):
+def read_binary_data_array(data_array, binary_data, offset, header_type="UInt32"):
     """Read a binary data array from the appended data section."""
 
     # Get number of components and type
@@ -252,12 +252,12 @@ def read_binary_data_array(data_array, binary_data, offset):
 
     struct_fmt, np_dtype, type_size = type_map[data_type]
 
-    # Read size (4 bytes, int32)
-    if offset + 4 > len(binary_data):
+    length_format = {"UInt32": "<I", "UInt64": "<Q"}[header_type]
+    header_size = struct.calcsize(length_format)
+    if offset + header_size > len(binary_data):
         raise ValueError("Binary data too short")
-    size_bytes = binary_data[offset:offset+4]
-    size = struct.unpack('i', size_bytes)[0]
-    offset += 4
+    size = struct.unpack_from(length_format, binary_data, offset)[0]
+    offset += header_size
 
     # Read actual data
     n_elements = size // (type_size * n_components)
@@ -283,44 +283,12 @@ def read_vtk_file(vtk_path):
     with open(vtk_path, 'rb') as f:
         raw_content = f.read()
 
-    # Find XML section - files may not have closing tags if binary data follows
-    # Look for </VTKFile> first (complete XML)
-    xml_end = raw_content.find(b'</VTKFile>')
-    if xml_end != -1:
-        # Include the closing tag
-        xml_end = raw_content.find(b'>', xml_end) + 1
-        xml_content = raw_content[:xml_end].decode('utf-8', errors='ignore')
+    appended_start = raw_content.find(b'<AppendedData')
+    if appended_start >= 0:
+        tag_end = raw_content.index(b'>', appended_start) + 1
+        xml_content_clean = raw_content[:tag_end].decode('utf-8') + '</AppendedData></VTKFile>'
     else:
-        # No closing tag - find start of binary data and reconstruct XML
-        appended_start = raw_content.find(b'<AppendedData')
-        if appended_start != -1:
-            # Find the pattern: <AppendedData encoding="raw">\n   _
-            # The underscore marks the start of binary data
-            tag_end = raw_content.find(b'>', appended_start) + 1
-            # Look for the underscore after the tag (with whitespace before it)
-            underscore_pos = raw_content.find(b'_', tag_end)
-            if underscore_pos != -1:
-                # XML ends at the tag end, binary starts after underscore
-                xml_content = raw_content[:tag_end].decode('utf-8', errors='ignore')
-                # Add closing tags to make valid XML
-                xml_content += '\n  </AppendedData>\n</VTKFile>'
-            else:
-                # Fallback
-                xml_content = raw_content[:tag_end].decode('utf-8', errors='ignore')
-                xml_content += '\n  </AppendedData>\n</VTKFile>'
-        else:
-            # Pure ASCII file
-            xml_content = raw_content.decode('utf-8', errors='ignore')
-
-    # Clean XML content - remove any binary contamination
-    # Keep only printable ASCII and common XML characters, but be more aggressive
-    xml_content_clean = ''
-    for c in xml_content:
-        if ord(c) < 128:
-            if c.isprintable() or c in '\n\r\t ':
-                xml_content_clean += c
-            elif c == '<' or c == '>':
-                xml_content_clean += c
+        xml_content_clean = raw_content.decode('utf-8')
 
     # Parse XML - try multiple strategies
     root = None
@@ -366,7 +334,7 @@ def read_vtk_file(vtk_path):
             if underscore_pos != -1:
                 # Binary data starts right after the underscore
                 binary_start = underscore_pos + 1
-                binary_data = raw_content[binary_start:]
+                binary_data = memoryview(raw_content)[binary_start:]
 
     # Extract coordinates
     coords = {}
@@ -380,7 +348,7 @@ def read_vtk_file(vtk_path):
                 offset_str = data_array.get('offset', '0')
                 try:
                     offset = int(offset_str)
-                    arr, _ = read_binary_data_array(data_array, binary_data, offset)
+                    arr, _ = read_binary_data_array(data_array, binary_data, offset, root.get("header_type", "UInt32"))
                     coords[name] = arr
                 except (ValueError, IndexError) as e:
                     raise ValueError(f"Could not read binary coordinate data for {name}: {e}")
@@ -402,7 +370,7 @@ def read_vtk_file(vtk_path):
             offset_str = vel_array.get('offset', '0')
             try:
                 offset = int(offset_str)
-                velocity_data, _ = read_binary_data_array(vel_array, binary_data, offset)
+                velocity_data, _ = read_binary_data_array(vel_array, binary_data, offset, root.get("header_type", "UInt32"))
             except (ValueError, IndexError) as e:
                 raise ValueError(f"Could not read binary velocity data: {e}")
         else:

@@ -1,5 +1,12 @@
-#include <mpi.h>
+/******************************************************************************
+ * Copyright (c) 2024 Lawrence Livermore National Security, LLC and other
+ * HYPRE Project Developers. See the top-level COPYRIGHT file for details.
+ *
+ * SPDX-License-Identifier: MIT
+ ******************************************************************************/
+
 #include <math.h>
+#include <mpi.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +43,6 @@ create_matrix_part_typed(const char *prefix, uint32_t part_id, HYPRE_BigInt row_
       ASSERT_EQ(fwrite(vals, val_elem_size, nnz, fp), nnz);
    }
    fclose(fp);
-
    add_temp_file(filename);
 }
 
@@ -51,793 +57,280 @@ create_matrix_part(const char *prefix, uint32_t part_id, HYPRE_BigInt row_lower,
 }
 
 static void
-assert_matrix_read_rejects(const char *prefix)
+assert_matrix_read_rejects_loc(const char *prefix, HYPRE_MemoryLocation loc)
 {
    HYPRE_IJMatrix mat = NULL;
-
    hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
+   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, loc, &mat);
    ASSERT_NULL(mat);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
    cleanup_temp_files();
 }
 
 static void
-test_hypredrv_IJMatrixReadMultipartBinary_negative_row_rejected(void)
+assert_matrix_read_rejects(const char *prefix)
 {
-   const char     *prefix  = "test_matrix_negative_row";
-   HYPRE_BigInt    rows[1] = {-1};
-   HYPRE_BigInt    cols[1] = {0};
-   const double    vals[1] = {1.0};
-
-   create_matrix_part(prefix, 0, 0, 0, 1, rows, cols, vals);
-   assert_matrix_read_rejects(prefix);
+   assert_matrix_read_rejects_loc(prefix, HYPRE_MEMORY_HOST);
 }
 
 static void
-test_hypredrv_IJMatrixReadMultipartBinary_negative_col_rejected(void)
+test_IJMatrixReadMultipartBinary_valid_dtypes_and_layouts(void)
 {
-   const char     *prefix  = "test_matrix_negative_col";
-   HYPRE_BigInt    rows[1] = {0};
-   HYPRE_BigInt    cols[1] = {-1};
-   const double    vals[1] = {1.0};
+   HYPRE_IJMatrix mat = NULL;
+   void          *obj = NULL;
 
-   create_matrix_part(prefix, 0, 0, 0, 1, rows, cols, vals);
-   assert_matrix_read_rejects(prefix);
-}
+   /* All supported (index_size, value_size) dtype combinations */
+   HYPRE_BigInt rb[1] = {0}, cb[1] = {0};
+   uint32_t     r32[1] = {0}, c32[1] = {0};
+   uint64_t     r64[1] = {0}, c64[1] = {0};
+   double       vd[1] = {5.0};
+   float        vf[1] = {2.5f};
 
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_row_oob_rejected(void)
-{
-   const char     *prefix  = "test_matrix_row_oob";
-   HYPRE_BigInt    rows[1] = {1};
-   HYPRE_BigInt    cols[1] = {0};
-   const double    vals[1] = {1.0};
+   const struct
+   {
+      const void *rows;
+      const void *cols;
+      size_t      idx_sz;
+      const void *vals;
+      size_t      val_sz;
+   } dtype_cases[] = {
+      {rb, cb, sizeof(HYPRE_BigInt), vd, sizeof(double)},
+      {rb, cb, sizeof(HYPRE_BigInt), vf, sizeof(float)},
+      {r32, c32, sizeof(uint32_t), vd, sizeof(double)},
+      {r32, c32, sizeof(uint32_t), vf, sizeof(float)},
+      {r64, c64, sizeof(uint64_t), vd, sizeof(double)},
+      {r64, c64, sizeof(uint64_t), vf, sizeof(float)},
+   };
+   for (size_t i = 0; i < sizeof(dtype_cases) / sizeof(dtype_cases[0]); i++)
+   {
+      const char *prefix = "test_matrix_dtype";
+      create_matrix_part_typed(prefix, 0, 0, 0, 1, dtype_cases[i].rows,
+                               dtype_cases[i].idx_sz, dtype_cases[i].cols,
+                               dtype_cases[i].idx_sz, dtype_cases[i].vals,
+                               dtype_cases[i].val_sz);
+      mat = NULL;
+      obj = NULL;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST,
+                                           &mat);
+      ASSERT_NOT_NULL(mat);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_IJMatrixGetObject(mat, &obj);
+      ASSERT_NOT_NULL(obj);
+      HYPRE_IJMatrixDestroy(mat);
+      cleanup_temp_files();
+   }
 
-   create_matrix_part(prefix, 0, 0, 0, 1, rows, cols, vals);
-   assert_matrix_read_rejects(prefix);
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_col_oob_rejected(void)
-{
-   const char     *prefix  = "test_matrix_col_oob";
-   HYPRE_BigInt    rows[1] = {0};
-   HYPRE_BigInt    cols[1] = {1};
-   const double    vals[1] = {1.0};
-
-   create_matrix_part(prefix, 0, 0, 0, 1, rows, cols, vals);
-   assert_matrix_read_rejects(prefix);
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_nonfinite_float_rejected(void)
-{
-   const char     *prefix  = "test_matrix_nonfinite_float";
-   HYPRE_BigInt    rows[1] = {0};
-   HYPRE_BigInt    cols[1] = {0};
-   const float     vals[1] = {NAN};
-
-   create_matrix_part_typed(prefix, 0, 0, 0, 1, rows, sizeof(HYPRE_BigInt), cols,
-                            sizeof(HYPRE_BigInt), vals, sizeof(float));
-   assert_matrix_read_rejects(prefix);
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_nonfinite_double_rejected(void)
-{
-   const char     *prefix  = "test_matrix_nonfinite_double";
-   HYPRE_BigInt    rows[1] = {0};
-   HYPRE_BigInt    cols[1] = {0};
-   const double    vals[1] = {INFINITY};
-
-   create_matrix_part(prefix, 0, 0, 0, 1, rows, cols, vals);
-   assert_matrix_read_rejects(prefix);
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_success(void)
-{
-   const char    *prefix  = "test_matrix_success";
-   HYPRE_BigInt   rows[1] = {0};
-   HYPRE_BigInt   cols[1] = {0};
-   const double   vals[1] = {5.0};
-   HYPRE_IJMatrix mat     = NULL;
-   void          *obj     = NULL;
-
-   create_matrix_part(prefix, 0, 0, 0, 1, rows, cols, vals);
-
+   /* Zero nnz */
+   create_matrix_part("test_matrix_zero_nnz", 0, 0, 0, 0, NULL, NULL, NULL);
+   mat = NULL;
    hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-
+   hypredrv_IJMatrixReadMultipartBinary("test_matrix_zero_nnz", MPI_COMM_SELF, 1,
+                                        HYPRE_MEMORY_HOST, &mat);
    ASSERT_NOT_NULL(mat);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   HYPRE_IJMatrixDestroy(mat);
+   cleanup_temp_files();
 
-   HYPRE_IJMatrixGetObject(mat, &obj);
-   ASSERT_NOT_NULL(obj);
+   /* Multipart single rank (g_nparts=2) */
+   HYPRE_BigInt r0[1] = {0}, c0[1] = {0}, r1[1] = {1}, c1[1] = {1};
+   const double v1[1] = {1.0};
+   create_matrix_part("test_matrix_mp", 0, 0, 0, 1, r0, c0, v1);
+   create_matrix_part("test_matrix_mp", 1, 1, 1, 1, r1, c1, v1);
+   mat = NULL;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_IJMatrixReadMultipartBinary("test_matrix_mp", MPI_COMM_SELF, 2,
+                                        HYPRE_MEMORY_HOST, &mat);
+   ASSERT_NOT_NULL(mat);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   HYPRE_IJMatrixDestroy(mat);
+   cleanup_temp_files();
 
+   /* Interleaved rows with repeated (row, col) where later duplicate wins */
+   HYPRE_BigInt  rows[7]     = {0, 1, 0, 2, 2, 1, 0};
+   HYPRE_BigInt  cols[7]     = {0, 1, 1, 2, 0, 0, 0};
+   const double  vals[7]     = {9.0, 4.0, -1.0, 6.0, -3.0, -2.0, 5.0};
+   const double  want[9]     = {5.0, -1.0, 0.0, -2.0, 4.0, 0.0, -3.0, 0.0, 6.0};
+   HYPRE_Int     ncols[3]    = {3, 3, 3};
+   HYPRE_BigInt  get_rows[3] = {0, 1, 2};
+   HYPRE_BigInt  get_cols[9] = {0, 1, 2, 0, 1, 2, 0, 1, 2};
+   HYPRE_Complex got[9]      = {0};
+   create_matrix_part("test_matrix_interleaved", 0, 0, 2, 7, rows, cols, vals);
+   mat = NULL;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_IJMatrixReadMultipartBinary("test_matrix_interleaved", MPI_COMM_SELF, 1,
+                                        HYPRE_MEMORY_HOST, &mat);
+   ASSERT_NOT_NULL(mat);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(HYPRE_IJMatrixGetValues(mat, 3, ncols, get_rows, get_cols, got), 0);
+   for (int k = 0; k < 9; k++) ASSERT_EQ_DOUBLE(got[k], want[k], 0.0);
    HYPRE_IJMatrixDestroy(mat);
    cleanup_temp_files();
 }
 
 static void
-test_hypredrv_IJMatrixReadMultipartBinary_missing_file(void)
+test_IJMatrixReadMultipartBinary_header_and_path_errors(void)
 {
    HYPRE_IJMatrix mat = NULL;
 
+   /* Missing file, zero parts, unsafe path prefix */
    hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary("missing_matrix", MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST,
-                               &mat);
+   hypredrv_IJMatrixReadMultipartBinary("missing_matrix", MPI_COMM_SELF, 1,
+                                        HYPRE_MEMORY_HOST, &mat);
    ASSERT_NULL(mat);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_invalid_part_count(void)
-{
-   HYPRE_IJMatrix mat = NULL;
 
    hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary("unused_matrix_prefix", MPI_COMM_SELF, 0,
+   hypredrv_IJMatrixReadMultipartBinary("unused_prefix", MPI_COMM_SELF, 0,
                                         HYPRE_MEMORY_HOST, &mat);
    ASSERT_NULL(mat);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_invalid_path_prefix(void)
-{
-   HYPRE_IJMatrix mat = NULL;
 
    hypredrv_ErrorCodeResetAll();
    hypredrv_IJMatrixReadMultipartBinary("../unsafe_matrix_prefix", MPI_COMM_SELF, 1,
                                         HYPRE_MEMORY_HOST, &mat);
    ASSERT_NULL(mat);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-}
 
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_short_header(void)
-{
-   const char *prefix = "test_matrix_short";
-   char        filename[256];
-
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[5] = {0};
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 5, fp), 5u);
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_short_header_device_path(void)
-{
-   /* Covers the second-pass header read error path (skips host-side precompute). */
-   const char *prefix = "test_matrix_short_dev";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[5] = {0};
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 5, fp), 5u);
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_DEVICE, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_invalid_row_range(void)
-{
-   const char *prefix = "test_matrix_bad_range";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = (uint64_t)sizeof(HYPRE_BigInt);
-   header[2]           = (uint64_t)sizeof(double);
-   header[6]           = 1;
-   header[7]           = 8;
-   header[8]           = 4; /* invalid range */
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_oversized_nnz_header(void)
-{
-   const char *prefix = "test_matrix_oversized_nnz";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = (uint64_t)sizeof(HYPRE_BigInt);
-   header[2]           = (uint64_t)sizeof(double);
-   header[6]           = UINT64_C(200000001);
-   header[7]           = 0;
-   header[8]           = 0;
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_oversized_part_row_count(void)
-{
-   const char *prefix = "test_matrix_oversized_rows";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = (uint64_t)sizeof(HYPRE_BigInt);
-   header[2]           = (uint64_t)sizeof(double);
-   header[6]           = 1;
-   /* nrows = row_upper - row_lower + 1 = 200000001 > IJMATRIX_MAX_PART_NROWS */
-   header[7]           = 0;
-   header[8]           = 200000000;
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_truncated_bigint_rows_host(void)
-{
-   const char *prefix = "test_matrix_trunc_bigint_rows";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = (uint64_t)sizeof(HYPRE_BigInt);
-   header[2]           = (uint64_t)sizeof(double);
-   header[6]           = 2;
-   header[7]           = 0;
-   header[8]           = 0;
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
+   /* Short header on host and device paths */
+   const HYPRE_MemoryLocation locs[2] = {HYPRE_MEMORY_HOST, HYPRE_MEMORY_DEVICE};
+   for (int l = 0; l < 2; l++)
    {
-      HYPRE_BigInt r = 0;
-      ASSERT_EQ_SIZE(fwrite(&r, sizeof(r), 1, fp), 1u);
-   }
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_uint32_truncated_rows_device_path(void)
-{
-   /* Trigger fread(row indices) != header[6] in the device path. */
-   const char *prefix = "test_matrix_u32_trunc_rows_dev";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = (uint64_t)sizeof(uint32_t); /* row/col dtype */
-   header[2]           = (uint64_t)sizeof(double);   /* val dtype */
-   header[5]           = 1;                          /* nrows */
-   header[6]           = 2;                          /* nnz */
-   header[7]           = 0;                          /* row_lower */
-   header[8]           = 0;                          /* row_upper */
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
-
-   uint32_t rows32[1] = {0}; /* intentionally short (need 2) */
-   ASSERT_EQ_SIZE(fwrite(rows32, sizeof(uint32_t), 1, fp), 1u);
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_DEVICE, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_uint32_truncated_cols_device_path(void)
-{
-   /* Trigger fread(col indices) != header[6] in the device path after rows succeed. */
-   const char *prefix = "test_matrix_u32_trunc_cols_dev";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = (uint64_t)sizeof(uint32_t);
-   header[2]           = (uint64_t)sizeof(double);
-   header[5]           = 1;
-   header[6]           = 2;
-   header[7]           = 0;
-   header[8]           = 0;
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
-
-   uint32_t rows32[2] = {0, 0};
-   ASSERT_EQ_SIZE(fwrite(rows32, sizeof(uint32_t), 2, fp), 2u);
-   uint32_t cols32[1] = {0}; /* intentionally short (need 2) */
-   ASSERT_EQ_SIZE(fwrite(cols32, sizeof(uint32_t), 1, fp), 1u);
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_DEVICE, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_invalid_dtype(void)
-{
-   const char *prefix = "test_matrix_invalid";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-
-   uint64_t header[11] = {0};
-   header[1]           = 3; /* Invalid row/col size */
-   header[6]           = 1;
-   header[7]           = 0;
-   header[8]           = 0;
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-
-   cleanup_temp_files();
-}
-
-/* Entries arrive with rows interleaved and one (row, col) pair repeated; the
- * assembled matrix must hold every value, with the later duplicate winning. */
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_interleaved_rows(void)
-{
-   const char    *prefix      = "test_matrix_interleaved";
-   HYPRE_BigInt   rows[7]     = {0, 1, 0, 2, 2, 1, 0};
-   HYPRE_BigInt   cols[7]     = {0, 1, 1, 2, 0, 0, 0};
-   const double   vals[7]     = {9.0, 4.0, -1.0, 6.0, -3.0, -2.0, 5.0};
-   const double   want[9]     = {5.0, -1.0, 0.0, -2.0, 4.0, 0.0, -3.0, 0.0, 6.0};
-   HYPRE_Int      ncols[3]    = {3, 3, 3};
-   HYPRE_BigInt   get_rows[3] = {0, 1, 2};
-   HYPRE_BigInt   get_cols[9] = {0, 1, 2, 0, 1, 2, 0, 1, 2};
-   HYPRE_Complex  got[9]      = {0};
-   HYPRE_IJMatrix mat         = NULL;
-
-   create_matrix_part(prefix, 0, 0, 2, 7, rows, cols, vals);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-
-   ASSERT_NOT_NULL(mat);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_EQ(HYPRE_IJMatrixGetValues(mat, 3, ncols, get_rows, get_cols, got), 0);
-   for (int k = 0; k < 9; k++)
-   {
-      ASSERT_EQ_DOUBLE(got[k], want[k], 0.0);
+      const char *prefix = "test_matrix_short";
+      FILE       *fp     = fopen("test_matrix_short.00000.bin", "wb");
+      ASSERT_NOT_NULL(fp);
+      uint64_t hdr[5] = {0};
+      ASSERT_EQ_SIZE(fwrite(hdr, sizeof(uint64_t), 5, fp), 5u);
+      fclose(fp);
+      add_temp_file("test_matrix_short.00000.bin");
+      assert_matrix_read_rejects_loc(prefix, locs[l]);
    }
 
-   HYPRE_IJMatrixDestroy(mat);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_uint32_indices(void)
-{
-   const char    *prefix    = "test_matrix_uint32";
-   uint32_t       rows32[1] = {0};
-   uint32_t       cols32[1] = {0};
-   double         vals[1]   = {3.0};
-   HYPRE_IJMatrix mat       = NULL;
-   void          *obj       = NULL;
-
-   create_matrix_part_typed(prefix, 0, 0, 0, 1, rows32, sizeof(uint32_t), cols32,
-                            sizeof(uint32_t), vals, sizeof(double));
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-
-   ASSERT_NOT_NULL(mat);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   HYPRE_IJMatrixGetObject(mat, &obj);
-   ASSERT_NOT_NULL(obj);
-
-   HYPRE_IJMatrixDestroy(mat);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_float_coefficients(void)
-{
-   const char    *prefix  = "test_matrix_float";
-   HYPRE_BigInt   rows[1] = {0};
-   HYPRE_BigInt   cols[1] = {0};
-   float          vals[1] = {1.5f};
-   HYPRE_IJMatrix mat     = NULL;
-
-   create_matrix_part_typed(prefix, 0, 0, 0, 1, rows, sizeof(HYPRE_BigInt), cols,
-                            sizeof(HYPRE_BigInt), vals, sizeof(float));
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-
-   ASSERT_NOT_NULL(mat);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   HYPRE_IJMatrixDestroy(mat);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_uint32_indices_float_coeffs(void)
-{
-   const char    *prefix    = "test_matrix_uint32_float";
-   uint32_t       rows32[1] = {0};
-   uint32_t       cols32[1] = {0};
-   float          vals[1]   = {2.5f};
-   HYPRE_IJMatrix mat       = NULL;
-   void          *obj       = NULL;
-
-   create_matrix_part_typed(prefix, 0, 0, 0, 1, rows32, sizeof(uint32_t), cols32,
-                            sizeof(uint32_t), vals, sizeof(float));
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-
-   ASSERT_NOT_NULL(mat);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   HYPRE_IJMatrixGetObject(mat, &obj);
-   ASSERT_NOT_NULL(obj);
-
-   HYPRE_IJMatrixDestroy(mat);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_uint64_indices_double_coeffs(void)
-{
-   const char    *prefix    = "test_matrix_uint64_double";
-   uint64_t       rows64[1] = {0};
-   uint64_t       cols64[1] = {0};
-   double         vals[1]   = {4.0};
-   HYPRE_IJMatrix mat       = NULL;
-   void          *obj       = NULL;
-
-   create_matrix_part_typed(prefix, 0, 0, 0, 1, rows64, sizeof(uint64_t), cols64,
-                            sizeof(uint64_t), vals, sizeof(double));
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-
-   ASSERT_NOT_NULL(mat);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   HYPRE_IJMatrixGetObject(mat, &obj);
-   ASSERT_NOT_NULL(obj);
-
-   HYPRE_IJMatrixDestroy(mat);
-   cleanup_temp_files();
-}
-
-/* A 64-bit index beyond the HYPRE_BigInt range must be rejected, not wrapped
- * into a valid row (2^32 would narrow to row 0 with 32-bit HYPRE_BigInt). */
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_uint64_index_overflow_rejected(void)
-{
-   const char  *prefix    = "test_matrix_uint64_overflow";
-   uint64_t     rows64[2] = {0, UINT64_C(1) << 32};
-   uint64_t     cols64[2] = {0, 1};
-   const double vals[2]   = {1.0, 2.0};
-
-   create_matrix_part_typed(prefix, 0, 0, 1, 2, rows64, sizeof(uint64_t), cols64,
-                            sizeof(uint64_t), vals, sizeof(double));
-   assert_matrix_read_rejects(prefix);
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_uint64_indices_float_coeffs(void)
-{
-   const char    *prefix    = "test_matrix_uint64_float";
-   uint64_t       rows64[1] = {0};
-   uint64_t       cols64[1] = {0};
-   float          vals[1]   = {3.5f};
-   HYPRE_IJMatrix mat       = NULL;
-   void          *obj       = NULL;
-
-   create_matrix_part_typed(prefix, 0, 0, 0, 1, rows64, sizeof(uint64_t), cols64,
-                            sizeof(uint64_t), vals, sizeof(float));
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-
-   ASSERT_NOT_NULL(mat);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   HYPRE_IJMatrixGetObject(mat, &obj);
-   ASSERT_NOT_NULL(obj);
-
-   HYPRE_IJMatrixDestroy(mat);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_invalid_value_type(void)
-{
-   const char    *prefix  = "test_matrix_invalid_val";
-   HYPRE_BigInt   rows[1] = {0};
-   HYPRE_BigInt   cols[1] = {0};
-   double         vals[1] = {2.0};
-   HYPRE_IJMatrix mat     = NULL;
-
-   create_matrix_part_typed(prefix, 0, 0, 0, 1, rows, sizeof(HYPRE_BigInt), cols,
-                            sizeof(HYPRE_BigInt), vals, 3 /* invalid */);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_zero_nnz_success(void)
-{
-   const char    *prefix = "test_matrix_zero_nnz";
-   HYPRE_IJMatrix mat    = NULL;
-   void          *obj    = NULL;
-
-   create_matrix_part(prefix, 0, 0, 0, 0, NULL, NULL, NULL);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-
-   ASSERT_NOT_NULL(mat);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   HYPRE_IJMatrixGetObject(mat, &obj);
-   ASSERT_NOT_NULL(obj);
-
-   HYPRE_IJMatrixDestroy(mat);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_multipart_single_rank(void)
-{
-   /* g_nparts=2 on one MPI rank: parts 00000 and 00001 */
-   const char    *prefix = "test_matrix_multipart";
-   HYPRE_BigInt   r0[1]  = {0};
-   HYPRE_BigInt   c0[1]  = {0};
-   HYPRE_BigInt   r1[1]  = {1};
-   HYPRE_BigInt   c1[1]  = {1};
-   const double   v[1]   = {1.0};
-   HYPRE_IJMatrix mat    = NULL;
-   void          *obj    = NULL;
-
-   create_matrix_part(prefix, 0, 0, 0, 1, r0, c0, v);
-   create_matrix_part(prefix, 1, 1, 1, 1, r1, c1, v);
-
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 2, HYPRE_MEMORY_HOST, &mat);
-
-   ASSERT_NOT_NULL(mat);
-   ASSERT_FALSE(hypredrv_ErrorCodeActive());
-
-   HYPRE_IJMatrixGetObject(mat, &obj);
-   ASSERT_NOT_NULL(obj);
-
-   HYPRE_IJMatrixDestroy(mat);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_truncated_bigint_cols_host(void)
-{
-   /* Pass-2 host precompute: rows read OK, column fread short */
-   const char *prefix = "test_matrix_trunc_bigint_cols";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = (uint64_t)sizeof(HYPRE_BigInt);
-   header[2]           = (uint64_t)sizeof(double);
-   header[6]           = 2;
-   header[7]           = 0;
-   header[8]           = 0;
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
+   /* Malformed 11-entry headers */
+   const struct
    {
-      HYPRE_BigInt r0 = 0, r1 = 0;
-      ASSERT_EQ_SIZE(fwrite(&r0, sizeof(r0), 1, fp), 1u);
-      ASSERT_EQ_SIZE(fwrite(&r1, sizeof(r1), 1, fp), 1u);
-   }
+      uint64_t             idx_sz;
+      uint64_t             val_sz;
+      uint64_t             nnz;
+      uint64_t             rlo;
+      uint64_t             rhi;
+      HYPRE_MemoryLocation loc;
+   } bad_headers[] = {
+      {sizeof(HYPRE_BigInt), sizeof(double), 1, 8, 4, HYPRE_MEMORY_HOST},
+      {sizeof(HYPRE_BigInt), sizeof(double), UINT64_C(200000001), 0, 0,
+       HYPRE_MEMORY_HOST},
+      {sizeof(HYPRE_BigInt), sizeof(double), 1, 0, 200000000, HYPRE_MEMORY_HOST},
+      {3, sizeof(double), 1, 0, 0, HYPRE_MEMORY_HOST},
+      {7, sizeof(double), 0, 0, 0, HYPRE_MEMORY_DEVICE},
+   };
+   for (size_t i = 0; i < sizeof(bad_headers) / sizeof(bad_headers[0]); i++)
    {
-      HYPRE_BigInt c0 = 0;
-      ASSERT_EQ_SIZE(fwrite(&c0, sizeof(c0), 1, fp), 1u); /* need 2 */
+      FILE *fp = fopen("test_matrix_badhdr.00000.bin", "wb");
+      ASSERT_NOT_NULL(fp);
+      uint64_t header[11] = {0};
+      header[1]           = bad_headers[i].idx_sz;
+      header[2]           = bad_headers[i].val_sz;
+      header[6]           = bad_headers[i].nnz;
+      header[7]           = bad_headers[i].rlo;
+      header[8]           = bad_headers[i].rhi;
+      ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
+      fclose(fp);
+      add_temp_file("test_matrix_badhdr.00000.bin");
+      assert_matrix_read_rejects_loc("test_matrix_badhdr", bad_headers[i].loc);
    }
-   fclose(fp);
-   add_temp_file(filename);
 
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-   cleanup_temp_files();
+   /* Invalid value dtype */
+   HYPRE_BigInt r[1] = {0}, c[1] = {0};
+   double       v[1] = {2.0};
+   create_matrix_part_typed("test_matrix_badval", 0, 0, 0, 1, r, sizeof(HYPRE_BigInt), c,
+                            sizeof(HYPRE_BigInt), v, 3);
+   assert_matrix_read_rejects("test_matrix_badval");
 }
 
 static void
-test_hypredrv_IJMatrixReadMultipartBinary_truncated_float_coefs_host(void)
+test_IJMatrixReadMultipartBinary_truncated_and_invalid_entries(void)
 {
-   const char *prefix = "test_matrix_trunc_float_coef";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = (uint64_t)sizeof(HYPRE_BigInt);
-   header[2]           = (uint64_t)sizeof(float);
-   header[6]           = 2;
-   header[7]           = 0;
-   header[8]           = 0;
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
+   /* Truncated payloads: host (rows, cols, float vals, double vals) + device u32 (rows, cols) */
+   for (int stage = 0; stage < 6; stage++)
    {
-      HYPRE_BigInt r0 = 0, r1 = 0, c0 = 0, c1 = 0;
-      ASSERT_EQ_SIZE(fwrite(&r0, sizeof(r0), 1, fp), 1u);
-      ASSERT_EQ_SIZE(fwrite(&r1, sizeof(r1), 1, fp), 1u);
-      ASSERT_EQ_SIZE(fwrite(&c0, sizeof(c0), 1, fp), 1u);
-      ASSERT_EQ_SIZE(fwrite(&c1, sizeof(c1), 1, fp), 1u);
+      FILE *fp = fopen("test_matrix_trunc.00000.bin", "wb");
+      ASSERT_NOT_NULL(fp);
+      uint64_t header[11] = {0};
+      bool     is_dev     = (stage >= 4);
+      header[1] = (uint64_t)(is_dev ? sizeof(uint32_t) : sizeof(HYPRE_BigInt));
+      header[2] = (uint64_t)(stage == 2 ? sizeof(float) : sizeof(double));
+      header[5] = 1;
+      header[6] = 2;
+      ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
+      if (!is_dev)
+      {
+         HYPRE_BigInt z[2] = {0, 0};
+         if (stage == 0)
+            fwrite(z, sizeof(HYPRE_BigInt), 1, fp);
+         else
+         {
+            fwrite(z, sizeof(HYPRE_BigInt), 2, fp);
+            if (stage == 1)
+               fwrite(z, sizeof(HYPRE_BigInt), 1, fp);
+            else
+            {
+               fwrite(z, sizeof(HYPRE_BigInt), 2, fp);
+               if (stage == 2)
+               {
+                  float vf = 1.0f;
+                  fwrite(&vf, sizeof(vf), 1, fp);
+               }
+               else
+               {
+                  double vd = 1.0;
+                  fwrite(&vd, sizeof(vd), 1, fp);
+               }
+            }
+         }
+      }
+      else
+      {
+         uint32_t z32[2] = {0, 0};
+         if (stage == 4)
+            fwrite(z32, sizeof(uint32_t), 1, fp);
+         else
+         {
+            fwrite(z32, sizeof(uint32_t), 2, fp);
+            fwrite(z32, sizeof(uint32_t), 1, fp);
+         }
+      }
+      fclose(fp);
+      add_temp_file("test_matrix_trunc.00000.bin");
+      assert_matrix_read_rejects_loc("test_matrix_trunc",
+                                     is_dev ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST);
    }
+
+   /* Negative / OOB row & col indices */
+   const HYPRE_BigInt bad_rc[][2] = {{-1, 0}, {0, -1}, {1, 0}, {0, 1}};
+   const double       one[1]      = {1.0};
+   for (size_t i = 0; i < sizeof(bad_rc) / sizeof(bad_rc[0]); i++)
    {
-      float v0 = 1.0f;
-      ASSERT_EQ_SIZE(fwrite(&v0, sizeof(v0), 1, fp), 1u); /* need 2 floats */
+      HYPRE_BigInt r[1] = {bad_rc[i][0]}, c[1] = {bad_rc[i][1]};
+      create_matrix_part("test_matrix_badidx", 0, 0, 0, 1, r, c, one);
+      assert_matrix_read_rejects("test_matrix_badidx");
    }
-   fclose(fp);
-   add_temp_file(filename);
 
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-   cleanup_temp_files();
-}
+   /* uint64 index overflow (> 32-bit HYPRE_BigInt) */
+   uint64_t     r64[2] = {0, UINT64_C(1) << 32}, c64[2] = {0, 1};
+   const double v2[2] = {1.0, 2.0};
+   create_matrix_part_typed("test_matrix_u64ovf", 0, 0, 1, 2, r64, sizeof(uint64_t), c64,
+                            sizeof(uint64_t), v2, sizeof(double));
+   assert_matrix_read_rejects("test_matrix_u64ovf");
 
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_truncated_double_coefs_host(void)
-{
-   const char *prefix = "test_matrix_trunc_double_coef";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = (uint64_t)sizeof(HYPRE_BigInt);
-   header[2]           = (uint64_t)sizeof(double);
-   header[6]           = 2;
-   header[7]           = 0;
-   header[8]           = 0;
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
-   {
-      HYPRE_BigInt r0 = 0, r1 = 0, c0 = 0, c1 = 0;
-      ASSERT_EQ_SIZE(fwrite(&r0, sizeof(r0), 1, fp), 1u);
-      ASSERT_EQ_SIZE(fwrite(&r1, sizeof(r1), 1, fp), 1u);
-      ASSERT_EQ_SIZE(fwrite(&c0, sizeof(c0), 1, fp), 1u);
-      ASSERT_EQ_SIZE(fwrite(&c1, sizeof(c1), 1, fp), 1u);
-   }
-   {
-      double v0 = 1.0;
-      ASSERT_EQ_SIZE(fwrite(&v0, sizeof(v0), 1, fp), 1u); /* need 2 doubles */
-   }
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_HOST, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-   cleanup_temp_files();
-}
-
-static void
-test_hypredrv_IJMatrixReadMultipartBinary_device_invalid_index_dtype_zero_nnz(void)
-{
-   /* Device path skips host precompute; invalid header[1] hits final-pass else with nnz==0 */
-   const char *prefix = "test_matrix_dev_bad_idx";
-   char        filename[256];
-   snprintf(filename, sizeof(filename), "%s.00000.bin", prefix);
-
-   FILE *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-   uint64_t header[11] = {0};
-   header[1]           = 7; /* not BigInt / u32 / u64 */
-   header[2]           = (uint64_t)sizeof(double);
-   header[6]           = 0;
-   header[7]           = 0;
-   header[8]           = 0;
-   ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
-   fclose(fp);
-   add_temp_file(filename);
-
-   HYPRE_IJMatrix mat = NULL;
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_IJMatrixReadMultipartBinary(prefix, MPI_COMM_SELF, 1, HYPRE_MEMORY_DEVICE, &mat);
-   ASSERT_NULL(mat);
-   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
-   cleanup_temp_files();
+   /* Non-finite float and double coefficients */
+   HYPRE_BigInt z[1] = {0};
+   const float  fnan[1] = {NAN};
+   const double dinf[1] = {INFINITY};
+   create_matrix_part_typed("test_matrix_nan", 0, 0, 0, 1, z, sizeof(HYPRE_BigInt), z,
+                            sizeof(HYPRE_BigInt), fnan, sizeof(float));
+   assert_matrix_read_rejects("test_matrix_nan");
+   create_matrix_part("test_matrix_inf", 0, 0, 0, 1, z, z, dinf);
+   assert_matrix_read_rejects("test_matrix_inf");
 }
 
 typedef struct
@@ -859,43 +352,27 @@ load_matrix_source_fixture(void *ctx, uint32_t p, int want,
    part->index_size        = sizeof(HYPRE_BigInt);
    part->value_size        = sizeof(double);
    part->label             = "memory matrix part";
-   if (fixture->fail_want == want)
-   {
-      return 0;
-   }
+   if (fixture->fail_want == want) return 0;
    if (fixture->invalid_metadata == 1)
-   {
       part->nnz = UINT64_MAX;
-   }
    else if (fixture->invalid_metadata == 2)
-   {
       part->nrows = UINT64_MAX;
-   }
    if (want && (!fixture->change_on_values || (want & HYPREDRV_PART_VALUES)))
    {
       switch (fixture->changed_field)
       {
-         case 1:
-            part->nnz++;
-            break;
-         case 2:
-            part->nrows++;
-            break;
-         case 3:
-            part->index_size = part->index_size == 4 ? 8 : 4;
-            break;
-         case 4:
-            part->value_size = sizeof(float);
-            break;
+         case 1: part->nnz++; break;
+         case 2: part->nrows++; break;
+         case 3: part->index_size = part->index_size == 4 ? 8 : 4; break;
+         case 4: part->value_size = sizeof(float); break;
       }
    }
    if (want & HYPREDRV_PART_INDICES)
    {
       fixture->index_loads++;
-      HYPRE_BigInt row = (HYPRE_BigInt)p;
-      HYPRE_BigInt col = (HYPRE_BigInt)p;
-      part->rows       = malloc(sizeof(row));
-      part->cols       = malloc(sizeof(col));
+      HYPRE_BigInt row = (HYPRE_BigInt)p, col = (HYPRE_BigInt)p;
+      part->rows = malloc(sizeof(row));
+      part->cols = malloc(sizeof(col));
       ASSERT_NOT_NULL(part->rows);
       ASSERT_NOT_NULL(part->cols);
       memcpy(part->rows, &row, sizeof(row));
@@ -913,14 +390,13 @@ load_matrix_source_fixture(void *ctx, uint32_t p, int want,
 }
 
 static void
-test_matrix_source_rejects_changed_parts(void)
+test_matrix_source_parts_and_communicator(void)
 {
    MatrixSourceFixture         fixture = {0};
    hypredrv_IJMatrixPartSource source  = {&fixture, 1, load_matrix_source_fixture};
    HYPRE_IJMatrix              mat     = NULL;
    fixture.fail_want                   = -1;
 
-   /* Metadata must remain consistent in both the indices and cached values passes. */
    for (int values_pass = 0; values_pass < 2; values_pass++)
    {
       fixture.change_on_values = values_pass;
@@ -952,27 +428,20 @@ test_matrix_source_rejects_changed_parts(void)
       ASSERT_NULL(mat);
       ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
    }
-   hypredrv_ErrorCodeResetAll();
-   hypredrv_ErrorMsgClear();
-}
 
-static void
-test_matrix_source_values_and_communicator(void)
-{
-   MatrixSourceFixture         fixture = {0};
-   hypredrv_IJMatrixPartSource source  = {&fixture, 2, load_matrix_source_fixture};
-   HYPRE_IJMatrix              mat     = NULL;
-   HYPRE_BigInt                rows[2] = {0, 1}, cols[2] = {0, 1};
-   HYPRE_Int                   ncols[2]    = {1, 1};
-   HYPRE_Complex               vals[2]     = {0};
-   HYPRE_MemoryLocation        locations[] = {
+   /* Valid build across memory locations + IJMatrixComm checks */
+   fixture.fail_want = -1;
+   source.nparts     = 2;
+   HYPRE_BigInt         rows[2] = {0, 1}, cols[2] = {0, 1};
+   HYPRE_Int            ncols[2]    = {1, 1};
+   HYPRE_Complex        vals[2]     = {0};
+   HYPRE_MemoryLocation locations[] = {
       HYPRE_MEMORY_HOST,
 #ifndef HYPRE_USING_GPU
       HYPRE_MEMORY_DEVICE,
 #endif
    };
-   fixture.fail_want = -1;
-   ASSERT_TRUE(hypredrv_IJMatrixComm(NULL) == MPI_COMM_NULL);
+   ASSERT_TRUE(hypredrv_IJSystemComm(NULL, NULL, NULL) == MPI_COMM_NULL);
    for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); i++)
    {
       fixture.index_loads = fixture.value_loads = 0;
@@ -982,7 +451,7 @@ test_matrix_source_values_and_communicator(void)
       ASSERT_EQ(fixture.index_loads, 2);
       ASSERT_EQ(fixture.value_loads, 2);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_TRUE(hypredrv_IJMatrixComm(mat) == MPI_COMM_SELF);
+      ASSERT_TRUE(hypredrv_IJSystemComm(mat, NULL, NULL) == MPI_COMM_SELF);
       ASSERT_EQ(HYPRE_IJMatrixGetValues(mat, 2, ncols, rows, cols, vals), 0);
       ASSERT_EQ_DOUBLE((double)vals[0], 10.0, 1.0e-12);
       ASSERT_EQ_DOUBLE((double)vals[1], 11.0, 1.0e-12);
@@ -991,8 +460,79 @@ test_matrix_source_values_and_communicator(void)
    }
    ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat), 0);
    ASSERT_EQ(HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR), 0);
-   ASSERT_TRUE(hypredrv_IJMatrixComm(mat) == MPI_COMM_NULL);
+   ASSERT_TRUE(hypredrv_IJSystemComm(mat, NULL, NULL) == MPI_COMM_NULL);
    HYPRE_IJMatrixDestroy(mat);
+   hypredrv_ErrorStateReset();
+}
+
+static void
+test_mpi_gnparts_lt_nprocs(void)
+{
+   int nprocs = 0;
+   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+   if (nprocs < 2) return;
+
+   HYPRE_IJMatrix mat = NULL;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_IJMatrixReadMultipartBinary("test_matrix_mpi_noprefix", MPI_COMM_WORLD, 1,
+                                        HYPRE_MEMORY_HOST, &mat);
+   ASSERT_NULL(mat);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+}
+
+static void
+test_mpi_two_ranks_offdiagonal_and_multipart_distribution(void)
+{
+   int nprocs = 0, myid = 0;
+   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+   MPI_Comm_rank(MPI_COMM_WORLD, &myid);
+   if (nprocs < 2) return;
+
+   const char *prefix_offd = "test_matrix_mpi_offd";
+   if (myid == 0)
+   {
+      HYPRE_BigInt r0[1] = {0}, c0[1] = {1}, r1[1] = {1}, c1[1] = {1};
+      double       v0[1] = {2.0}, v1[1] = {3.0};
+      create_matrix_part(prefix_offd, 0, 0, 0, 1, r0, c0, v0);
+      create_matrix_part(prefix_offd, 1, 1, 1, 1, r1, c1, v1);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+   {
+      HYPRE_IJMatrix mat = NULL;
+      void          *obj = NULL;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_IJMatrixReadMultipartBinary(prefix_offd, MPI_COMM_WORLD, 2,
+                                           HYPRE_MEMORY_HOST, &mat);
+      ASSERT_NOT_NULL(mat);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_IJMatrixGetObject(mat, &obj);
+      ASSERT_NOT_NULL(obj);
+      HYPRE_IJMatrixDestroy(mat);
+   }
+   if (myid == 0) cleanup_temp_files();
+   MPI_Barrier(MPI_COMM_WORLD);
+
+   const char *prefix_three = "test_matrix_mpi_gp3";
+   if (myid == 0)
+   {
+      create_matrix_part(prefix_three, 0, 0, 0, 0, NULL, NULL, NULL);
+      create_matrix_part(prefix_three, 1, 1, 1, 0, NULL, NULL, NULL);
+      create_matrix_part(prefix_three, 2, 2, 2, 0, NULL, NULL, NULL);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+   {
+      HYPRE_IJMatrix mat = NULL;
+      void          *obj = NULL;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_IJMatrixReadMultipartBinary(prefix_three, MPI_COMM_WORLD, 3,
+                                           HYPRE_MEMORY_HOST, &mat);
+      ASSERT_NOT_NULL(mat);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      HYPRE_IJMatrixGetObject(mat, &obj);
+      ASSERT_NOT_NULL(obj);
+      HYPRE_IJMatrixDestroy(mat);
+   }
+   if (myid == 0) cleanup_temp_files();
 }
 
 int
@@ -1001,43 +541,19 @@ main(int argc, char **argv)
    MPI_Init(&argc, &argv);
    TEST_HYPRE_INIT();
 
-   RUN_TEST(test_matrix_source_rejects_changed_parts);
-   RUN_TEST(test_matrix_source_values_and_communicator);
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   if (rank == 0)
+   {
+      RUN_TEST(test_IJMatrixReadMultipartBinary_valid_dtypes_and_layouts);
+      RUN_TEST(test_IJMatrixReadMultipartBinary_header_and_path_errors);
+      RUN_TEST(test_IJMatrixReadMultipartBinary_truncated_and_invalid_entries);
+      RUN_TEST(test_matrix_source_parts_and_communicator);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
 
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_success);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_missing_file);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_part_count);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_path_prefix);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_short_header);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_short_header_device_path);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_row_range);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_oversized_nnz_header);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_oversized_part_row_count);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_bigint_rows_host);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_dtype);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_interleaved_rows);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_indices);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_truncated_rows_device_path);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_truncated_cols_device_path);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_float_coefficients);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint32_indices_float_coeffs);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint64_indices_double_coeffs);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint64_index_overflow_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_uint64_indices_float_coeffs);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_invalid_value_type);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_zero_nnz_success);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_multipart_single_rank);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_bigint_cols_host);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_float_coefs_host);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_truncated_double_coefs_host);
-   RUN_TEST(
-      test_hypredrv_IJMatrixReadMultipartBinary_device_invalid_index_dtype_zero_nnz);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_negative_row_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_negative_col_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_row_oob_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_col_oob_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_nonfinite_float_rejected);
-   RUN_TEST(test_hypredrv_IJMatrixReadMultipartBinary_nonfinite_double_rejected);
+   RUN_TEST(test_mpi_gnparts_lt_nprocs);
+   RUN_TEST(test_mpi_two_ranks_offdiagonal_and_multipart_distribution);
 
    TEST_HYPRE_FINALIZE();
    MPI_Finalize();

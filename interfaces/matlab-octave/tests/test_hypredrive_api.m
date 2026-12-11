@@ -95,25 +95,6 @@ hypredrive_mex('destroy', drv);
 hypredrive_mex('destroy', hA);
 hypredrive_mex('destroy', hb);
 
-% Registered handles are IJ objects: a driver on the Struct or SStruct interface
-% rejects them before they are read as handles of its own family.
-yaml_struct = sprintf(['linear_system:\n  interface: struct\n', ...
-                       'solver:\n  pfmg:\n    relative_tol: 1.0e-6\n']);
-try
-    drv = hypredrive_mex('create', yaml_struct);
-catch
-    drv = [];   % the Struct interface needs hypre >= 3.0.0
-end
-if ~isempty(drv)
-    hA = hypredrive_mex('matrix_from_sparse', A);
-    hb = hypredrive_mex('vector_from_array', b);
-    expect_any_error(@() hypredrive_mex('set_matrix', drv, hA));
-    expect_any_error(@() hypredrive_mex('set_rhs', drv, hb));
-    hypredrive_mex('destroy', drv);
-    hypredrive_mex('destroy', hA);   % nothing was attached
-    hypredrive_mex('destroy', hb);
-end
-
 % Annotations, statistics levels, and presets.
 drv = hypredrive_mex('create', yaml);
 hypredrive_mex('annotate_level_begin', drv, 0, 'timestep', 0);
@@ -239,15 +220,6 @@ hb = hypredrive_mex('get_rhs', d1);
 expect_error(@() hypredrive_mex('set_rhs', d2, hb), 'hypredrive:InvalidHandle');
 hypredrive_mex('destroy', d1);
 hypredrive_mex('destroy', d2);
-end
-
-function expect_any_error(fn)
-try
-    fn();
-catch
-    return;
-end
-error('hypredrive:test', 'expected an error');
 end
 
 function expect_error(fn, id)

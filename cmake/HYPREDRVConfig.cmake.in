@@ -6,6 +6,7 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
+set(_hypredrv_package_prefix "${PACKAGE_PREFIX_DIR}")
 
 # These widths belong to the producer and must not follow a consumer's HYPRE.
 set(HYPREDRV_HYPRE_INT_BYTES "@HYPREDRV_HYPRE_INT_BYTES@")
@@ -18,15 +19,11 @@ set(HYPREDRV_MPI_FAMILY "@HYPREDRV_MPI_FAMILY@")
 
 # Find dependencies
 set(_HYPREDRV_CONFIG_ENABLE_FORTRAN "@HYPREDRV_CONFIG_ENABLE_FORTRAN@")
-set(_HYPREDRV_CONFIG_ENABLE_CXX "@HYPREDRV_CONFIG_ENABLE_CXX@")
 set(_HYPREDRV_CONFIG_NEEDS_MPI "@HYPREDRV_CONFIG_NEEDS_MPI@")
 if(_HYPREDRV_CONFIG_NEEDS_MPI)
     set(_hypredrv_config_mpi_components C)
     if(_HYPREDRV_CONFIG_ENABLE_FORTRAN AND CMAKE_Fortran_COMPILER_LOADED)
         list(APPEND _hypredrv_config_mpi_components Fortran)
-    endif()
-    if(_HYPREDRV_CONFIG_ENABLE_CXX AND CMAKE_CXX_COMPILER_LOADED)
-        list(APPEND _hypredrv_config_mpi_components CXX)
     endif()
     find_dependency(MPI COMPONENTS ${_hypredrv_config_mpi_components} REQUIRED)
 endif()
@@ -216,6 +213,26 @@ endif()
 if(NOT TARGET HYPRE::HYPRE)
     find_dependency(HYPRE CONFIG REQUIRED)
 endif()
+
+# find_dependency can change PACKAGE_PREFIX_DIR with older CMake versions.
+set(PACKAGE_PREFIX_DIR "${_hypredrv_package_prefix}")
+
+# Reconstruct direct backend link closures through C-only targets. Vendor
+# headers stay private and vendor package configuration is unnecessary here.
+foreach(_hypredrv_backend IN ITEMS DSUPERLU MUMPS)
+    if(_hypredrv_backend STREQUAL "DSUPERLU")
+        set(_hypredrv_direct_target HYPREDRV::DSuperLU)
+        set(_hypredrv_direct_links "@HYPREDRV_CONFIG_DSUPERLU_LIBRARIES@")
+    else()
+        set(_hypredrv_direct_target HYPREDRV::MUMPS)
+        set(_hypredrv_direct_links "@HYPREDRV_CONFIG_MUMPS_LIBRARIES@")
+    endif()
+    if(_hypredrv_direct_links AND NOT TARGET ${_hypredrv_direct_target})
+        add_library(${_hypredrv_direct_target} INTERFACE IMPORTED)
+        set_target_properties(${_hypredrv_direct_target} PROPERTIES
+            INTERFACE_LINK_LIBRARIES "${_hypredrv_direct_links}")
+    endif()
+endforeach()
 
 # Include the exported targets
 include("${CMAKE_CURRENT_LIST_DIR}/HYPREDRVTargets.cmake")

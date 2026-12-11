@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../common/cell_centered.h"
+#include "../common/example_mpi.h"
 #include "HYPREDRV.h"
 #include "HYPREDRV_utils.h"
 
@@ -120,10 +122,11 @@ enum
 
 /* Find the processor-grid block index that owns global index g in dimension d. */
 static inline HYPRE_Int
-block_of(HYPRE_BigInt g, const HYPRE_BigInt *ps, HYPRE_Int P)
+block_of(HYPRE_BigInt g, const HYPRE_BigInt *ps, HYPRE_Int b)
 {
-   HYPRE_Int b = 0;
-   while ((b + 1) < P && g >= ps[b + 1]) b++;
+   /* Element vertices are at most one node outside this rank's block. */
+   while (g < ps[b]) b--;
+   while (g >= ps[b + 1]) b++;
    return b;
 }
 
@@ -132,11 +135,8 @@ block_of(HYPRE_BigInt g, const HYPRE_BigInt *ps, HYPRE_Int P)
  * (z fastest) block order that MPI_Cart_rank would return; computing it avoids
  * a call per index. */
 static int
-owner_rank(const GradDivMesh *m, HYPRE_BigInt gi, HYPRE_BigInt gj, HYPRE_BigInt gk)
+cart_rank(const GradDivMesh *m, HYPRE_Int px, HYPRE_Int py, HYPRE_Int pz)
 {
-   HYPRE_Int px = block_of(gi, m->pstarts[0], m->pdims[0]);
-   HYPRE_Int py = block_of(gj, m->pstarts[1], m->pdims[1]);
-   HYPRE_Int pz = block_of(gk, m->pstarts[2], m->pdims[2]);
    return (int)((px * m->pdims[1] + py) * m->pdims[2] + pz);
 }
 
@@ -190,10 +190,10 @@ face_count(const GradDivMesh *m, int dir, HYPRE_Int px, HYPRE_Int py, HYPRE_Int 
 static HYPRE_BigInt
 node_gid(const GradDivMesh *m, HYPRE_BigInt gi, HYPRE_BigInt gj, HYPRE_BigInt gk)
 {
-   int       o  = owner_rank(m, gi, gj, gk);
-   HYPRE_Int px = block_of(gi, m->pstarts[0], m->pdims[0]);
-   HYPRE_Int py = block_of(gj, m->pstarts[1], m->pdims[1]);
-   HYPRE_Int pz = block_of(gk, m->pstarts[2], m->pdims[2]);
+   HYPRE_Int px = block_of(gi, m->pstarts[0], m->coords[0]);
+   HYPRE_Int py = block_of(gj, m->pstarts[1], m->coords[1]);
+   HYPRE_Int pz = block_of(gk, m->pstarts[2], m->coords[2]);
+   int       o  = cart_rank(m, px, py, pz);
    HYPRE_Int nx, ny, nz, bx, by, bz;
    block_dims(m, px, py, pz, &nx, &ny, &nz, &bx, &by, &bz);
    HYPRE_Int li = (HYPRE_Int)(gi - m->pstarts[0][px]);
@@ -206,10 +206,10 @@ node_gid(const GradDivMesh *m, HYPRE_BigInt gi, HYPRE_BigInt gj, HYPRE_BigInt gk
 static HYPRE_BigInt
 edge_gid(const GradDivMesh *m, int dir, HYPRE_BigInt gi, HYPRE_BigInt gj, HYPRE_BigInt gk)
 {
-   int       o  = owner_rank(m, gi, gj, gk);
-   HYPRE_Int px = block_of(gi, m->pstarts[0], m->pdims[0]);
-   HYPRE_Int py = block_of(gj, m->pstarts[1], m->pdims[1]);
-   HYPRE_Int pz = block_of(gk, m->pstarts[2], m->pdims[2]);
+   HYPRE_Int px = block_of(gi, m->pstarts[0], m->coords[0]);
+   HYPRE_Int py = block_of(gj, m->pstarts[1], m->coords[1]);
+   HYPRE_Int pz = block_of(gk, m->pstarts[2], m->coords[2]);
+   int       o  = cart_rank(m, px, py, pz);
    HYPRE_Int nx, ny, nz, bx, by, bz;
    block_dims(m, px, py, pz, &nx, &ny, &nz, &bx, &by, &bz);
    HYPRE_Int    li   = (HYPRE_Int)(gi - m->pstarts[0][px]);
@@ -228,10 +228,10 @@ edge_gid(const GradDivMesh *m, int dir, HYPRE_BigInt gi, HYPRE_BigInt gj, HYPRE_
 static HYPRE_BigInt
 face_gid(const GradDivMesh *m, int dir, HYPRE_BigInt gi, HYPRE_BigInt gj, HYPRE_BigInt gk)
 {
-   int       o  = owner_rank(m, gi, gj, gk);
-   HYPRE_Int px = block_of(gi, m->pstarts[0], m->pdims[0]);
-   HYPRE_Int py = block_of(gj, m->pstarts[1], m->pdims[1]);
-   HYPRE_Int pz = block_of(gk, m->pstarts[2], m->pdims[2]);
+   HYPRE_Int px = block_of(gi, m->pstarts[0], m->coords[0]);
+   HYPRE_Int py = block_of(gj, m->pstarts[1], m->coords[1]);
+   HYPRE_Int pz = block_of(gk, m->pstarts[2], m->coords[2]);
+   int       o  = cart_rank(m, px, py, pz);
    HYPRE_Int nx, ny, nz, bx, by, bz;
    block_dims(m, px, py, pz, &nx, &ny, &nz, &bx, &by, &bz);
    HYPRE_Int    li   = (HYPRE_Int)(gi - m->pstarts[0][px]);
@@ -274,7 +274,7 @@ face_exact(const GradDivMesh *m, HYPRE_Real kappa, int dir, HYPRE_BigInt gi,
 static int
 PrintUsage(void)
 {
-   printf("\nUsage: ${MPIEXEC_COMMAND} <np> ./graddiv [options]\n\n");
+   printf("\nUsage: mpiexec -n <np> ./graddiv [options]\n\n");
    printf("Options:\n");
    printf("  -i <file>         : YAML configuration file (Opt.)\n");
    printf("  -a|--args ...     : Hypredrive YAML overrides, e.g. -a "
@@ -295,15 +295,6 @@ PrintUsage(void)
           "<base>.pvti\n");
    printf("  -h|--help         : Print this message\n\n");
    return 0;
-}
-
-/* Report and return nonzero when option argv[i] is missing its n values */
-static int
-MissingValues(int argc, char *argv[], int i, int n, int myid)
-{
-   if (i + n < argc) return 0;
-   if (!myid) printf("Error: %s requires %d value(s)\n", argv[i], n);
-   return 1;
 }
 
 static int
@@ -415,11 +406,11 @@ ParseArguments(int argc, char *argv[], GradDivParams *params, int myid, int num_
       }
    }
 
-   if (params->P[0] * params->P[1] * params->P[2] != num_procs)
+   if (!GridMatchesCommSize(params->P, 3, num_procs))
    {
       if (!myid)
-         printf("Error: number of processes (%d) must equal Px*Py*Pz (%lld)\n", num_procs,
-                (long long)(params->P[0] * params->P[1] * params->P[2]));
+         printf("Error: processor grid must match the number of MPI ranks (%d)\n",
+                num_procs);
       return 1;
    }
    for (int d = 0; d < 3; d++)
@@ -440,6 +431,12 @@ ParseArguments(int argc, char *argv[], GradDivParams *params, int myid, int num_
          return 1;
       }
    }
+   if (params->nsolve < 1)
+   {
+      if (!myid) printf("Error: -ns must be positive\n");
+      return 1;
+   }
+
    if (params->hypredrv_argc && !params->yaml_file)
    {
       if (!myid) printf("Error: -a/--args requires a YAML configuration file (-i)\n");
@@ -939,168 +936,25 @@ BuildGradDivSystem(GradDivMesh *m, GradDivParams *params, MPI_Comm comm,
 }
 
 /*--------------------------------------------------------------------------
- * VTK output: reconstruct the cell-centered field u (and its magnitude) from
- * the face DOFs and write a parallel VTK ImageData dataset (one .vti piece per
- * rank plus a .pvti master). The full face solution is gathered to every rank
- * (rank-contiguous numbering), after which each rank reconstructs its own cell
- * block locally.
+ * VTK output: reconstruct the cell-centered vector field and magnitude.
+ * Each rank writes its cell block after exchanging the required interface data.
  *--------------------------------------------------------------------------*/
-static void
-vtk_cell_extent(const GradDivMesh *m, HYPRE_Int px, HYPRE_Int py, HYPRE_Int pz,
-                HYPRE_Int ext[6])
-{
-   HYPRE_BigInt x1 = m->pstarts[0][px + 1], y1 = m->pstarts[1][py + 1],
-                z1 = m->pstarts[2][pz + 1];
-   ext[0]          = (HYPRE_Int)m->pstarts[0][px];
-   ext[1]          = (HYPRE_Int)(x1 < m->gdims[0] ? x1 : m->gdims[0] - 1);
-   ext[2]          = (HYPRE_Int)m->pstarts[1][py];
-   ext[3]          = (HYPRE_Int)(y1 < m->gdims[1] ? y1 : m->gdims[1] - 1);
-   ext[4]          = (HYPRE_Int)m->pstarts[2][pz];
-   ext[5]          = (HYPRE_Int)(z1 < m->gdims[2] ? z1 : m->gdims[2] - 1);
-}
-
-static void
-vtk_write_piece(const char *fname, const HYPRE_Int ext[6], const HYPRE_Real sp[3],
-                const double *uvec, const double *umag, size_t ncells)
-{
-   FILE *fp = fopen(fname, "wb");
-   if (!fp) return;
-   uint64_t ub = (uint64_t)ncells * 3 * sizeof(double);
-   uint64_t mb = (uint64_t)ncells * sizeof(double);
-   uint64_t uo = 0, mo = uo + sizeof(uint64_t) + ub;
-   fprintf(fp, "<?xml version=\"1.0\"?>\n");
-   fprintf(fp, "<VTKFile type=\"ImageData\" version=\"1.0\" byte_order=\"LittleEndian\" "
-               "header_type=\"UInt64\">\n");
-   fprintf(fp,
-           "  <ImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" Origin=\"0 0 0\" "
-           "Spacing=\"%.17g %.17g %.17g\">\n",
-           (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
-           (long long)ext[4], (long long)ext[5], sp[0], sp[1], sp[2]);
-   fprintf(fp, "    <Piece Extent=\"%lld %lld %lld %lld %lld %lld\">\n",
-           (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
-           (long long)ext[4], (long long)ext[5]);
-   fprintf(fp, "      <CellData Vectors=\"solution\" Scalars=\"magnitude\">\n");
-   fprintf(fp,
-           "        <DataArray type=\"Float64\" Name=\"solution\" "
-           "NumberOfComponents=\"3\" format=\"appended\" offset=\"%llu\"/>\n",
-           (unsigned long long)uo);
-   fprintf(fp,
-           "        <DataArray type=\"Float64\" Name=\"magnitude\" format=\"appended\" "
-           "offset=\"%llu\"/>\n",
-           (unsigned long long)mo);
-   fprintf(fp, "      </CellData>\n      <PointData></PointData>\n    </Piece>\n"
-               "  </ImageData>\n  <AppendedData encoding=\"raw\">\n   _");
-   fwrite(&ub, sizeof(uint64_t), 1, fp);
-   fwrite(uvec, 1, (size_t)ub, fp);
-   fwrite(&mb, sizeof(uint64_t), 1, fp);
-   fwrite(umag, 1, (size_t)mb, fp);
-   fprintf(fp, "\n  </AppendedData>\n</VTKFile>\n");
-   fclose(fp);
-}
-
-static void
-vtk_write_master(const char *fname, const char *piece_base, const GradDivMesh *m,
-                 const HYPRE_Real sp[3])
-{
-   FILE *fp = fopen(fname, "w");
-   if (!fp) return;
-   HYPRE_Int whole[6] = {0, m->gdims[0] - 1, 0, m->gdims[1] - 1, 0, m->gdims[2] - 1};
-   fprintf(fp, "<?xml version=\"1.0\"?>\n<VTKFile type=\"PImageData\" version=\"1.0\" "
-               "byte_order=\"LittleEndian\" header_type=\"UInt64\">\n");
-   fprintf(fp,
-           "  <PImageData WholeExtent=\"%lld %lld %lld %lld %lld %lld\" Origin=\"0 0 0\" "
-           "Spacing=\"%.17g %.17g %.17g\" GhostLevel=\"0\">\n",
-           (long long)whole[0], (long long)whole[1], (long long)whole[2],
-           (long long)whole[3], (long long)whole[4], (long long)whole[5], sp[0], sp[1],
-           sp[2]);
-   fprintf(
-      fp,
-      "    <PCellData Vectors=\"solution\" Scalars=\"magnitude\">\n"
-      "      <PDataArray type=\"Float64\" Name=\"solution\" NumberOfComponents=\"3\"/>\n"
-      "      <PDataArray type=\"Float64\" Name=\"magnitude\"/>\n    </PCellData>\n");
-   for (int r = 0; r < m->nprocs; r++)
-   {
-      HYPRE_Int ext[6];
-      vtk_cell_extent(m, m->rank_coords[r][0], m->rank_coords[r][1], m->rank_coords[r][2],
-                      ext);
-      fprintf(
-         fp,
-         "    <Piece Extent=\"%lld %lld %lld %lld %lld %lld\" Source=\"%s_p%d.vti\"/>\n",
-         (long long)ext[0], (long long)ext[1], (long long)ext[2], (long long)ext[3],
-         (long long)ext[4], (long long)ext[5], piece_base, r);
-   }
-   fprintf(fp, "  </PImageData>\n</VTKFile>\n");
-   fclose(fp);
-}
-
-static void
+static int
 WriteGradDivVTK(const GradDivMesh *m, const char *base, const HYPRE_Complex *sol_local)
 {
-   int *counts = (int *)malloc((size_t)m->nprocs * sizeof(int));
-   int *displs = (int *)malloc((size_t)m->nprocs * sizeof(int));
-   for (int r = 0; r < m->nprocs; r++)
-   {
-      counts[r] = (int)(m->rank_face_lower[r + 1] - m->rank_face_lower[r]);
-      displs[r] = (int)m->rank_face_lower[r];
-   }
-   double *gsol = (double *)malloc((size_t)m->num_faces_global * sizeof(double));
-   MPI_Allgatherv((const void *)sol_local, m->num_faces_local, HYPRE_MPI_REAL, gsol,
-                  counts, displs, HYPRE_MPI_REAL, m->cart_comm);
-
-   HYPRE_Int ext[6];
-   vtk_cell_extent(m, m->coords[0], m->coords[1], m->coords[2], ext);
-   HYPRE_Int  ncx = ext[1] - ext[0], ncy = ext[3] - ext[2], ncz = ext[5] - ext[4];
-   size_t     ncells = (size_t)ncx * (size_t)ncy * (size_t)ncz;
-   double    *uvec   = (double *)malloc((ncells ? ncells : 1) * 3 * sizeof(double));
-   double    *umag   = (double *)malloc((ncells ? ncells : 1) * sizeof(double));
-   HYPRE_Real cc[3]  = {0.5 * m->h[0], 0.5 * m->h[1], 0.5 * m->h[2]};
-
-   size_t idx = 0;
-   for (HYPRE_Int kc = ext[4]; kc < ext[5]; kc++)
-      for (HYPRE_Int jc = ext[2]; jc < ext[3]; jc++)
-         for (HYPRE_Int ic = ext[0]; ic < ext[1]; ic++)
-         {
-            HYPRE_Real U[3] = {0.0, 0.0, 0.0};
-            for (int a = 0; a < 6; a++)
-            {
-               HYPRE_BigInt gid = face_gid(m, face_dir6[a], ic + face_off6[a][0],
-                                           jc + face_off6[a][1], kc + face_off6[a][2]);
-               HYPRE_Real   v[3], div;
-               rt0_basis(a, cc[0], cc[1], cc[2], m->h, v, &div);
-               U[0] += gsol[gid] * v[0];
-               U[1] += gsol[gid] * v[1];
-               U[2] += gsol[gid] * v[2];
-            }
-            uvec[3 * idx + 0] = U[0];
-            uvec[3 * idx + 1] = U[1];
-            uvec[3 * idx + 2] = U[2];
-            umag[idx]         = sqrt(U[0] * U[0] + U[1] * U[1] + U[2] * U[2]);
-            idx++;
-         }
-
-   char        fname[512];
-   const char *bn = strrchr(base, '/');
-   bn             = bn ? bn + 1 : base;
-   if (m->nprocs == 1)
-   {
-      snprintf(fname, sizeof(fname), "%s.vti", base);
-   }
-   else
-   {
-      snprintf(fname, sizeof(fname), "%s_p%lld.vti", base, (long long)m->mypid);
-   }
-   vtk_write_piece(fname, ext, m->h, uvec, umag, ncells);
-   if (m->mypid == 0 && m->nprocs > 1)
-   {
-      snprintf(fname, sizeof(fname), "%s.pvti", base);
-      vtk_write_master(fname, bn, m, m->h);
-   }
-
-   free(uvec);
-   free(umag);
-   free(gsol);
-   free(counts);
-   free(displs);
+   const HYPRE_Int comp_counts[3] = {
+      face_count(m, 0, m->coords[0], m->coords[1], m->coords[2]),
+      face_count(m, 1, m->coords[0], m->coords[1], m->coords[2]),
+      face_count(m, 2, m->coords[0], m->coords[1], m->coords[2]),
+   };
+   const HYPRE_Real comp_scale[3] = {
+      m->h[1] * m->h[2],
+      m->h[2] * m->h[0],
+      m->h[0] * m->h[1],
+   };
+   return WriteStaggeredVectorVTK(m->cart_comm, (int)m->mypid, m->nprocs, m->gdims,
+                                  m->coords, m->rank_coords, m->pstarts, m->h, base,
+                                  sol_local, comp_counts, comp_scale, 1);
 }
 
 /*--------------------------------------------------------------------------
@@ -1118,6 +972,7 @@ main(int argc, char *argv[])
    HYPRE_IJVector b, coord[3];
    HYPRE_Real    *xref = NULL;
 
+   int output_failed = 0;
    MPI_Init(&argc, &argv);
    MPI_Comm_rank(comm, &myid);
    MPI_Comm_size(comm, &num_procs);
@@ -1188,8 +1043,9 @@ main(int argc, char *argv[])
       printf("  procs        : %d x %d x %d\n", (int)params.P[0], (int)params.P[1],
              (int)params.P[2]);
       printf("  global faces : %lld\n", (long long)mesh->num_faces_global);
-      printf("  frequency    : kappa = %g * pi\n", params.freq);
-      printf("  coefficients : alpha = %g, beta = %g\n\n", params.alpha, params.beta);
+      printf("  frequency    : kappa = %g * pi\n", (double)params.freq);
+      printf("  coefficients : alpha = %g, beta = %g\n\n", (double)params.alpha,
+             (double)params.beta);
    }
 
    BuildGradDivSystem(mesh, &params, comm, &A, &b, &G, &C, coord, &xref);
@@ -1235,12 +1091,13 @@ main(int argc, char *argv[])
       MPI_Allreduce(loc, glob, 2, HYPRE_MPI_REAL, MPI_SUM, comm);
       HYPRE_Real rel = (glob[1] > 0.0) ? sqrt(glob[0] / glob[1]) : sqrt(glob[0]);
       if (!myid)
-         printf("\nDiscretization error (relative l2 over face DOFs): %.6e\n", rel);
+         printf("\nDiscretization error (relative l2 over face DOFs): %.6e\n",
+                (double)rel);
 
       if (params.vtk_file)
       {
-         WriteGradDivVTK(mesh, params.vtk_file, sol);
-         if (!myid)
+         output_failed = WriteGradDivVTK(mesh, params.vtk_file, sol);
+         if (!output_failed && !myid)
             printf("Wrote VTK solution to %s%s\n", params.vtk_file,
                    num_procs > 1 ? ".pvti" : ".vti");
       }
@@ -1263,5 +1120,5 @@ main(int argc, char *argv[])
    HYPRE_Finalize(); /* no-op when hypredrive shares this hypre */
 #endif
    MPI_Finalize();
-   return 0;
+   return output_failed;
 }

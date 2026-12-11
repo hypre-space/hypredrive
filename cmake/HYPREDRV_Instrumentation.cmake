@@ -41,7 +41,11 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         # supported by the host compiler, but not by the AMDGPU target.  Keep
         # ASan on HIP device code (GPU ASan requires an xnack+ architecture),
         # and route UBSan only to the host action.
-        if(HYPREDRV_ENABLE_HIP OR HYPRE_ENABLE_HIP OR CMAKE_HIP_COMPILER)
+        if(HYPREDRV_ENABLE_FUZZING AND HYPREDRV_FUZZ_MSAN)
+            list(APPEND _hypredrv_instrumentation_compile_flags
+                -fno-omit-frame-pointer -fsanitize=memory)
+            list(APPEND _hypredrv_sanitizer_link_flags -fsanitize=memory)
+        elseif(HYPREDRV_ENABLE_HIP OR HYPRE_ENABLE_HIP OR CMAKE_HIP_COMPILER)
             list(APPEND _hypredrv_instrumentation_compile_flags
                 -fno-omit-frame-pointer
                 "$<$<COMPILE_LANGUAGE:HIP>:-fsanitize=address>"
