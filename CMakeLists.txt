@@ -569,6 +569,9 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/HYPREDRV_Docs.cmake)
 # the shared runtime environment from hypredrv_append_test_environment.
 if(HYPREDRV_ENABLE_CPP)
     enable_language(CXX)
+    # The C++ interface includes <mpi.h>. With a plain C++ compiler (for example when
+    # CC is an MPI wrapper but CXX is not) only FindMPI knows the include path.
+    find_package(MPI COMPONENTS C CXX REQUIRED)
     add_subdirectory(interfaces/cpp)
 endif()
 

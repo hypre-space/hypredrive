@@ -579,7 +579,9 @@ HYPREDRV_LinearSolverSetRelativeTol(HYPREDRV_t hypredrv, double tol)
    if (tol != tol || tol < 0.0 || tol >= 1.0)
       return hypredrv_ErrorFail(ERROR_INVALID_VAL,
                                 "relative tolerance must be in [0, 1)");
-   *hypredrv_SolverArgsRelativeTol(&hypredrv->iargs->solver) = tol;
+   if (hypredrv->iargs->solver.method == SOLVER_PRECON)
+      hypredrv_InputArgsActivePrecon(hypredrv->iargs)->amg.tolerance = tol;
+   else *hypredrv_SolverArgsRelativeTol(&hypredrv->iargs->solver) = tol;
    hypredrv_SolverSetRelativeTol(hypredrv->solver, tol);
    hypredrv_SolverSetRelativeTol(hypredrv->kept_solver, tol);
    return hypredrv_ErrorCodeGet();

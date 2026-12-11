@@ -150,4 +150,14 @@ void hypredrv_PreconSetup(HYPRE_Precon, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Ve
 void hypredrv_PreconApply(HYPRE_Precon, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x);
 void hypredrv_PreconDestroy(HYPRE_Precon *, const Stats *, int);
 
+/* ParCSR methods as standalone solvers (`solver: amg`): a solver's stopping options
+ * (max_iter 100, tolerance 1e-6) before the body, the live tolerance, and the
+ * iteration count of the last solve. */
+bool      hypredrv_PreconRunsAsSolver(precon_t);
+void      hypredrv_PreconArgsSetSolver(precon_t, const char *name, precon_args *,
+                                       YAMLnode *body);
+void      hypredrv_PreconSetTolerance(HYPRE_Precon, HYPRE_Real);
+void      hypredrv_PreconPrepareSolver(HYPRE_Precon);
+HYPRE_Int hypredrv_PreconGetNumIterations(HYPRE_Precon, HYPRE_Int *);
+
 #endif /* PRECON_HEADER */

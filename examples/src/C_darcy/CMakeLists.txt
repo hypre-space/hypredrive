@@ -40,36 +40,42 @@ if(HYPREDRV_ENABLE_TESTING)
         "2.00 2.10 2.20 2.30 2.40 2.50 2.60 2.70 2.80 2.90 3.00 3.10\n"
         "3.00 3.10 3.20 3.30 3.40 3.50 3.60 3.70 3.80 3.90 4.00 4.10\n")
 
-    add_executable_test(darcy_rt0_1proc darcy 1
-        ARGS -n 4 3 1 -g x -v 1
-        RUN_SERIAL
-        REQUIRE_CONTAINS
-            "Darcy Mixed Problem Setup"
-            "MPI grid partition"
-            "Row partition"
-            "relative pressure L2 error"
-    )
-    add_executable_test(darcy_rt0_2proc darcy 2
-        ARGS -n 4 3 1 -P 1 2 1 -g x -v 1
-        REQUIRE_CONTAINS
-            "MPI grid partition:   1 x 2 x 1 ranks"
-            "relative pressure L2 error"
-    )
-    add_executable_test(darcy_rt0_heterogeneous_1proc darcy 1
-        ARGS -n 4 3 1 --K-file "${_darcy_heterogeneous_perm}"
-             --K-file-grid 4 3 1 -g x -v 0
-        RUN_SERIAL
-        REQUIRE_CONTAINS
-            "heterogeneous pressure solve completed"
-    )
-    add_executable_test(darcy_hypredrive_args darcy 1
-        ARGS -n 4 3 1 -g x -v 0 -a
-             --general:statistics on
-             --solver:gmres:print_level 1
-        RUN_SERIAL
-        REQUIRE_CONTAINS
-            "STATISTICS SUMMARY"
-    )
+    # hypre 2.33.0 (and only that release; 2.32.0 and 3.0.0 pass) writes out of bounds in
+    # hypre_ParCSRMatrixAdd, called from hypre_MGRBuildCoarseOperator, which aborts the
+    # MGR setup of the solving tests below for every problem size.
+    if(NOT HYPREDRV_HAVE_HYPRE_23300_DEV0 OR HYPREDRV_HAVE_HYPRE_30000_DEV0)
+        add_executable_test(darcy_rt0_1proc darcy 1
+            ARGS -n 4 3 1 -g x -v 1
+            RUN_SERIAL
+            REQUIRE_CONTAINS
+                "Darcy Mixed Problem Setup"
+                "MPI grid partition"
+                "Row partition"
+                "relative pressure L2 error"
+        )
+        add_executable_test(darcy_rt0_2proc darcy 2
+            ARGS -n 4 3 1 -P 1 2 1 -g x -v 1
+            REQUIRE_CONTAINS
+                "MPI grid partition:   1 x 2 x 1 ranks"
+                "relative pressure L2 error"
+        )
+        add_executable_test(darcy_rt0_heterogeneous_1proc darcy 1
+            ARGS -n 4 3 1 --K-file "${_darcy_heterogeneous_perm}"
+                 --K-file-grid 4 3 1 -g x -v 0
+            RUN_SERIAL
+            REQUIRE_CONTAINS
+                "heterogeneous pressure solve completed"
+        )
+        add_executable_test(darcy_hypredrive_args darcy 1
+            ARGS -n 4 3 1 -g x -v 0 -a
+                 --general:statistics on
+                 --solver:gmres:print_level 1
+            RUN_SERIAL
+            REQUIRE_CONTAINS
+                "STATISTICS SUMMARY"
+        )
+    endif()
+
     add_executable_test(darcy_help darcy 1
         ARGS --help
         RUN_SERIAL

@@ -12,9 +12,11 @@
 
 typedef struct ILU_args_struct
 {
-   HYPRE_Int  max_iter, print_level, type, fill_level, reordering, tri_solve;
+   HYPRE_Int  max_iter; /* max_iter and tolerance lead every method's arguments */
+   HYPRE_Real tolerance;
+   HYPRE_Int  print_level, type, fill_level, reordering, tri_solve;
    HYPRE_Int  lower_jac_iters, upper_jac_iters, max_row_nnz, schur_max_iter;
-   HYPRE_Real droptol, nsh_droptol, tolerance;
+   HYPRE_Real droptol, nsh_droptol;
 } ILU_args;
 
 void hypredrv_ILUCreate(const ILU_args *, HYPRE_Solver *);

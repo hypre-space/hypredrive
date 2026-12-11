@@ -215,6 +215,12 @@ foreach(_ranks IN ITEMS 1 2)
     register_mpi_unit_test_case(structured_${_ranks}proc test_structured ${_ranks})
 endforeach()
 
+# ParCSR preconditioner methods used as standalone solvers.
+setup_test_executable(test_precon_solver test_precon_solver.c)
+foreach(_ranks IN ITEMS 1 2)
+    register_mpi_unit_test_case(precon_solver_${_ranks}proc test_precon_solver ${_ranks})
+endforeach()
+
 if(HYPREDRV_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_MUMPS)
     setup_test_executable(test_direct_mpi test_direct_mpi.c)
     foreach(_ranks IN ITEMS 1 2 4)

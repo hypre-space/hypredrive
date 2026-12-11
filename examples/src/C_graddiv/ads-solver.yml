@@ -1,0 +1,17 @@
+# ADS as the solver: the method iterates until the relative residual is below
+# `tolerance` (no Krylov solver, no preconditioner section).
+solver:
+  ads:
+    max_iter: 100
+    tolerance: 1.0e-8
+    cycle_type: 1
+    print_level: 0
+    relax_type: 1
+    ams_coarsen_type: 8
+    ams_relax_type: 18
+    ams_interp_type: 6
+    ams_Pmax: 4
+    amg_coarsen_type: 8
+    amg_relax_type: 18
+    amg_interp_type: 6
+    amg_Pmax: 4

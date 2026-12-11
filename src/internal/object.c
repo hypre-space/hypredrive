@@ -885,6 +885,7 @@ hypredrv_ObjectLinearSolverCreate(hypredrv_t *hypredrv)
    hypredrv_Solver *created = NULL;
    hypredrv_SolverCreate(hypredrv->comm, hypredrv->iface, &hypredrv->iargs->solver,
                          &created);
+   hypredrv_SolverBorrowPrecon(created, &hypredrv->precon);
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm))
    {
       hypredrv_SolverDestroy(&created);

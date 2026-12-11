@@ -361,6 +361,34 @@ InputArgsSetPreconNone(input_args *iargs)
    hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, iargs->precon_variants);
 }
 
+/* `solver: amg` or `solver: {amg: {...}}`: a ParCSR preconditioner method run as the
+ * solver, the single preconditioner variant. False for any other solver section. */
+static bool
+InputArgsParseSolverMethod(input_args *iargs, YAMLnode *solver, const YAMLnode *scaling)
+{
+   YAMLnode *body = NULL;
+   if (!solver->val[0]) YAML_NODE_ITERATE(solver, child)
+      {
+         if (child == scaling) continue;
+         if (body) return false; /* two methods: the solver parser reports it */
+         body = child;
+      }
+   const char *name   = body ? body->key : solver->val;
+   int         method = 0;
+   if (!hypredrv_StrIntMapArrayLookup(hypredrv_PreconGetValidTypeIntMap(), name,
+                                      &method) ||
+       !hypredrv_PreconRunsAsSolver((precon_t)method))
+      return false;
+   YAML_NODE_SET_VALID(solver);
+   iargs->solver.method   = SOLVER_PRECON;
+   iargs->precon_variants = (precon_args *)hypredrv_Calloc(
+      1, sizeof(*iargs->precon_variants), "preconditioner variants");
+   if (!iargs->precon_variants) return true;
+   iargs->num_precon_variants = 1;
+   hypredrv_PreconArgsSetSolver((precon_t)method, name, iargs->precon_variants, body);
+   return true;
+}
+
 static void
 InputArgsParseSections(input_args *iargs, const YAMLtree *tree)
 {
@@ -379,10 +407,12 @@ InputArgsParseSections(input_args *iargs, const YAMLtree *tree)
       hypredrv_LinearSystemSetNumSystems(&iargs->ls);
    }
    YAMLnode *solver = InputArgsFindUniqueRootSection(tree, "solver");
+   hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
    if (solver)
    {
       YAMLnode *scaling = hypredrv_YAMLnodeFindChildByKey(solver, "scaling");
-      hypredrv_SolverSetArgsFromYAML(&iargs->solver, solver, scaling);
+      if (!InputArgsParseSolverMethod(iargs, solver, scaling))
+         hypredrv_SolverSetArgsFromYAML(&iargs->solver, solver, scaling);
       if (scaling)
       {
          hypredrv_FieldParse(&hypredrv_ScalingSchema, &iargs->scaling, scaling, NULL);
@@ -390,8 +420,14 @@ InputArgsParseSections(input_args *iargs, const YAMLtree *tree)
       }
    }
    YAMLnode *precon = InputArgsFindUniqueRootSection(tree, "preconditioner");
-   hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
-   if (precon)
+   if (iargs->solver.method == SOLVER_PRECON)
+   {
+      if (precon)
+         hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                            "A preconditioner method used as the solver takes no "
+                            "preconditioner section");
+   }
+   else if (precon)
    {
       InputArgsParsePreconSection(iargs, precon);
    }
@@ -889,6 +925,12 @@ static int
 PresetBuildCandidate(hypredrv_t *hypredrv, const input_args *iargs, const char *preset,
                      PresetCandidate *cand)
 {
+   if (iargs->solver.method == SOLVER_PRECON)
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "Presets do not replace a preconditioner "
+                                            "method used as the solver");
+      return -1;
+   }
    if (cand->kind == HYPREDRV_PRESET_PRECON)
    {
       hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);

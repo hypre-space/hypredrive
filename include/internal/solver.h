@@ -31,7 +31,10 @@ typedef enum solver_type_enum
    SOLVER_SMG,
    SOLVER_SYSPFMG,
    SOLVER_SPLIT,
-   SOLVER_SSAMG
+   SOLVER_SSAMG,
+   /* A ParCSR preconditioner method run as the solver (`solver: amg`): the method and
+    * its arguments are the single preconditioner variant. */
+   SOLVER_PRECON
 } solver_t;
 
 static inline bool
@@ -79,6 +82,7 @@ hypredrv_SolverArgsRelativeTol(solver_args *args)
       case SOLVER_GMRES:
       case SOLVER_FGMRES:
       case SOLVER_BICGSTAB:
+      case SOLVER_PRECON: /* stored with the method: precon_args.amg.tolerance */
          break;
    }
    return &args->relative_tol;
@@ -109,6 +113,8 @@ bool hypredrv_SolverRunsOn(solver_t, hypredrv_Interface);
  * handles. */
 void hypredrv_SolverCreate(MPI_Comm, hypredrv_Interface, const solver_args *,
                            hypredrv_Solver **);
+/* The preconditioner slot of the owning object, which a SOLVER_PRECON solver runs. */
+void hypredrv_SolverBorrowPrecon(hypredrv_Solver *, HYPRE_Precon *);
 /* A, M: the system and preconditioning matrices; the method picks its operand. */
 void hypredrv_SolverSetupWithReuse(hypredrv_Solver *, HYPRE_Precon, HYPRE_Matrix A,
                                    HYPRE_Matrix M, HYPRE_Vector, HYPRE_Vector,

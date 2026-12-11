@@ -8,6 +8,7 @@
 #include "internal/precon.h"
 #include <stdio.h>
 #include "HYPRE_parcsr_mv.h"
+#include "_hypre_parcsr_ls.h"
 #include "_hypre_parcsr_mv.h"
 #include "internal/error.h"
 #include "internal/gen_macros.h"
@@ -150,28 +151,43 @@ typedef struct PreconOps_struct
    PreconParFn setup, solve;
    HYPRE_Int (*destroy)(HYPRE_Solver);
    const FieldSchema *schema;
+   /* As a solver: the tolerance of the live object (none: not a relative test), and
+    * its iteration count (none: the method cannot be a solver). */
+   HYPRE_Int (*set_tol)(HYPRE_Solver, hypredrv_RealArg);
+   HYPRE_Int (*iterations)(HYPRE_Solver, HYPRE_Int *);
 } PreconOps;
+
+#if HYPRE_CHECK_MIN_VERSION(22500, 0)
+static HYPRE_Int
+FSAIIterations(HYPRE_Solver s, HYPRE_Int *n)
+{
+   return hypre_FSAIGetNumIterations((void *)s, n);
+}
+#endif
 
 static const PreconOps precon_ops[] = {
    [PRECON_BOOMERAMG] = {"boomeramg", HYPRE_BoomerAMGSetup, HYPRE_BoomerAMGSolve,
-                         hypredrv_AMGDestroy, &hypredrv_AMGSchema},
-   [PRECON_MGR]  = {"mgr", hypredrv_MGRSetup, HYPRE_MGRSolve, NULL, &hypredrv_MGRSchema},
+                         hypredrv_AMGDestroy, &hypredrv_AMGSchema, HYPRE_BoomerAMGSetTol,
+                         HYPRE_BoomerAMGGetNumIterations},
+   [PRECON_MGR]  = {"mgr", hypredrv_MGRSetup, HYPRE_MGRSolve, NULL, &hypredrv_MGRSchema,
+                    HYPRE_MGRSetTol, HYPRE_MGRGetNumIterations},
    [PRECON_ILU]  = {"ilu", HYPRE_ILUSetup, HYPRE_ILUSolve, HYPRE_ILUDestroy,
-                    &hypredrv_ILUSchema},
+                    &hypredrv_ILUSchema, HYPRE_ILUSetTol, HYPRE_ILUGetNumIterations},
    [PRECON_FSAI] = {"fsai",
 #if HYPRE_CHECK_MIN_VERSION(22500, 0)
                     HYPRE_FSAISetup, HYPRE_FSAISolve, HYPRE_FSAIDestroy,
+                    &hypredrv_FSAISchema, NULL, FSAIIterations},
 #else
-                    NULL, NULL, NULL,
+                    NULL, NULL, NULL, &hypredrv_FSAISchema, NULL, NULL},
 #endif
-                    &hypredrv_FSAISchema},
    [PRECON_AMS] = {"ams", HYPRE_AMSSetup, HYPRE_AMSSolve, HYPRE_AMSDestroy,
-                   &hypredrv_AMSSchema},
+                   &hypredrv_AMSSchema, HYPRE_AMSSetTol, HYPRE_AMSGetNumIterations},
    [PRECON_ADS] = {"ads", HYPRE_ADSSetup, HYPRE_ADSSolve, HYPRE_ADSDestroy,
-                   &hypredrv_ADSSchema},
+                   &hypredrv_ADSSchema, HYPRE_ADSSetTol, HYPRE_ADSGetNumIterations},
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
    [PRECON_SCHWARZ] = {"schwarz", HYPRE_SchwarzSetup, HYPRE_SchwarzSolve,
-                       HYPRE_SchwarzDestroy, &hypredrv_SchwarzSchema},
+                       HYPRE_SchwarzDestroy, &hypredrv_SchwarzSchema, HYPRE_SchwarzSetTol,
+                       HYPRE_SchwarzGetNumIterations},
 #endif
    /* Struct/SStruct methods dispatch through hypredrv_Structured*. */
    [PRECON_PFMG]    = {"pfmg", NULL, NULL, NULL, &hypredrv_PFMGSchema},
@@ -279,16 +295,10 @@ hypredrv_PreconArgsSetDefaultsForMethod(precon_t method, precon_args *args)
       hypredrv_StructuredArgsSetPreconRole(&args->structured);
 }
 
-void
-hypredrv_PreconSetMethodArgs(precon_t method, precon_args *args, YAMLnode *body)
+/* The typed body of a method, over defaults already set. */
+static void
+PreconParseBody(precon_t method, precon_args *args, YAMLnode *body)
 {
-   const PreconOps *ops = PreconOpsLookup(method);
-   if (!ops || method == PRECON_NONE || !args || !body)
-   {
-      hypredrv_ErrorFail(ERROR_INVALID_VAL, "Invalid preconditioner method arguments");
-      return;
-   }
-   hypredrv_PreconArgsSetDefaultsForMethod(method, args);
    if (strcmp(body->key, "-") != 0 &&
        !hypredrv_StrArrayEntryExists(hypredrv_PreconGetValidKeys(), body->key))
    {
@@ -303,7 +313,79 @@ hypredrv_PreconSetMethodArgs(precon_t method, precon_args *args, YAMLnode *body)
       return;
    }
    if (body->children || body->val[0])
-      hypredrv_FieldParse(ops->schema, &args->amg, body, NULL);
+      hypredrv_FieldParse(PreconOpsLookup(method)->schema, &args->amg, body, NULL);
+}
+
+void
+hypredrv_PreconSetMethodArgs(precon_t method, precon_args *args, YAMLnode *body)
+{
+   if (!PreconOpsLookup(method) || method == PRECON_NONE || !args || !body)
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "Invalid preconditioner method arguments");
+      return;
+   }
+   hypredrv_PreconArgsSetDefaultsForMethod(method, args);
+   PreconParseBody(method, args, body);
+}
+
+bool
+hypredrv_PreconRunsAsSolver(precon_t method)
+{
+   const PreconOps *ops = PreconOpsLookup(method);
+   return (bool)(ops && ops->iterations);
+}
+
+/* A method as the solver: the defaults of its name, a solver's stopping options, then
+ * the typed body (NULL for the scalar form). */
+void
+hypredrv_PreconArgsSetSolver(precon_t method, const char *name, precon_args *args,
+                             YAMLnode *body)
+{
+   hypredrv_PreconArgsSetDefaultsForName(method, name, args);
+   args->amg.max_iter  = 100;
+   args->amg.tolerance = 1.0e-6;
+   if (body) PreconParseBody(method, args, body);
+   if (!hypredrv_ErrorCodeActive() && args->amg.max_iter < 1)
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "solver.%s.max_iter must be positive", name);
+}
+
+/* The stored tolerance, used when the method is created, and the live object's. */
+void
+hypredrv_PreconSetTolerance(HYPRE_Precon precon, HYPRE_Real tolerance)
+{
+   if (!precon) return;
+   precon->args->amg.tolerance = tolerance;
+   if (precon->main && precon->ops->set_tol)
+      precon->ops->set_tol(precon->main, tolerance);
+}
+
+/* FSAI counts iterations only with logging, and its tolerance test is not relative:
+ * as a solver it runs max_iter iterations and the verified residual decides. */
+void
+hypredrv_PreconPrepareSolver(HYPRE_Precon precon)
+{
+#if HYPRE_CHECK_MIN_VERSION(22500, 0)
+   if (precon->main && precon->args->method == PRECON_FSAI)
+   {
+      hypre_FSAISetLogging(precon->main, 2);
+      HYPRE_FSAISetTolerance(precon->main, 0.0);
+   }
+#else
+   (void)precon;
+#endif
+}
+
+HYPRE_Int
+hypredrv_PreconGetNumIterations(HYPRE_Precon precon, HYPRE_Int *iterations)
+{
+   *iterations = 0;
+   if (!precon->main) return 0;
+   /* MGR without reduction levels may apply its coarsest solver once, bypassing hypre. */
+   if (precon->args->method != PRECON_MGR ||
+       !hypredrv_MGRSolveBypassesHypre(&precon->args->mgr))
+      return precon->ops->iterations(precon->main, iterations);
+   *iterations = precon->setup_called;
+   return 0;
 }
 
 bool
@@ -368,7 +450,11 @@ hypredrv_PreconArgsSetDefaultsForName(precon_t method, const char *name,
    hypredrv_PreconArgsSetDefaultsForMethod(method, args);
    if (!args || !name || method != PRECON_BOOMERAMG) return;
    HYPRE_Int rtype = -1;
+#ifdef HYPRE_USING_GPU
+   if (!strcmp(name, "jacobi")) rtype = 7; /* through the matvec: runs on the device */
+#else
    if (!strcmp(name, "jacobi")) rtype = 0;
+#endif
    else if (!strcmp(name, "gauss-seidel")) rtype = 3;
    if (rtype < 0) return;
    args->amg.coarsening.max_levels     = 1;

@@ -33,10 +33,8 @@
 /* The multi-precision C API promotes scalar inputs and selects output
  * storage from hypre's active precision. Match both callback signatures. */
 #ifdef HYPRE_MIXED_PRECISION
-typedef hypre_long_double SolverTolArg;
-typedef void              SolverNormValue;
+typedef void SolverNormValue;
 #else
-typedef HYPRE_Real SolverTolArg;
 typedef HYPRE_Real SolverNormValue;
 #endif
 
@@ -51,7 +49,7 @@ typedef struct SolverOps_struct
    HYPRE_PtrToSolverFcn setup, solve;
    HYPRE_Int (*destroy)(HYPRE_Solver);
    HYPRE_Int (*set_reference)(HYPRE_Solver, HYPRE_ParVector);
-   HYPRE_Int (*set_tol)(HYPRE_Solver, SolverTolArg);
+   HYPRE_Int (*set_tol)(HYPRE_Solver, hypredrv_RealArg);
    HYPRE_Int (*get_num_iterations)(HYPRE_Solver, HYPRE_Int *);
    HYPRE_Int (*get_converged)(HYPRE_Solver, HYPRE_Int *);
    HYPRE_Int (*get_final_rel_res_norm)(HYPRE_Solver, SolverNormValue *);
@@ -72,6 +70,7 @@ struct hypredrv_Solver_struct
    hypredrv_Interface      kind;
    bool                    converged_by_residual;
    hypredrv_StructuredArgs structured; /* recreates a standalone hierarchy */
+   HYPRE_Precon           *borrowed; /* SOLVER_PRECON: the object's preconditioner slot */
 };
 
 typedef struct NestedKrylovRuntime_struct
@@ -188,6 +187,8 @@ SolverCreateNative(MPI_Comm comm, hypredrv_Interface kind, const solver_args *a)
       case SOLVER_SSAMG:
          hypredrv_StructuredCreate((hypredrv_StructuredMethod)(a->method - SOLVER_PFMG),
                                    comm, &a->structured, true, &s);
+         break;
+      case SOLVER_PRECON: /* borrows the object's preconditioner at setup */
          break;
       case SOLVER_PCG:
          SOLVER_COMMON(PCG);
@@ -308,7 +309,9 @@ static const SolverOps solver_ops[] = {
    [SOLVER_SMG]      = {.schema = &hypredrv_SMGSchema},
    [SOLVER_SYSPFMG]  = {.schema = &hypredrv_SysPFMGSchema},
    [SOLVER_SPLIT]    = {.schema = &hypredrv_SplitSchema},
-   [SOLVER_SSAMG]    = {.schema = &hypredrv_SSAMGSchema}};
+   [SOLVER_SSAMG]    = {.schema = &hypredrv_SSAMGSchema},
+   [SOLVER_PRECON]   = {.setup = hypredrv_PreconKrylovSetup,
+                        .solve = hypredrv_PreconKrylovSolve}};
 
 #undef GMRES_REF_SOLUTION
 #undef SOLVER_OPS_ENTRY
@@ -414,7 +417,8 @@ hypredrv_SolverRunsOn(solver_t method, hypredrv_Interface kind)
    hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
    if (hypredrv_SolverStructured(method, &structured))
       return hypredrv_StructuredInterface(structured) == kind;
-   return !hypredrv_SolverIsDirect(method) || kind == HYPREDRV_INTERFACE_IJ;
+   return (!hypredrv_SolverIsDirect(method) && method != SOLVER_PRECON) ||
+          kind == HYPREDRV_INTERFACE_IJ;
 }
 
 /* Krylov schemas describe solver_args itself; Struct/SStruct ones their own member. */
@@ -435,7 +439,8 @@ hypredrv_SolverArgsSetDefaultsForMethod(solver_t method, solver_args *args)
    if (!ops) return;
    memset(args, 0, sizeof(*args));
    if (ops->defaults) ops->defaults(args);
-   else hypredrv_FieldDefaults(ops->schema, SolverFieldBase(method, args));
+   else if (ops->schema)
+      hypredrv_FieldDefaults(ops->schema, SolverFieldBase(method, args));
    args->method = method;
 }
 
@@ -624,8 +629,37 @@ SolverDestroyNative(hypredrv_Solver *solver)
    hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
    if (hypredrv_SolverStructured(solver->method, &structured))
       hypredrv_StructuredDestroy(structured, solver->native);
-   else if (solver->native) solver->ops->destroy(solver->native);
+   else if (solver->native && solver->ops->destroy) solver->ops->destroy(solver->native);
    solver->native = NULL;
+}
+
+void
+hypredrv_SolverBorrowPrecon(hypredrv_Solver *solver, HYPRE_Precon *slot)
+{
+   if (solver) solver->borrowed = slot;
+}
+
+/* A SOLVER_PRECON solver runs the object's current preconditioner, with its stopping
+ * options; false when the object has none. */
+static bool
+SolverBindBorrowed(hypredrv_Solver *solver)
+{
+   if (solver->method != SOLVER_PRECON) return true;
+   HYPRE_Precon precon     = solver->borrowed ? *solver->borrowed : NULL;
+   solver->native          = (HYPRE_Solver)precon;
+   solver->convergence_tol = precon ? precon->args->amg.tolerance : -1.0;
+   if (!precon)
+      hypredrv_ErrorFail(ERROR_INVALID_SOLVER,
+                         "A preconditioner method used as a solver needs its method "
+                         "object; create the solver before its setup");
+   return precon != NULL;
+}
+
+/* Methods that run on their own, without a preconditioner. */
+static bool
+SolverStandalone(solver_t method)
+{
+   return (bool)(method == SOLVER_PRECON || hypredrv_SolverStructured(method, NULL));
 }
 
 void
@@ -634,6 +668,8 @@ hypredrv_SolverSetRelativeTol(hypredrv_Solver *solver, HYPRE_Real tol)
    if (!solver) return;
    hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
    if (solver->ops->set_tol) solver->ops->set_tol(solver->native, tol);
+   else if (solver->method == SOLVER_PRECON && solver->borrowed)
+      hypredrv_PreconSetTolerance(*solver->borrowed, tol);
    else if (hypredrv_SolverStructured(solver->method, &structured))
    {
       /* A recreated hierarchy reads the stored tolerance. hypre's Split builds the
@@ -685,7 +721,7 @@ hypredrv_SolverCreate(MPI_Comm comm, hypredrv_Interface kind, const solver_args 
                                .kind              = kind,
                                .structured        = args->structured};
    hypredrv_HypreConsumeErrors(comm);
-   if (hypredrv_ErrorCodeActive() || !solver->native)
+   if (hypredrv_ErrorCodeActive() || (!solver->native && args->method != SOLVER_PRECON))
    {
       if (!hypredrv_ErrorCodeActive())
          hypredrv_ErrorFail(ERROR_INVALID_SOLVER,
@@ -758,6 +794,54 @@ SolverNativeSetup(hypredrv_Solver *solver, HYPRE_Matrix matrix, HYPRE_Vector b,
    if (timed) hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "prec");
 }
 
+/* A ParCSR method as the solver sets up its preconditioner object with A itself. */
+static bool
+SolverMethodSetup(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Matrix M,
+                  HYPRE_Matrix matrix, Stats *stats, int skip_precon_setup)
+{
+   if (SolverBindBorrowed(solver) && A != M)
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                         "A preconditioner method used as a solver sets up and solves "
+                         "with the system matrix; a distinct preconditioning matrix is "
+                         "not supported");
+   if (hypredrv_DistributedErrorStateSync(solver->comm)) return false;
+   HYPRE_Precon precon = (HYPRE_Precon)solver->native;
+   precon->stats       = skip_precon_setup ? NULL : stats;
+   hypredrv_PreconPrepareSolver(precon);
+   solver->converged_by_residual = false;
+   solver->verified_rel_norm     = -1.0;
+   return hypredrv_PreconValidateSetup(precon, matrix);
+}
+
+/* What a method needs before its native setup; false on failure. A method used as the
+ * solver whose setup is kept clears *matrix. */
+static bool
+SolverPrepareSetup(hypredrv_Solver *solver, HYPRE_Precon precon, HYPRE_Matrix A,
+                   HYPRE_Matrix M, HYPRE_Matrix *matrix, Stats *stats,
+                   int skip_precon_setup)
+{
+   hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
+   if (solver->ops->direct)
+   {
+      /* The input parser and the presets only pair a direct solver with
+       * preconditioner: none. */
+      hypredrv_SolverInvalidate(solver);
+      if (hypredrv_CommAllOk(solver->comm, *matrix != NULL)) return true;
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                         "Direct setup requires an assembled ParCSR matrix");
+      return false;
+   }
+   if (hypredrv_SolverStructured(solver->method, &structured))
+      return SolverStandaloneRenew(solver, structured);
+   if (solver->method == SOLVER_PRECON)
+   {
+      bool ok = SolverMethodSetup(solver, A, M, *matrix, stats, skip_precon_setup);
+      if (skip_precon_setup) *matrix = NULL; /* the method keeps its setup */
+      return ok;
+   }
+   return !precon || SolverSetupPrecon(solver, precon, M, stats, skip_precon_setup);
+}
+
 /* A, M: the system and preconditioning matrices. ParCSR Krylov methods set up with M
  * and hand it to the preconditioner. Struct/SStruct Krylov methods build their
  * matvec from A, so M is bound to the preconditioner. Direct and standalone methods
@@ -782,36 +866,17 @@ hypredrv_SolverSetupWithReuse(hypredrv_Solver *solver, HYPRE_Precon precon,
                  (int)solver->method,
                  precon ? (int)precon->args->method : (int)PRECON_NONE,
                  skip_precon_setup);
-   hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
-   bool standalone     = hypredrv_SolverStructured(solver->method, &structured);
-   bool direct         = solver->ops->direct != NULL;
-   bool own_matrix     = direct || standalone || solver->kind != HYPREDRV_INTERFACE_IJ;
+   bool own_matrix = solver->ops->direct || SolverStandalone(solver->method) ||
+                     solver->kind != HYPREDRV_INTERFACE_IJ;
    HYPRE_Matrix matrix = SolverMatrix(solver, own_matrix && A ? A : M);
-   if (direct)
-   {
-      /* The input parser and the presets only pair a direct solver with
-       * preconditioner: none. */
-      hypredrv_SolverInvalidate(solver);
-      if (!hypredrv_CommAllOk(solver->comm, matrix != NULL))
-      {
-         hypredrv_ErrorFail(ERROR_INVALID_VAL,
-                            "Direct setup requires an assembled ParCSR matrix");
-         return;
-      }
-   }
-   else if (standalone && !SolverStandaloneRenew(solver, structured))
-   {
+   if (skip_precon_setup && precon && solver->method <= SOLVER_BICGSTAB)
+      HYPREDRV_LOGF(3, rank, name, ls_id,
+                    "solver setup: detached preconditioner stats (skip_precon_setup)");
+   if (!SolverPrepareSetup(solver, precon, A, M, &matrix, stats, skip_precon_setup))
       return;
-   }
-   else if (precon && !standalone)
-   {
-      if (skip_precon_setup)
-         HYPREDRV_LOGF(3, rank, name, ls_id,
-                       "solver setup: detached preconditioner stats (skip_precon_setup)");
-      if (!SolverSetupPrecon(solver, precon, M, stats, skip_precon_setup)) return;
-   }
    SolverSetReference(solver, reference);
-   SolverNativeSetup(solver, matrix, b, x, stats);
+   if (matrix || solver->method != SOLVER_PRECON)
+      SolverNativeSetup(solver, matrix, b, x, stats);
    hypredrv_HypreConsumeErrors(solver->comm);
    HYPREDRV_LOGF(3, rank, name, ls_id, "solver setup end");
 }
@@ -820,7 +885,7 @@ hypredrv_SolverSetupWithReuse(hypredrv_Solver *solver, HYPRE_Precon precon,
 static bool
 SolverVerified(const hypredrv_Solver *solver)
 {
-   return (bool)(solver->ops->direct || hypredrv_SolverStructured(solver->method, NULL));
+   return (bool)(solver->ops->direct || SolverStandalone(solver->method));
 }
 
 /* Relative L2 residual, -1 when unavailable. A zero right-hand side counts as 1 for a
@@ -836,10 +901,8 @@ SolverRelativeResidual(const hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vect
    hypredrv_AlgebraVectorDestroy(solver->kind, vec_r);
    if (hypredrv_ErrorCodeActive() || r_norm < 0.0) return -1.0;
    if (b_norm > 0.0) return r_norm / b_norm;
-   return (b_norm == 0.0 &&
-           (hypredrv_SolverStructured(solver->method, NULL) || r_norm == 0.0))
-             ? r_norm
-             : -1.0;
+   return (b_norm == 0.0 && (SolverStandalone(solver->method) || r_norm == 0.0)) ? r_norm
+                                                                                 : -1.0;
 }
 
 /* Convergence of a verified method is its relative residual at or below the
@@ -885,6 +948,11 @@ SolverSolve(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vecto
    bool standalone               = hypredrv_SolverStructured(solver->method, &structured);
    solver->converged_by_residual = false;
    solver->verified_rel_norm     = -1.0;
+   if (!SolverBindBorrowed(solver))
+   {
+      hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_END, "solve");
+      return -1;
+   }
    SolverSetReference(solver, reference);
    HYPRE_Matrix op_A = SolverMatrix(solver, A);
    HYPRE_Vector op_b = SolverVector(solver, b), op_x = SolverVector(solver, x);
@@ -895,6 +963,8 @@ SolverSolve(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vecto
    HYPRE_Int hypre_err = HYPRE_GetError(), iters = 0;
    if (standalone)
       hypredrv_StructuredGetNumIterations(structured, solver->native, &iters);
+   else if (solver->method == SOLVER_PRECON)
+      hypredrv_PreconGetNumIterations((HYPRE_Precon)solver->native, &iters);
    else if (!direct) solver->ops->get_num_iterations(solver->native, &iters);
    hypredrv_HypreConsumeErrors(solver->comm);
    hypredrv_StatsIterSet(stats, (int)iters);
@@ -1016,7 +1086,7 @@ void
 hypredrv_SolverDestroy(hypredrv_Solver **solver_ptr)
 {
    if (!solver_ptr || !*solver_ptr) return;
-   SolverDestroyNative(*solver_ptr);
+   if ((*solver_ptr)->method != SOLVER_PRECON) SolverDestroyNative(*solver_ptr);
    free(*solver_ptr);
    *solver_ptr = NULL;
 }

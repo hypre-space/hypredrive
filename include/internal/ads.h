@@ -13,8 +13,9 @@
 
 typedef struct ADS_args_struct
 {
-   HYPRE_Int  max_iter, print_level, cycle_type;
+   HYPRE_Int  max_iter; /* max_iter and tolerance lead every method's arguments */
    HYPRE_Real tolerance;
+   HYPRE_Int  print_level, cycle_type;
    HYPRE_Int  relax_type, relax_times, cheby_order;
    HYPRE_Real relax_weight, omega, cheby_fraction;
    HYPRE_Int  ams_cycle_type, ams_coarsen_type, ams_agg_levels;
