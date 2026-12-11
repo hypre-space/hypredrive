@@ -6,6 +6,7 @@
  ******************************************************************************/
 
 #include "HYPREDRV.h"
+#include "internal/bridge_interface.h"
 #include "internal/bridge_row_bounds.h"
 
 #include <mpi.h>
@@ -475,6 +476,14 @@ HYPREDRV_JuliaLinearSystemGetRHSLength(HYPREDRV_t hypredrv, int64_t *length)
    {
       return HYPREDRV_ErrorInvalidValue("no RHS vector available");
    }
+   /* Only an IJ handle may be read as an IJ vector. */
+   code =
+      hypredrv_BridgeRequireIJ(HYPREDRV_LinearSystemCopySolutionValues(hypredrv, 0, NULL),
+                               HYPREDRV_ErrorCodeClear);
+   if (code != 0u)
+   {
+      return code;
+   }
    return HYPREDRV_JuliaVectorLocalLength(rhs, length);
 }
 
@@ -509,6 +518,19 @@ HYPREDRV_JuliaGetMatrixRowRange(HYPREDRV_t hypredrv, int64_t *row_start, int64_t
    if (code != 0u)
    {
       return code;
+   }
+   /* Only an IJ handle may be read as an IJ matrix. A Struct/SStruct matrix is a valid
+    * attachment with no IJ row range: report the empty range, not an error, so the
+    * attachment that already took effect does not look like a failed one. */
+   code =
+      hypredrv_BridgeRequireIJ(HYPREDRV_LinearSystemCopySolutionValues(hypredrv, 0, NULL),
+                               HYPREDRV_ErrorCodeClear);
+   if (code != 0u)
+   {
+      HYPREDRV_ErrorCodeClear();
+      *row_start = 0;
+      *row_end   = -1;
+      return HYPREDRV_SUCCESS;
    }
    HYPRE_BigInt ilower = 0, iupper = -1, jlower = 0, jupper = -1;
    if (mat == NULL || HYPRE_IJMatrixGetLocalRange((HYPRE_IJMatrix)mat, &ilower, &iupper,

@@ -826,10 +826,16 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
     ///
     /// # Safety
     ///
-    /// A non-null `matrix` must be a valid, assembled `HYPRE_IJMatrix` of
-    /// ParCSR type, created on a communicator congruent with this driver's,
+    /// A non-null `matrix` must be a valid, assembled matrix (of ParCSR type
+    /// for the `ij` interface), created on a communicator congruent with this driver's,
     /// and it must outlive this driver or be replaced/cleared before it is
     /// destroyed. Call collectively with consistent matrices on all ranks.
+    ///
+    /// The handle's family must be the one that `linear_system.interface` in the
+    /// parsed options selects: `HYPRE_IJMatrix` for `ij` (the default),
+    /// `HYPRE_StructMatrix` for `struct` and `HYPRE_SStructMatrix` for `sstruct`.
+    /// The driver cannot tell the families apart, so another family is undefined
+    /// behavior.
     pub unsafe fn set_matrix(&mut self, matrix: Matrix) -> Result<(), Error> {
         let status = unsafe { ffi::HYPREDRV_LinearSystemSetMatrix(self.handle, matrix) };
         self.check("HYPREDRV_LinearSystemSetMatrix", status)?;
@@ -904,8 +910,15 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
     ///
     /// # Safety
     ///
-    /// A non-null handle must be an initialized, single-component ParCSR
-    /// `HYPRE_IJVector` matching the matrix rows that outlives this driver.
+    /// A non-null handle must be an initialized, single-component vector
+    /// matching the matrix rows that outlives this driver (a ParCSR
+    /// `HYPRE_IJVector` for the `ij` interface).
+    ///
+    /// The handle's family must be the one that `linear_system.interface` in the
+    /// parsed options selects: `HYPRE_IJVector` for `ij` (the default),
+    /// `HYPRE_StructVector` for `struct` and `HYPRE_SStructVector` for `sstruct`.
+    /// The driver cannot tell the families apart, so another family is undefined
+    /// behavior.
     pub unsafe fn set_rhs_vector(&mut self, rhs: Vector) -> Result<(), Error> {
         let status = unsafe { ffi::HYPREDRV_LinearSystemSetRHS(self.handle, rhs) };
         self.check("HYPREDRV_LinearSystemSetRHS", status)?;
@@ -921,8 +934,15 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
     ///
     /// # Safety
     ///
-    /// A non-null handle must be an initialized ParCSR `HYPRE_IJVector` with the
-    /// matrix's row distribution that outlives this driver.
+    /// A non-null handle must be an initialized vector with the matrix's row
+    /// distribution that outlives this driver (a ParCSR `HYPRE_IJVector` for the
+    /// `ij` interface).
+    ///
+    /// The handle's family must be the one that `linear_system.interface` in the
+    /// parsed options selects: `HYPRE_IJVector` for `ij` (the default),
+    /// `HYPRE_StructVector` for `struct` and `HYPRE_SStructVector` for `sstruct`.
+    /// The driver cannot tell the families apart, so another family is undefined
+    /// behavior.
     pub unsafe fn set_solution_vector(&mut self, solution: Vector) -> Result<(), Error> {
         // Building a missing guess installs a fresh solution vector, which
         // would detach this one during the next solve.

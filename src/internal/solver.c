@@ -1221,6 +1221,21 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
    parsed_precon.method = PRECON_NONE;
    if (precon_node && !hypredrv_PreconSetArgsFromYAML(&parsed_precon, precon_node))
       return;
+   /* Nested solvers run on ParCSR blocks, never with a Struct/SStruct method. */
+   YAMLnode *structured = hypredrv_SolverStructured(parsed.method, NULL) ? solver_node
+                          : hypredrv_PreconStructured(parsed_precon.method, NULL)
+                             ? precon_node
+                             : NULL;
+   if (structured)
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                         "'%s' needs linear_system.interface: struct or sstruct and "
+                         "cannot be nested",
+                         structured->val[0] ? structured->val : structured->key);
+      YAML_NODE_SET_INVALID_KEY(structured);
+      hypredrv_PreconArgsDestroyOwnedConfig(&parsed_precon);
+      return;
+   }
    precon_t effective_precon = args->has_precon ? args->precon.method : PRECON_NONE;
    if (precon_node) effective_precon = parsed_precon.method;
    if (hypredrv_SolverIsDirect(parsed.method) && effective_precon != PRECON_NONE)

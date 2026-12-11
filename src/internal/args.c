@@ -423,9 +423,12 @@ InputArgsParseSections(input_args *iargs, const YAMLtree *tree)
    if (iargs->solver.method == SOLVER_PRECON)
    {
       if (precon)
+      {
+         YAML_NODE_SET_INVALID_KEY(precon);
          hypredrv_ErrorFail(ERROR_INVALID_PRECON,
                             "A preconditioner method used as the solver takes no "
                             "preconditioner section");
+      }
    }
    else if (precon)
    {
