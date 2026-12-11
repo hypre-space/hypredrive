@@ -38,16 +38,17 @@
  * so host-built values are staged where new objects are created. The staged
  * copy replaces (and frees) the host buffer; release it with
  * test_structured_values_free. */
-static inline double *
-test_structured_values_stage(double *host, size_t count)
+static inline HYPRE_Complex *
+test_structured_values_stage(HYPRE_Complex *host, size_t count)
 {
 #ifdef HYPRE_USING_GPU
    HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
    HYPRE_GetMemoryLocation(&location);
    if (location == HYPRE_MEMORY_DEVICE)
    {
-      double *staged = hypre_TAlloc(double, count, HYPRE_MEMORY_DEVICE);
-      hypre_TMemcpy(staged, host, double, count, HYPRE_MEMORY_DEVICE, HYPRE_MEMORY_HOST);
+      HYPRE_Complex *staged = hypre_TAlloc(HYPRE_Complex, count, HYPRE_MEMORY_DEVICE);
+      hypre_TMemcpy(staged, host, HYPRE_Complex, count, HYPRE_MEMORY_DEVICE,
+                    HYPRE_MEMORY_HOST);
       free(host);
       return staged;
    }
@@ -58,7 +59,7 @@ test_structured_values_stage(double *host, size_t count)
 }
 
 static inline void
-test_structured_values_free(double *values)
+test_structured_values_free(HYPRE_Complex *values)
 {
 #ifdef HYPRE_USING_GPU
    HYPRE_MemoryLocation location = HYPRE_MEMORY_HOST;
@@ -85,13 +86,14 @@ test_structured_strip(int n, int *lo, int *hi)
 
 /* Values of the 5-point stencil {C, W, E, S, N} over the box [ilo, ihi], with
  * entries leaving the domain x in [xmin, xmax], y in [1, n] set to zero. */
-static inline double *
+static inline HYPRE_Complex *
 test_structured_stencil_values(const HYPRE_Int *ilo, const HYPRE_Int *ihi, int xmin,
                                int xmax, int n, double center, double offdiag)
 {
-   int     nx = ihi[0] - ilo[0] + 1, ny = ihi[1] - ilo[1] + 1;
-   double *values = (double *)malloc(sizeof(double) * 5 * (size_t)nx * (size_t)ny);
-   size_t  k      = 0;
+   int            nx = ihi[0] - ilo[0] + 1, ny = ihi[1] - ilo[1] + 1;
+   HYPRE_Complex *values =
+      (HYPRE_Complex *)malloc(sizeof(HYPRE_Complex) * 5 * (size_t)nx * (size_t)ny);
+   size_t k = 0;
    ASSERT_NOT_NULL(values);
    for (int j = ilo[1]; j <= ihi[1]; j++)
    {
@@ -161,8 +163,9 @@ test_struct_matrix_create(HYPRE_StructGrid grid, HYPRE_StructStencil stencil, in
    ASSERT_EQ(HYPRE_StructMatrixInitialize(A), 0);
    if (lo <= hi)
    {
-      HYPRE_Int ilo[2] = {1, lo}, ihi[2] = {n, hi}, entries[5] = {0, 1, 2, 3, 4};
-      double *values = test_structured_stencil_values(ilo, ihi, 1, n, n, center, offdiag);
+      HYPRE_Int      ilo[2] = {1, lo}, ihi[2] = {n, hi}, entries[5] = {0, 1, 2, 3, 4};
+      HYPRE_Complex *values =
+         test_structured_stencil_values(ilo, ihi, 1, n, n, center, offdiag);
       ASSERT_EQ(HYPRE_StructMatrixSetBoxValues(A, ilo, ihi, 5, entries, values), 0);
       test_structured_values_free(values);
    }
@@ -341,7 +344,8 @@ test_sstruct_two_part_create(int n, int object_type, TestSStructSystem *sys)
       HYPRE_Int entries[5] = {0, 1, 2, 3, 4};
       /* The domain spans both parts, so the stencil keeps its entry across the
        * shared boundary. */
-      double *values = test_structured_stencil_values(ilo, ihi, 1, 2 * n, n, 4.0, -1.0);
+      HYPRE_Complex *values =
+         test_structured_stencil_values(ilo, ihi, 1, 2 * n, n, 4.0, -1.0);
       ASSERT_EQ(
          HYPRE_SStructMatrixSetBoxValues(sys->A, part, ilo, ihi, 0, 5, entries, values),
          0);
@@ -394,10 +398,11 @@ test_sstruct_coupled_create(int n, TestSStructSystem *sys)
    ASSERT_EQ(HYPRE_SStructMatrixInitialize(sys->A), 0);
    if (lo <= hi)
    {
-      HYPRE_Int entries[5] = {0, 1, 2, 3, 4}, coupling_entry[1] = {5};
-      size_t    count    = (size_t)n * (size_t)(hi - lo + 1);
-      double   *values   = test_structured_stencil_values(ilo, ihi, 1, n, n, 4.2, -1.0);
-      double   *coupling = (double *)malloc(sizeof(double) * count);
+      HYPRE_Int      entries[5] = {0, 1, 2, 3, 4}, coupling_entry[1] = {5};
+      size_t         count = (size_t)n * (size_t)(hi - lo + 1);
+      HYPRE_Complex *values =
+         test_structured_stencil_values(ilo, ihi, 1, n, n, 4.2, -1.0);
+      HYPRE_Complex *coupling = (HYPRE_Complex *)malloc(sizeof(HYPRE_Complex) * count);
       ASSERT_NOT_NULL(coupling);
       for (size_t k = 0; k < count; k++) coupling[k] = 0.1;
       coupling = test_structured_values_stage(coupling, count);

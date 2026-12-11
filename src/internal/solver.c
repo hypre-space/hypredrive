@@ -159,7 +159,10 @@ NestedKrylovDestroyThunk(HYPRE_Solver s)
       HYPRE_SStruct##hp##Create(comm, &t);      \
       s = (HYPRE_Solver)t;                      \
    }                                            \
-   else HYPRE_ParCSR##hp##Create(comm, &s)
+   else                                         \
+   {                                            \
+      HYPRE_ParCSR##hp##Create(comm, &s);       \
+   }
 #define SOLVER_COMMON(hp)                        \
    SOLVER_CREATE(hp);                            \
    HYPRE_##hp##SetMaxIter(s, a->max_iter);       \
@@ -442,9 +445,9 @@ hypredrv_SolverRunsOn(solver_t method, hypredrv_Interface kind)
 {
    hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
    if (hypredrv_SolverStructured(method, &structured))
-      return hypredrv_StructuredInterface(structured) == kind;
-   return (!hypredrv_SolverIsDirect(method) && method != SOLVER_PRECON) ||
-          kind == HYPREDRV_INTERFACE_IJ;
+      return (bool)(hypredrv_StructuredInterface(structured) == kind);
+   return (bool)((!hypredrv_SolverIsDirect(method) && method != SOLVER_PRECON) ||
+                 kind == HYPREDRV_INTERFACE_IJ);
 }
 
 /* Krylov schemas describe solver_args itself; Struct/SStruct ones their own member. */
@@ -696,9 +699,14 @@ hypredrv_SolverSetRelativeTol(hypredrv_Solver *solver, HYPRE_Real tol)
 {
    if (!solver) return;
    hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
-   if (solver->ops->set_tol) solver->ops->set_tol(solver->native, tol);
+   if (solver->ops->set_tol)
+   {
+      solver->ops->set_tol(solver->native, tol);
+   }
    else if (solver->method == SOLVER_PRECON && solver->borrowed)
+   {
       hypredrv_PreconSetTolerance(*solver->borrowed, tol);
+   }
    else if (hypredrv_SolverStructured(solver->method, &structured))
    {
       /* A recreated hierarchy reads the stored tolerance. hypre's Split builds the
@@ -805,7 +813,7 @@ SolverNativeSetup(hypredrv_Solver *solver, HYPRE_Matrix matrix, HYPRE_Vector b,
 {
    hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
    bool standalone = hypredrv_SolverStructured(solver->method, &structured);
-   bool timed      = standalone || solver->ops->direct;
+   bool timed      = (bool)(standalone || solver->ops->direct);
    if (timed) hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "prec");
    if (standalone)
    {
@@ -839,7 +847,7 @@ SolverMethodSetup(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Matrix M,
    hypredrv_PreconPrepareSolver(precon);
    solver->converged_by_residual = false;
    solver->verified_rel_norm     = -1.0;
-   return hypredrv_PreconValidateSetup(precon, matrix);
+   return hypredrv_PreconValidateSetup(precon, matrix) != 0;
 }
 
 /* What a method needs before its native setup; false on failure. A method used as the
@@ -868,7 +876,8 @@ SolverPrepareSetup(hypredrv_Solver *solver, HYPRE_Precon precon, HYPRE_Matrix A,
       if (skip_precon_setup) *matrix = NULL; /* the method keeps its setup */
       return ok;
    }
-   return !precon || SolverSetupPrecon(solver, precon, M, stats, skip_precon_setup);
+   return (bool)(!precon ||
+                 SolverSetupPrecon(solver, precon, M, stats, skip_precon_setup));
 }
 
 /* A, M: the system and preconditioning matrices. ParCSR Krylov methods set up with M
@@ -895,8 +904,8 @@ hypredrv_SolverSetupWithReuse(hypredrv_Solver *solver, HYPRE_Precon precon,
                  (int)solver->method,
                  precon ? (int)precon->args->method : (int)PRECON_NONE,
                  skip_precon_setup);
-   bool own_matrix = solver->ops->direct || SolverStandalone(solver->method) ||
-                     solver->kind != HYPREDRV_INTERFACE_IJ;
+   bool own_matrix     = (bool)(solver->ops->direct || SolverStandalone(solver->method) ||
+                            solver->kind != HYPREDRV_INTERFACE_IJ);
    HYPRE_Matrix matrix = SolverMatrix(solver, own_matrix && A ? A : M);
    if (skip_precon_setup && precon && solver->method <= SOLVER_BICGSTAB)
       HYPREDRV_LOGF(3, rank, name, ls_id,
@@ -958,9 +967,10 @@ SolverVerifyResidual(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_Vector b,
 
    double rel_r = SolverRelativeResidual(solver, A, b, x);
    if (verified) solver->verified_rel_norm = (HYPRE_Real)rel_r;
-   bool cut_off = solver->method != SOLVER_SPLIT && solver->structured.pfmg.rel_change &&
-                  hypredrv_SolverStructured(solver->method, NULL) &&
-                  iters >= solver->structured.pfmg.max_iter;
+   bool cut_off =
+      (bool)(solver->method != SOLVER_SPLIT && solver->structured.pfmg.rel_change &&
+             hypredrv_SolverStructured(solver->method, NULL) &&
+             iters >= solver->structured.pfmg.max_iter);
    if (rel_r >= 0.0 && rel_r <= (double)solver->convergence_tol && !cut_off)
    {
       solver->converged_by_residual = true;
@@ -1251,10 +1261,10 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
    if (precon_node && !hypredrv_PreconSetArgsFromYAML(&parsed_precon, precon_node))
       return;
    /* Nested solvers run on ParCSR blocks, never with a Struct/SStruct method. */
-   YAMLnode *structured = hypredrv_SolverStructured(parsed.method, NULL) ? solver_node
-                          : hypredrv_PreconStructured(parsed_precon.method, NULL)
-                             ? precon_node
-                             : NULL;
+   YAMLnode *structured = NULL;
+   if (hypredrv_SolverStructured(parsed.method, NULL)) structured = solver_node;
+   else if (hypredrv_PreconStructured(parsed_precon.method, NULL))
+      structured = precon_node;
    if (structured)
    {
       hypredrv_ErrorFail(ERROR_INVALID_VAL,

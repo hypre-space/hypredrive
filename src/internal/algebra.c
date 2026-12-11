@@ -75,12 +75,13 @@ StructGridsEqual(hypre_StructGrid *a, hypre_StructGrid *b)
    hypre_BoxArray *ba = hypre_StructGridBoxes(a), *bb = hypre_StructGridBoxes(b);
    /* hypre_BoxArraysEqual compares the size of its first array with itself. */
    bool boxes =
-      ba == bb || (ba && bb && hypre_BoxArraySize(ba) == hypre_BoxArraySize(bb) &&
-                   hypre_BoxArraysEqual(ba, bb));
-   return boxes && hypre_StructGridNDim(a) == hypre_StructGridNDim(b) &&
-          hypre_StructGridGlobalSize(a) == hypre_StructGridGlobalSize(b) &&
-          hypre_IndexesEqual(hypre_StructGridPeriodic(a), hypre_StructGridPeriodic(b),
-                             hypre_StructGridNDim(a));
+      (bool)(ba == bb || (ba && bb && hypre_BoxArraySize(ba) == hypre_BoxArraySize(bb) &&
+                          hypre_BoxArraysEqual(ba, bb) != 0));
+   return (bool)(boxes && hypre_StructGridNDim(a) == hypre_StructGridNDim(b) &&
+                 hypre_StructGridGlobalSize(a) == hypre_StructGridGlobalSize(b) &&
+                 hypre_IndexesEqual(hypre_StructGridPeriodic(a),
+                                    hypre_StructGridPeriodic(b),
+                                    hypre_StructGridNDim(a)) != 0);
 }
 
 static bool
@@ -149,9 +150,9 @@ SStructMatrixGrid(hypre_SStructMatrix *matrix)
 static bool
 GridsEqual(hypredrv_Interface kind, void *a, void *b)
 {
-   return kind == HYPREDRV_INTERFACE_STRUCT
-             ? StructGridsEqual((hypre_StructGrid *)a, (hypre_StructGrid *)b)
-             : SStructGridsEqual((hypre_SStructGrid *)a, (hypre_SStructGrid *)b);
+   if (kind == HYPREDRV_INTERFACE_STRUCT)
+      return StructGridsEqual((hypre_StructGrid *)a, (hypre_StructGrid *)b);
+   return SStructGridsEqual((hypre_SStructGrid *)a, (hypre_SStructGrid *)b);
 }
 
 static void *
@@ -200,8 +201,8 @@ hypredrv_AlgebraVectorCreateLike(hypredrv_Interface kind, HYPRE_Vector like,
       HYPRE_StructVector clone = NULL;
       HYPRE_Int          code = HYPRE_StructVectorClone((HYPRE_StructVector)like, &clone);
       *created                = (HYPRE_Vector)clone;
-      return clone ? code | HYPRE_StructVectorSetConstantValues(clone, 0.0)
-                   : (code ? code : HYPRE_ERROR_GENERIC);
+      if (!clone) return code ? code : HYPRE_ERROR_GENERIC;
+      return code | HYPRE_StructVectorSetConstantValues(clone, 0.0);
    }
    if (kind != HYPREDRV_INTERFACE_SSTRUCT) return HYPRE_ERROR_GENERIC;
    /* No public SStruct clone exists; the Krylov helper keeps the object type and
@@ -343,11 +344,10 @@ hypredrv_AlgebraVectorsMismatch(hypredrv_Interface kind, HYPRE_Vector a, HYPRE_V
       return "vectors must use HYPRE_SSTRUCT object storage";
    if (!GridsEqual(kind, VectorGrid(kind, a), VectorGrid(kind, b)))
       return "vectors are defined on different grids";
-   bool ghosts =
-      kind == HYPREDRV_INTERFACE_STRUCT
-         ? StructGhostsEqual((hypre_StructVector *)a, (hypre_StructVector *)b)
-         : SStructGhostsEqual((hypre_SStructVector *)a, (hypre_SStructVector *)b);
-   if (!ghosts) return "vectors have different ghost layouts";
+   if (kind == HYPREDRV_INTERFACE_STRUCT
+          ? !StructGhostsEqual((hypre_StructVector *)a, (hypre_StructVector *)b)
+          : !SStructGhostsEqual((hypre_SStructVector *)a, (hypre_SStructVector *)b))
+      return "vectors have different ghost layouts";
    if (hypredrv_AlgebraVectorMemoryLocation(kind, a) !=
        hypredrv_AlgebraVectorMemoryLocation(kind, b))
       return "vectors reside in different memory locations";
@@ -468,9 +468,9 @@ hypredrv_AlgebraMatrixDestroy(hypredrv_Interface kind, HYPRE_Matrix matrix)
    {                                        \
       return value;                         \
    }
-ALGEBRA_STUB(HYPRE_Int, (*c = NULL, HYPRE_ERROR_GENERIC),
-             hypredrv_AlgebraVectorCreateLike, hypredrv_Interface k, HYPRE_Vector v,
-             HYPRE_Vector *c)
+ALGEBRA_STUB(HYPRE_Int, (*created = NULL, HYPRE_ERROR_GENERIC),
+             hypredrv_AlgebraVectorCreateLike, hypredrv_Interface k, HYPRE_Vector like,
+             HYPRE_Vector *created)
 ALGEBRA_STUB(HYPRE_Int, HYPRE_ERROR_GENERIC, hypredrv_AlgebraVectorFill,
              hypredrv_Interface k, HYPRE_Vector v, HYPRE_Complex value)
 ALGEBRA_STUB(HYPRE_Int, HYPRE_ERROR_GENERIC, hypredrv_AlgebraVectorCopy,

@@ -620,15 +620,15 @@ static void
 StructuredCompatibility(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_Vector rhs,
                         HYPRE_Vector solution)
 {
-   hypredrv_Interface kind   = hypredrv->iface;
-   bool               solver = op == PREPARE_SOLVER_SETUP || op == PREPARE_SOLVER_APPLY;
-   HYPRE_Matrix       A = hypredrv->mat_A.handle, M = hypredrv->mat_M.handle;
-   HYPRE_Vector       v[]     = {hypredrv->vec_b.handle,  hypredrv->vec_x.handle,
-                                 hypredrv->vec_x0.handle, hypredrv->vec_xref.handle,
+   hypredrv_Interface kind = hypredrv->iface;
+   bool         solver = (bool)(op == PREPARE_SOLVER_SETUP || op == PREPARE_SOLVER_APPLY);
+   HYPRE_Matrix A = hypredrv->mat_A.handle, M = hypredrv->mat_M.handle;
+   HYPRE_Vector v[]     = {hypredrv->vec_b.handle,  hypredrv->vec_x.handle,
+                           hypredrv->vec_x0.handle, hypredrv->vec_xref.handle,
                        solver ? NULL : rhs,     solver ? NULL : solution};
-   const char        *names[] = {"Right-hand side",    "Solution",     "Initial guess",
-                                 "Reference solution", "Input vector", "Output vector"};
-   const char        *what = "System matrix", *problem = NULL;
+   const char  *names[] = {"Right-hand side",    "Solution",     "Initial guess",
+                           "Reference solution", "Input vector", "Output vector"};
+   const char  *what = "System matrix", *problem = NULL;
    problem = StructuredResidency(hypredrv, hypredrv_AlgebraMatrixMemoryLocation(kind, A));
    for (int i = 0; i < 6 && !problem; i++)
    {

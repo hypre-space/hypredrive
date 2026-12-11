@@ -30,6 +30,12 @@
 #include "object.h"
 #include "test_helpers.h"
 
+/* Single precision runs only the checks that need no solve: the solve tests stay
+ * compiled but unused there. */
+#if defined(HYPRE_SINGLE) && defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+
 /* 5-point Laplacian on an n x n grid, rows split evenly across the ranks. The
  * right-hand side is A * ones, so the solution is the vector of ones. */
 typedef struct
@@ -41,7 +47,7 @@ typedef struct
 } System;
 
 static HYPRE_IJVector
-vector_create(HYPRE_BigInt first, HYPRE_BigInt last, const double *values)
+vector_create(HYPRE_BigInt first, HYPRE_BigInt last, const HYPRE_Complex *values)
 {
    HYPRE_IJVector vector = NULL;
    ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_WORLD, first, last, &vector), 0);
@@ -71,19 +77,19 @@ system_create(int n, System *sys)
              0);
    ASSERT_EQ(HYPRE_IJMatrixSetObjectType(sys->A, HYPRE_PARCSR), 0);
    ASSERT_EQ(HYPRE_IJMatrixInitialize_v2(sys->A, HYPRE_MEMORY_HOST), 0);
-   HYPRE_BigInt count = sys->last - sys->first + 1;
-   double      *rhs   = (double *)malloc(sizeof(double) * (size_t)count);
-   double      *zeros = (double *)calloc((size_t)count, sizeof(double));
+   HYPRE_BigInt   count = sys->last - sys->first + 1;
+   HYPRE_Complex *rhs   = (HYPRE_Complex *)malloc(sizeof(HYPRE_Complex) * (size_t)count);
+   HYPRE_Complex *zeros = (HYPRE_Complex *)calloc((size_t)count, sizeof(HYPRE_Complex));
    ASSERT_TRUE(rhs && zeros);
    for (HYPRE_BigInt row = sys->first; row <= sys->last; row++)
    {
-      int          i = (int)(row % n), j = (int)(row / n);
-      HYPRE_BigInt cols[5];
-      double       values[5];
-      HYPRE_Int    nnz = 0;
-      double       sum = 0.0;
-      cols[nnz]        = row;
-      values[nnz++]    = 4.0;
+      int           i = (int)(row % n), j = (int)(row / n);
+      HYPRE_BigInt  cols[5];
+      HYPRE_Complex values[5];
+      HYPRE_Int     nnz = 0;
+      HYPRE_Complex sum = 0.0;
+      cols[nnz]         = row;
+      values[nnz++]     = 4.0;
       sum += 4.0;
       if (i > 0) cols[nnz] = row - 1, values[nnz++] = -1.0, sum -= 1.0;
       if (i < n - 1) cols[nnz] = row + 1, values[nnz++] = -1.0, sum -= 1.0;
@@ -112,8 +118,8 @@ system_destroy(System *sys)
 static HYPRE_IJVector
 work_vector(const System *sys, HYPRE_IJVector like)
 {
-   HYPRE_BigInt count = sys->last - sys->first + 1;
-   double      *zeros = (double *)calloc((size_t)count, sizeof(double));
+   HYPRE_BigInt   count = sys->last - sys->first + 1;
+   HYPRE_Complex *zeros = (HYPRE_Complex *)calloc((size_t)count, sizeof(HYPRE_Complex));
    ASSERT_NOT_NULL(zeros);
    HYPRE_IJVector vector = vector_create(sys->first, sys->last, zeros);
    free(zeros);
@@ -141,7 +147,7 @@ system_residual(System *sys, HYPRE_IJVector x)
                                       (HYPRE_ParVector)object_x, 1.0,
                                       (HYPRE_ParVector)object_r),
              0);
-   double rr = 0.0, bb = 0.0;
+   HYPRE_Real rr = 0.0, bb = 0.0;
    ASSERT_EQ(
       HYPRE_ParVectorInnerProd((HYPRE_ParVector)object_r, (HYPRE_ParVector)object_r, &rr),
       0);
@@ -149,7 +155,7 @@ system_residual(System *sys, HYPRE_IJVector x)
       HYPRE_ParVectorInnerProd((HYPRE_ParVector)object_b, (HYPRE_ParVector)object_b, &bb),
       0);
    HYPRE_IJVectorDestroy(r);
-   return sqrt(rr / bb);
+   return sqrt((double)(rr / bb));
 }
 
 /* ||x - y|| computed with hypre directly. */
@@ -165,12 +171,12 @@ vector_distance(const System *sys, HYPRE_IJVector x, HYPRE_IJVector y)
              0);
    ASSERT_EQ(
       HYPRE_ParVectorAxpy(-1.0, (HYPRE_ParVector)object_y, (HYPRE_ParVector)object_d), 0);
-   double dot = 0.0;
+   HYPRE_Real dot = 0.0;
    ASSERT_EQ(HYPRE_ParVectorInnerProd((HYPRE_ParVector)object_d,
                                       (HYPRE_ParVector)object_d, &dot),
              0);
    HYPRE_IJVectorDestroy(d);
-   return sqrt(dot);
+   return sqrt((double)dot);
 }
 
 static HYPREDRV_t
@@ -322,7 +328,7 @@ test_parse_forms(void)
             ASSERT_TRUE(0);
       }
       ASSERT_EQ((int)max_iter, 100);
-      ASSERT_EQ_DOUBLE(tolerance, 1.0e-6, 0.0);
+      ASSERT_EQ_DOUBLE(tolerance, (HYPRE_Real)1.0e-6, 0.0);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 
@@ -330,8 +336,8 @@ test_parse_forms(void)
    HYPREDRV_t obj =
       object_create(YAML_HEAD "solver:\n  amg:\n    max_iter: 7\n    tolerance: 1e-9\n");
    ASSERT_EQ((int)hypredrv_InputArgsActivePrecon(obj->iargs)->amg.max_iter, 7);
-   ASSERT_EQ_DOUBLE(hypredrv_InputArgsActivePrecon(obj->iargs)->amg.tolerance, 1.0e-9,
-                    0.0);
+   ASSERT_EQ_DOUBLE(hypredrv_InputArgsActivePrecon(obj->iargs)->amg.tolerance,
+                    (HYPRE_Real)1.0e-9, 0.0);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 
    /* As a preconditioner the same method keeps one application per call. */
@@ -915,6 +921,8 @@ main(int argc, char **argv)
    ASSERT_EQ(HYPREDRV_Initialize(), ERROR_NONE);
    RUN_TEST(test_parse_forms);
    RUN_TEST(test_parse_rejections);
+   RUN_TEST(test_rejected_inputs_at_setup);
+#ifndef HYPRE_SINGLE /* the solves check tolerances down to 1e-12 */
    RUN_TEST(test_one_iteration_matches_preconditioner);
    RUN_TEST(test_status_and_stopping);
    RUN_TEST(test_set_relative_tol);
@@ -926,7 +934,7 @@ main(int argc, char **argv)
    RUN_TEST(test_precon_destroy_unbinds_solver);
    RUN_TEST(test_mgr_without_levels_reports_one_application);
    RUN_TEST(test_mgr_without_levels_amg_counts_iterations);
-   RUN_TEST(test_rejected_inputs_at_setup);
+#endif
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
    MPI_Finalize();
    return 0;

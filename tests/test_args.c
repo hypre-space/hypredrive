@@ -196,7 +196,13 @@ test_InputArgsParse_precon_methods_variants_and_presets(void)
    {
       const char *name;
       HYPRE_Int   relax_type;
-   } stationary[] = {{"jacobi", 0}, {"gauss-seidel", 3}};
+   } stationary[] = {
+#ifdef HYPRE_USING_GPU
+      {"jacobi", 7}, /* Jacobi through the matvec: weighted Jacobi has no device code */
+#else
+      {"jacobi", 0},
+#endif
+      {"gauss-seidel", 3}};
    for (size_t i = 0; i < 2; i++)
    {
       char yaml[128];

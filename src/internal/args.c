@@ -538,7 +538,7 @@ InputArgsValidateInterface(const input_args *iargs)
       hypredrv_ErrorFail(ERROR_INVALID_VAL,
                          "%s is not supported with linear_system.interface: %s", problem,
                          iname);
-   return !hypredrv_ErrorCodeActive();
+   return (bool)!hypredrv_ErrorCodeActive();
 }
 
 static int

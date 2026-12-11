@@ -1883,7 +1883,10 @@ hypredrv_LinearSystemSetInitialGuess(hypredrv_t *hypredrv, hypredrv_GuessUpdate 
    if (!hypredrv_CommIntsAgree(comm, &source, 1))
       status = hypredrv_ErrorFail(ERROR_INVALID_VAL,
                                   "Initial guess source/mode must agree across ranks");
-   if (structured) status |= StructuredGuessCheck(hypredrv, handle);
+   if (structured)
+   {
+      status |= StructuredGuessCheck(hypredrv, handle);
+   }
    else
    {
       status |= RHSRange(hypredrv, "Initial guess: RHS must be set first",
@@ -1977,9 +1980,11 @@ hypredrv_LinearSystemResetInitialGuess(hypredrv_t *hypredrv)
    LS_LOG(3, hypredrv, ls_id, "initial guess reset begin");
    hypredrv_Interface kind = hypredrv->iface;
    if (!hypredrv->vec_x0.handle || !hypredrv->vec_x.handle)
+   {
       status = hypredrv_ErrorFail(
          ERROR_INVALID_VAL,
          "ResetInitialGuess: guess and working solution must be set first");
+   }
    else if (hypredrv_InterfaceIsStructured(kind))
    {
       if (hypredrv_AlgebraVectorsMismatch(kind, hypredrv->vec_x0.handle,
@@ -1994,7 +1999,9 @@ hypredrv_LinearSystemResetInitialGuess(hypredrv_t *hypredrv)
    else if (!hypredrv_IJVectorLayoutsMatch(hypredrv_VectorSlotIJ(&hypredrv->vec_x0),
                                            hypredrv_VectorSlotIJ(&hypredrv->vec_x),
                                            "ResetInitialGuess"))
+   {
       status = hypredrv_ErrorCodeGet();
+   }
    if (!status && !hypredrv_InterfaceIsStructured(kind))
    {
       hypre_ParVector *gp = (hypre_ParVector *)hypredrv_IJVectorParVector(

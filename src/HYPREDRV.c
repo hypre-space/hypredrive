@@ -461,7 +461,8 @@ HYPREDRV_LinearSystemGetSolutionNorm(HYPREDRV_t hypredrv, const char *norm_type,
    if (hypredrv_InterfaceIsStructured(hypredrv->iface))
    {
       /* Struct/SStruct vectors are never flattened: only the L2 norm is available. */
-      if (!hypredrv->vec_x.handle || (strcmp(norm_type, "L2") && strcmp(norm_type, "l2")))
+      if (!hypredrv->vec_x.handle ||
+          (strcmp(norm_type, "L2") != 0 && strcmp(norm_type, "l2") != 0))
          return hypredrv_ErrorFail(
             ERROR_INVALID_VAL,
             "HYPREDRV_LinearSystemGetSolutionNorm supports only the "

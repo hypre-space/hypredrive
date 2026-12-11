@@ -26,6 +26,12 @@
 #include "object.h"
 #include "test_helpers.h"
 
+/* Single precision runs only the checks that need no solve: the solve tests stay
+ * compiled but unused there. */
+#if defined(HYPRE_SINGLE) && defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+
 #if HYPREDRV_HAVE_STRUCTURED
 #include "test_structured_helpers.h"
 
@@ -1505,6 +1511,19 @@ main(int argc, char **argv)
              ERROR_NONE);
    ASSERT_EQ(HYPREDRV_PreconPresetRegister("structured_ssamg", "ssamg", "SStruct SSAMG"),
              ERROR_NONE);
+   /* Configuration, admission and rejection checks hold in every precision. */
+   RUN_TEST(test_config_rejections);
+   RUN_TEST(test_config_interface_binding);
+   RUN_TEST(test_config_variants);
+   RUN_TEST(test_unsupported_entry_points);
+   RUN_TEST(test_struct_incompatible_layouts);
+   RUN_TEST(test_sstruct_layout_checks);
+   RUN_TEST(test_sstruct_admission);
+#ifdef HYPRE_USING_GPU
+   RUN_TEST(test_struct_residency);
+   RUN_TEST(test_sstruct_preset_device_check);
+#endif
+#ifndef HYPRE_SINGLE /* the solves check tolerances down to 1e-10 */
    RUN_TEST(test_struct_pfmg_mapped);
    RUN_TEST(test_struct_smg_mapped);
    RUN_TEST(test_struct_scalar_yaml);
@@ -1518,27 +1537,15 @@ main(int argc, char **argv)
    RUN_TEST(test_struct_distinct_precmat);
    RUN_TEST(test_struct_precon_standalone);
    RUN_TEST(test_struct_precon_reuse);
-#ifdef HYPRE_USING_GPU
-   RUN_TEST(test_struct_residency);
-#endif
-   RUN_TEST(test_config_rejections);
-   RUN_TEST(test_config_interface_binding);
-   RUN_TEST(test_config_variants);
-   RUN_TEST(test_unsupported_entry_points);
-   RUN_TEST(test_struct_incompatible_layouts);
    RUN_TEST(test_sstruct_syspfmg);
    RUN_TEST(test_sstruct_split);
    RUN_TEST(test_sstruct_split_zero_tolerance_raised);
-   RUN_TEST(test_sstruct_layout_checks);
-#ifdef HYPRE_USING_GPU
-   RUN_TEST(test_sstruct_preset_device_check);
-#endif
    RUN_TEST(test_sstruct_ssamg);
    RUN_TEST(test_sstruct_scalar_and_options);
    RUN_TEST(test_sstruct_early_exits);
-   RUN_TEST(test_sstruct_admission);
    RUN_TEST(test_sstruct_precon_standalone);
    RUN_TEST(test_sstruct_krylov);
+#endif
 #endif
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
    MPI_Finalize();
