@@ -449,13 +449,13 @@ ParseArguments(int argc, char *argv[], ProblemParams *params, int myid, int num_
  *               |    +-----------+      |
  *               +-----------------------+
  *
- *   The operator is a cell-centered finite-volume discretization. A face
- *   between two cells of level l carries the coefficient c_d * h_l (face
- *   area over center distance, with h_l = 2^-l in units of the coarse
- *   spacing). A coarse cell exchanges flux with each of the four fine cells
- *   across a coarse-fine face with coefficient (2/3) * c_d * h_{l+1}: fine
- *   face area h_{l+1}^2 over the center distance (3/2) h_{l+1}. The matrix is
- *   symmetric, and on a single level it is the IJ 7-point system.
+ *   Part 0 is the IJ 7-point system: weights w_d = c_d (N[d] - 1)^2, an
+ *   identity row with the Dirichlet value at each domain-boundary node, and
+ *   those values lifted to the right-hand side of their neighbors. A refined
+ *   part scales the weights by its spacing, w_d * h_l with h_l = 2^-l (face
+ *   area over center distance). A coarse cell couples to each of the four fine
+ *   cells across a coarse-fine face with (2/3) * w_d * h_{l+1}: fine face area
+ *   h_{l+1}^2 over the center distance (3/2) h_{l+1}. The matrix is symmetric.
  *==========================================================================*/
 
 enum
@@ -617,7 +617,7 @@ LaplacianCellRow(const PartLayout *layout, const HYPRE_Real *c, int part,
          {
             /* The four fine cells on the facing side of a covered neighbor */
             int        t1 = (d + 1) % 3, t2 = (d + 2) % 3;
-            HYPRE_Real w = (2.0 / 3.0) * c[d] * 0.5 * h;
+            HYPRE_Real w = (2.0 / 3.0) * 0.5 * coef; /* the fine cells' coef */
             for (int a = 0; a < 2; a++)
             {
                for (int b = 0; b < 2; b++)

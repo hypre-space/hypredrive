@@ -538,14 +538,17 @@ of two:
 
   mpirun -np 8 ./laplacian -n 32 32 32 -P 2 2 2 -m sstruct -amr 2
 
-The refined operator is a cell-centered finite-volume discretization:
+Part 0 is the IJ 7-point system, and the refined parts extend it:
 
-- A face between two cells of level :math:`l` has the coefficient
-  :math:`c_d\,h_l`, with :math:`h_l = 2^{-l}` in units of the coarse spacing.
-- A coarse cell exchanges flux with each of the four fine cells across a
-  coarse-fine face. Each of these couplings has the coefficient
-  :math:`\tfrac{2}{3}\,c_d\,h_{l+1}` (the fine face area over the distance between
-  the cell centers). They are graph (non-stencil) entries that connect two parts.
+- On part 0 the weights are :math:`w_d = c_d\,(N_d - 1)^2`. Domain-boundary nodes
+  keep an identity row with their Dirichlet value, which their neighbors lift to the
+  right-hand side.
+- A face between two cells of a refined level :math:`l` has the coefficient
+  :math:`w_d\,h_l`, with :math:`h_l = 2^{-l}` in units of the coarse spacing.
+- A coarse cell couples to each of the four fine cells across a coarse-fine face.
+  Each of these couplings has the coefficient :math:`\tfrac{2}{3}\,w_d\,h_{l+1}`
+  (the fine face area over the distance between the cell centers). They are graph
+  (non-stencil) entries that connect two parts.
 - Coarse cells that lie under a finer part keep an identity row.
 
 The matrix is symmetric, and on a single level it equals the IJ 7-point system.
