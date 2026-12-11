@@ -417,6 +417,14 @@ hypredrv_SolverRunsOn(solver_t method, hypredrv_Interface kind)
    return !hypredrv_SolverIsDirect(method) || kind == HYPREDRV_INTERFACE_IJ;
 }
 
+/* Krylov schemas describe solver_args itself; Struct/SStruct ones their own member. */
+static void *
+SolverFieldBase(solver_t method, solver_args *args)
+{
+   return hypredrv_SolverStructured(method, NULL) ? (void *)&args->structured
+                                                  : (void *)args;
+}
+
 /* MGR treats a nested solver's arguments as a hypre_Solver and reads fields of
  * hypre's solver data from them. Those reads land past the active member of the
  * union, so every byte must be defined. */
@@ -427,7 +435,7 @@ hypredrv_SolverArgsSetDefaultsForMethod(solver_t method, solver_args *args)
    if (!ops) return;
    memset(args, 0, sizeof(*args));
    if (ops->defaults) ops->defaults(args);
-   else hypredrv_FieldDefaults(ops->schema, args);
+   else hypredrv_FieldDefaults(ops->schema, SolverFieldBase(method, args));
    args->method = method;
 }
 
@@ -449,7 +457,7 @@ SolverParseBody(solver_t method, solver_args *args, YAMLnode *body,
       return ops->parse(args, body, ignored);
    }
    if ((body->children || body->val[0]) &&
-       !hypredrv_FieldParse(ops->schema, args, body, ignored))
+       !hypredrv_FieldParse(ops->schema, SolverFieldBase(method, args), body, ignored))
       return false;
    return (bool)(!hypredrv_ErrorCodeActive());
 }

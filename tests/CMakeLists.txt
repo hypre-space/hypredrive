@@ -209,6 +209,12 @@ endif()
 
 register_mpi_unit_test_case(mgr_direct_mpi_4proc test_direct_nested 4 TIMEOUT 90)
 
+# Struct/SStruct interfaces on one and two ranks.
+setup_test_executable(test_structured test_structured.c)
+foreach(_ranks IN ITEMS 1 2)
+    register_mpi_unit_test_case(structured_${_ranks}proc test_structured ${_ranks})
+endforeach()
+
 if(HYPREDRV_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_MUMPS)
     setup_test_executable(test_direct_mpi test_direct_mpi.c)
     foreach(_ranks IN ITEMS 1 2 4)

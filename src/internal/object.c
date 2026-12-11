@@ -124,6 +124,20 @@ hypredrv_ObjectReplaceMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
       *slots[i] = (hypredrv_MatrixSlot){after[i].handle, after[i].owned, after[i].kind};
 }
 
+bool
+hypredrv_ObjectHasAttachments(const hypredrv_t *hypredrv)
+{
+   bool attached =
+      (bool)(hypredrv->mat_A.handle || hypredrv->mat_M.handle || hypredrv->vec_b.handle ||
+             hypredrv->vec_x.handle || hypredrv->vec_x0.handle ||
+             hypredrv->vec_xref.handle || hypredrv->mat_G.handle ||
+             hypredrv->mat_C.handle || hypredrv->vec_coord[0].handle ||
+             hypredrv->vec_coord[1].handle || hypredrv->vec_coord[2].handle);
+   for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
+      attached = (bool)(attached || hypredrv->mat_coarse_schur[i].handle);
+   return attached;
+}
+
 uint32_t
 hypredrv_ObjectCheckInit(void)
 {
@@ -146,6 +160,22 @@ hypredrv_ObjectApplyRuntimeSettings(const hypredrv_t *hypredrv)
 {
    if (!hypredrv->iargs) return;
    const General_args *g = &hypredrv->iargs->general;
+   if (hypredrv_InterfaceIsStructured(hypredrv->iface))
+   {
+      /* Struct/SStruct objects fix their memory location when the application builds
+       * them, and hypre's structured solvers need the global location to still match
+       * it: only the vendor-kernel switches apply. SSAMG setup fails in cuSPARSE
+       * SpGEMM (hypre 3.2.1), so hypre's own SpGEMM is used. */
+#if HYPRE_CHECK_MIN_VERSION(22500, 0)
+      if (g->exec_policy)
+      {
+         HYPRE_SetSpGemmUseVendor(0);
+         HYPRE_SetSpMVUseVendor(g->use_vendor_spmv);
+         HYPRE_SetSpTransUseVendor(g->use_vendor_sptrans);
+      }
+#endif
+      return;
+   }
    if (g->exec_policy)
    {
 #if HYPRE_CHECK_MIN_VERSION(22100, 0)
@@ -530,7 +560,7 @@ MigrateSolverSystem(hypredrv_t *hypredrv, HYPRE_IJMatrix matrix, HYPRE_IJVector 
 
 static void
 ValidateSolverSystem(hypredrv_t *hypredrv, SolverPreparation op, bool has_pm,
-                     HYPRE_IJMatrix matrix, HYPRE_IJVector rhs, HYPRE_IJVector solution)
+                     HYPRE_Matrix matrix, HYPRE_Vector rhs, HYPRE_Vector solution)
 {
    static const struct
    {
@@ -560,9 +590,76 @@ ValidateSolverSystem(hypredrv_t *hypredrv, SolverPreparation op, bool has_pm,
                          "Solver setup/apply requires its configured matrix and vectors");
 }
 
+/* hypredrive never migrates Struct/SStruct objects: they must live where
+ * general.exec_policy runs (always host without GPU support). */
+static const char *
+StructuredResidency(const hypredrv_t *hypredrv, HYPRE_MemoryLocation location)
+{
+#ifdef HYPRE_USING_GPU
+   bool device = hypredrv->iargs->general.exec_policy != 0;
+   if (location == HYPRE_MEMORY_DEVICE && !device)
+      return "object is in device memory but general.exec_policy is host; call "
+             "HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST) and "
+             "HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST) before creating it, or set "
+             "general.exec_policy: device";
+   if (location == HYPRE_MEMORY_HOST && device)
+      return "object is in host memory but general.exec_policy is device; create it "
+             "with hypre's memory location set to HYPRE_MEMORY_DEVICE, or set "
+             "general.exec_policy: host";
+#else
+   (void)hypredrv;
+   (void)location;
+#endif
+   return NULL;
+}
+
+/* Struct/SStruct operands of an operation, checked rank-locally before any collective
+ * hypre work: residency, one layout across A, M, b, x, x0, xref (and the vectors of a
+ * standalone preconditioner apply), and the operator rules of a standalone method. */
+static void
+StructuredCompatibility(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_Vector rhs,
+                        HYPRE_Vector solution)
+{
+   hypredrv_Interface kind   = hypredrv->iface;
+   bool               solver = op == PREPARE_SOLVER_SETUP || op == PREPARE_SOLVER_APPLY;
+   HYPRE_Matrix       A = hypredrv->mat_A.handle, M = hypredrv->mat_M.handle;
+   HYPRE_Vector       v[]     = {hypredrv->vec_b.handle,  hypredrv->vec_x.handle,
+                                 hypredrv->vec_x0.handle, hypredrv->vec_xref.handle,
+                       solver ? NULL : rhs,     solver ? NULL : solution};
+   const char        *names[] = {"Right-hand side",    "Solution",     "Initial guess",
+                                 "Reference solution", "Input vector", "Output vector"};
+   const char        *what = "System matrix", *problem = NULL;
+   problem = StructuredResidency(hypredrv, hypredrv_AlgebraMatrixMemoryLocation(kind, A));
+   for (int i = 0; i < 6 && !problem; i++)
+   {
+      if (!v[i]) continue;
+      what = names[i];
+      problem =
+         StructuredResidency(hypredrv, hypredrv_AlgebraVectorMemoryLocation(kind, v[i]));
+      if (!problem) problem = hypredrv_AlgebraMatrixVectorMismatch(kind, A, v[i]);
+      if (!problem) problem = hypredrv_AlgebraVectorsMismatch(kind, v[0], v[i]);
+      if (!problem && i == 5) problem = hypredrv_AlgebraVectorsMismatch(kind, v[4], v[5]);
+   }
+   hypredrv_StructuredMethod method = STRUCTURED_PFMG;
+   if (!problem)
+   {
+      what    = "Preconditioning matrix";
+      problem = hypredrv_AlgebraMatricesMismatch(kind, A, M);
+   }
+   if (!problem && solver &&
+       hypredrv_SolverStructured(hypredrv->iargs->solver.method, &method))
+      problem = (A && M && A != M)
+                   ? "a standalone Struct/SStruct solver sets up and solves with the "
+                     "system matrix; a distinct preconditioning matrix is not supported"
+                   : hypredrv_StructuredMatrixProblem(method, A);
+   if (problem)
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "%s (linear_system.interface: %s): %s", what,
+                         hypredrv_InterfaceName(kind), problem);
+}
+
 static bool
-PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_IJVector rhs,
-                       HYPRE_IJVector solution)
+PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_Vector rhs,
+                       HYPRE_Vector solution)
 {
    bool has_pm =
       (bool)(hypredrv->iargs &&
@@ -570,22 +667,27 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_IJVecto
    bool direct =
       (bool)((op == PREPARE_SOLVER_SETUP || op == PREPARE_SOLVER_APPLY) &&
              hypredrv->iargs && hypredrv_SolverIsDirect(hypredrv->iargs->solver.method));
-   HYPRE_IJMatrix matrix = (op == PREPARE_SOLVER_SETUP && !direct)
-                              ? hypredrv_MatrixSlotIJ(&hypredrv->mat_M)
-                              : hypredrv_MatrixSlotIJ(&hypredrv->mat_A);
+   bool         structured = hypredrv_InterfaceIsStructured(hypredrv->iface);
+   HYPRE_Matrix matrix = (op == PREPARE_SOLVER_SETUP && !direct) ? hypredrv->mat_M.handle
+                                                                 : hypredrv->mat_A.handle;
    ValidateSolverSystem(hypredrv, op, has_pm, matrix, rhs, solution);
+   if (structured && !hypredrv_ErrorCodeActive())
+      StructuredCompatibility(hypredrv, op, rhs, solution);
    hypredrv_HypreConsumeErrors(hypredrv->comm);
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) return true;
 #ifdef HYPRE_USING_GPU
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
 #endif
    if (direct && !hypredrv_SolverValidateDirectSystem(
-                    hypredrv->solver, matrix, rhs, solution, op == PREPARE_SOLVER_APPLY))
+                    hypredrv->solver, (HYPRE_IJMatrix)matrix, (HYPRE_IJVector)rhs,
+                    (HYPRE_IJVector)solution, op == PREPARE_SOLVER_APPLY))
       return true;
 #ifdef HYPRE_USING_GPU
    /* Direct solvers stage their own host copies, but the residual check and
     * deferred scaling run hypre kernels on A, b and x after the solve. */
-   return MigrateSolverSystem(hypredrv, matrix, rhs, solution);
+   return !structured &&
+          MigrateSolverSystem(hypredrv, (HYPRE_IJMatrix)matrix, (HYPRE_IJVector)rhs,
+                              (HYPRE_IJVector)solution);
 #else
    return false;
 #endif
@@ -803,6 +905,10 @@ hypredrv_ObjectPreconSetup(hypredrv_t *hypredrv)
    if (PrepareSolverExecution(hypredrv, PREPARE_PRECON_SETUP, NULL, NULL) ||
        RestoreScaledSystemState(hypredrv))
       return hypredrv_ErrorCodeGet();
+   /* A Struct/SStruct hierarchy setup reads the layouts of real vectors. */
+   if (hypredrv_InterfaceIsStructured(hypredrv->iface) &&
+       hypredrv_LinearSystemSetInitialGuess(hypredrv, GUESS_ENSURE_SOLUTION, NULL))
+      return hypredrv_ErrorCodeGet();
    hypredrv_ScalingContextDestroy(&hypredrv->scaling_ctx);
    int          next_ls_id = hypredrv_StatsGetLinearSystemID(hypredrv->stats) + 1;
    precon_args *pargs      = hypredrv_InputArgsActivePrecon(hypredrv->iargs);
@@ -882,9 +988,8 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
 {
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverSetup begin");
    hypredrv_SolverInvalidate(hypredrv->solver);
-   if (PrepareSolverExecution(hypredrv, PREPARE_SOLVER_SETUP,
-                              hypredrv_VectorSlotIJ(&hypredrv->vec_b),
-                              hypredrv_VectorSlotIJ(&hypredrv->vec_x)))
+   if (PrepareSolverExecution(hypredrv, PREPARE_SOLVER_SETUP, hypredrv->vec_b.handle,
+                              hypredrv->vec_x.handle))
       return RESTORE_FAIL(hypredrv);
    if (RestoreScaledSystemState(hypredrv)) return hypredrv_ErrorCodeGet();
    if (hypredrv_LinearSystemSetInitialGuess(hypredrv, GUESS_ENSURE_SOLUTION, NULL))
@@ -975,9 +1080,8 @@ uint32_t
 hypredrv_ObjectLinearSolverApply(hypredrv_t *hypredrv)
 {
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverApply begin");
-   if (PrepareSolverExecution(hypredrv, PREPARE_SOLVER_APPLY,
-                              hypredrv_VectorSlotIJ(&hypredrv->vec_b),
-                              hypredrv_VectorSlotIJ(&hypredrv->vec_x)))
+   if (PrepareSolverExecution(hypredrv, PREPARE_SOLVER_APPLY, hypredrv->vec_b.handle,
+                              hypredrv->vec_x.handle))
       return RESTORE_FAIL(hypredrv);
    bool scaling = (bool)(hypredrv->scaling_ctx && hypredrv->iargs->scaling.enabled);
    if (scaling && !hypredrv_ScalingIsApplied(hypredrv->scaling_ctx))
@@ -1020,14 +1124,12 @@ hypredrv_ObjectLinearSolverApply(hypredrv_t *hypredrv)
       hypredrv_StatsGetLinearSystemID(hypredrv->stats));
    if (hypredrv->vec_xref.handle)
    {
-      double e_norm = 0.0, x_norm = 0.0, xref_norm = 0.0;
-      hypredrv_LinearSystemComputeVectorNorm(hypredrv_VectorSlotIJ(&hypredrv->vec_xref),
-                                             "L2", &xref_norm);
-      hypredrv_LinearSystemComputeVectorNorm(hypredrv_VectorSlotIJ(&hypredrv->vec_x),
-                                             "L2", &x_norm);
-      hypredrv_LinearSystemComputeErrorNorm(hypredrv_VectorSlotIJ(&hypredrv->vec_xref),
-                                            hypredrv_VectorSlotIJ(&hypredrv->vec_x), "L2",
-                                            &e_norm);
+      double             e_norm = 0.0, x_norm = 0.0, xref_norm = 0.0;
+      hypredrv_Interface kind = hypredrv->iface;
+      hypredrv_AlgebraVectorNormL2(kind, hypredrv->vec_xref.handle, &xref_norm);
+      hypredrv_AlgebraVectorNormL2(kind, hypredrv->vec_x.handle, &x_norm);
+      hypredrv_AlgebraErrorNormL2(kind, hypredrv->vec_xref.handle, hypredrv->vec_x.handle,
+                                  &e_norm);
       if (!hypredrv->mypid)
          printf("L2 norm of error: %e\nL2 norm of solution: %e\n"
                 "L2 norm of ref. solution: %e\n",
@@ -1042,8 +1144,7 @@ hypredrv_ObjectLinearSolverApply(hypredrv_t *hypredrv)
 }
 
 uint32_t
-hypredrv_ObjectPreconApply(hypredrv_t *hypredrv, HYPRE_IJVector vec_b,
-                           HYPRE_IJVector vec_x)
+hypredrv_ObjectPreconApply(hypredrv_t *hypredrv, HYPRE_Vector vec_b, HYPRE_Vector vec_x)
 {
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_PreconApply begin");
    if (PrepareSolverExecution(hypredrv, PREPARE_PRECON_APPLY, vec_b, vec_x))
@@ -1052,14 +1153,14 @@ hypredrv_ObjectPreconApply(hypredrv_t *hypredrv, HYPRE_IJVector vec_b,
                         (int)hypredrv_InputArgsActivePrecon(hypredrv->iargs)->method,
                         hypredrv->precon != NULL);
    if (hypredrv->scaling_ctx && hypredrv->iargs->scaling.enabled &&
-       APPLY_SCALING(hypredrv, vec_b, vec_x))
+       APPLY_SCALING(hypredrv, (HYPRE_IJVector)vec_b, (HYPRE_IJVector)vec_x))
       return RESTORE_FAIL(hypredrv);
-   hypredrv_PreconApply(hypredrv->precon, hypredrv->mat_A.handle, (HYPRE_Vector)vec_b,
-                        (HYPRE_Vector)vec_x);
+   hypredrv_PreconApply(hypredrv->precon, hypredrv->mat_A.handle, vec_b, vec_x);
    hypredrv_HypreConsumeErrors(hypredrv->comm);
    if (RestoreScaledSystemState(hypredrv)) return hypredrv_ErrorCodeGet();
    if (hypredrv->vec_ns && hypredrv->num_ns > 0)
-      hypredrv_LinearSystemProjectOutNullSpace(hypredrv->vec_ns, hypredrv->num_ns, vec_x);
+      hypredrv_LinearSystemProjectOutNullSpace(hypredrv->vec_ns, hypredrv->num_ns,
+                                               (HYPRE_IJVector)vec_x);
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_PreconApply end");
    return hypredrv_ErrorCodeGet();
 }

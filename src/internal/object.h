@@ -64,6 +64,7 @@ hypredrv_ObjectReplaceIJMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
    hypredrv_ObjectReplaceMatrix(hypredrv, slot, (HYPRE_Matrix)matrix, owned,
                                 HYPREDRV_INTERFACE_IJ);
 }
+bool     hypredrv_ObjectHasAttachments(const hypredrv_t *);
 uint32_t hypredrv_ObjectCheckInit(void);
 uint32_t hypredrv_ObjectCheckLive(hypredrv_t *);
 void     hypredrv_ObjectInitialize(void);
@@ -80,7 +81,7 @@ uint32_t hypredrv_ObjectApplyStateCorrection(hypredrv_t *, int);
 uint32_t hypredrv_ObjectLinearSystemBuild(hypredrv_t *);
 uint32_t hypredrv_ObjectPreconCreate(hypredrv_t *);
 uint32_t hypredrv_ObjectPreconSetup(hypredrv_t *);
-uint32_t hypredrv_ObjectPreconApply(hypredrv_t *, HYPRE_IJVector, HYPRE_IJVector);
+uint32_t hypredrv_ObjectPreconApply(hypredrv_t *, HYPRE_Vector, HYPRE_Vector);
 uint32_t hypredrv_ObjectPreconDestroy(hypredrv_t *);
 uint32_t hypredrv_ObjectLinearSolverCreate(hypredrv_t *);
 uint32_t hypredrv_ObjectLinearSolverSetup(hypredrv_t *);

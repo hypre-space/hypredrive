@@ -56,6 +56,28 @@
             __func__);                                                             \
    } while (0)
 
+/* IJ-only entry points under a Struct/SStruct interface: an actionable error, plus a bit
+ * no IJ path of these calls sets, by which the language bridges recognize the rejection
+ * (internal/bridge_interface.h). */
+#define HYPREDRV_REQUIRE_IJ()                                                    \
+   do                                                                            \
+   {                                                                             \
+      if (hypredrv_InterfaceIsStructured(hypredrv->iface))                       \
+         return hypredrv_ErrorFail(                                              \
+            (hypredrv_error_t)(ERROR_INVALID_VAL | ERROR_UNEXPECTED_VAL),        \
+            "%s is not supported with linear_system.interface: %s (it requires " \
+            "interface: ij)",                                                    \
+            __func__, hypredrv_InterfaceName(hypredrv->iface));                  \
+   } while (0)
+
+#define HYPREDRV_FWD_IJ(sig, call) \
+   uint32_t sig                    \
+   {                               \
+      HYPREDRV_API_ENTER();        \
+      HYPREDRV_REQUIRE_IJ();       \
+      return (call);               \
+   }
+
 #define HYPREDRV_INIT_VOID(sig, call) \
    uint32_t sig                       \
    {                                  \
@@ -120,6 +142,7 @@
                const HYPRE_Complex *values)                                         \
    {                                                                                \
       HYPREDRV_API_ENTER();                                                         \
+      HYPREDRV_REQUIRE_IJ();                                                        \
       HYPREDRV_CHECK_ARGS();                                                        \
       return hypredrv_LinearSystemSetNullSpaceModes(hypredrv, (exact), num_entries, \
                                                     num_components, values);        \
@@ -237,15 +260,7 @@ uint32_t
 HYPREDRV_SetLibraryMode(HYPREDRV_t hypredrv)
 {
    HYPREDRV_API_ENTER();
-   bool attached =
-      (bool)(hypredrv->mat_A.handle || hypredrv->mat_M.handle || hypredrv->vec_b.handle ||
-             hypredrv->vec_x.handle || hypredrv->vec_x0.handle ||
-             hypredrv->vec_xref.handle || hypredrv->mat_G.handle ||
-             hypredrv->mat_C.handle || hypredrv->vec_coord[0].handle ||
-             hypredrv->vec_coord[1].handle || hypredrv->vec_coord[2].handle);
-   for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
-      attached = (bool)(attached || hypredrv->mat_coarse_schur[i].handle);
-   if (attached && !hypredrv->lib_mode)
+   if (hypredrv_ObjectHasAttachments(hypredrv) && !hypredrv->lib_mode)
       return hypredrv_ErrorFail(ERROR_INVALID_VAL,
                                 "HYPREDRV_SetLibraryMode must be called before any "
                                 "matrix or vector is attached to the object");
@@ -271,14 +286,15 @@ HYPREDRV_FWD(HYPREDRV_InputArgsSetSolverPreset(HYPREDRV_t hypredrv, const char *
 HYPREDRV_PRESET_REG(HYPREDRV_SolverPresetRegister, HYPREDRV_PRESET_SOLVER)
 HYPREDRV_PRESET_REG(HYPREDRV_PreconPresetRegister, HYPREDRV_PRESET_PRECON)
 
-HYPREDRV_FWD(HYPREDRV_StateVectorSet(HYPREDRV_t hypredrv, int nstates,
-                                     HYPRE_IJVector *vecs),
-             hypredrv_ObjectSetStateVectors(hypredrv, nstates, vecs))
+HYPREDRV_FWD_IJ(HYPREDRV_StateVectorSet(HYPREDRV_t hypredrv, int nstates,
+                                        HYPRE_IJVector *vecs),
+                hypredrv_ObjectSetStateVectors(hypredrv, nstates, vecs))
 
 uint32_t
 HYPREDRV_StateVectorGetValues(HYPREDRV_t hypredrv, int index, HYPRE_Complex **data_ptr)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    if (index < 0 || index >= hypredrv->nstates || !data_ptr)
       return hypredrv_ErrorFail(
          ERROR_INVALID_VAL,
@@ -292,6 +308,7 @@ uint32_t
 HYPREDRV_StateVectorCopy(HYPREDRV_t hypredrv, int index_in, int index_out)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    if (index_in < 0 || index_in >= hypredrv->nstates || index_out < 0 ||
        index_out >= hypredrv->nstates)
       return hypredrv_ErrorFail(
@@ -305,6 +322,7 @@ uint32_t
 HYPREDRV_StateVectorUpdateAll(HYPREDRV_t hypredrv)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    if (hypredrv->nstates > 1)
    {
       HYPRE_IJVector first = hypredrv->vec_s[0];
@@ -320,6 +338,7 @@ uint32_t
 HYPREDRV_StateVectorApplyCorrection(HYPREDRV_t hypredrv, int state_idx)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    if (state_idx < 0 || state_idx >= hypredrv->nstates || !hypredrv->vec_x.handle)
       return hypredrv_ErrorFail(
          ERROR_INVALID_VAL,
@@ -329,66 +348,65 @@ HYPREDRV_StateVectorApplyCorrection(HYPREDRV_t hypredrv, int state_idx)
    return hypredrv_ObjectApplyStateCorrection(hypredrv, state_idx);
 }
 
-HYPREDRV_FWD(HYPREDRV_LinearSystemBuild(HYPREDRV_t hypredrv),
-             hypredrv_ObjectLinearSystemBuild(hypredrv))
-HYPREDRV_FWD(HYPREDRV_LinearSystemReadMatrix(HYPREDRV_t hypredrv),
-             hypredrv_LinearSystemReadMatrix(hypredrv))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemBuild(HYPREDRV_t hypredrv),
+                hypredrv_ObjectLinearSystemBuild(hypredrv))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemReadMatrix(HYPREDRV_t hypredrv),
+                hypredrv_LinearSystemReadMatrix(hypredrv))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetMatrix(HYPREDRV_t hypredrv, HYPRE_Matrix mat_A),
-             hypredrv_LinearSystemSetMatrix(hypredrv, (HYPRE_IJMatrix)mat_A))
-HYPREDRV_FWD(HYPREDRV_LinearSystemSetDiscreteGradient(HYPREDRV_t   hypredrv,
-                                                      HYPRE_Matrix G),
-             hypredrv_PreconSetDiscreteOperator(hypredrv, PRECON_OPERATOR_GRADIENT,
-                                                (HYPRE_IJMatrix)G))
-HYPREDRV_FWD(HYPREDRV_LinearSystemSetDiscreteCurl(HYPREDRV_t hypredrv, HYPRE_Matrix C),
-             hypredrv_PreconSetDiscreteOperator(hypredrv, PRECON_OPERATOR_CURL,
-                                                (HYPRE_IJMatrix)C))
-HYPREDRV_FWD(HYPREDRV_LinearSystemSetCoordinates(HYPREDRV_t hypredrv, HYPRE_Vector x,
-                                                 HYPRE_Vector y, HYPRE_Vector z),
-             hypredrv_PreconSetCoordinates(hypredrv, (HYPRE_IJVector)x, (HYPRE_IJVector)y,
-                                           (HYPRE_IJVector)z))
+             hypredrv_LinearSystemSetMatrix(hypredrv, mat_A))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetDiscreteGradient(HYPREDRV_t   hypredrv,
+                                                         HYPRE_Matrix G),
+                hypredrv_PreconSetDiscreteOperator(hypredrv, PRECON_OPERATOR_GRADIENT,
+                                                   (HYPRE_IJMatrix)G))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetDiscreteCurl(HYPREDRV_t hypredrv, HYPRE_Matrix C),
+                hypredrv_PreconSetDiscreteOperator(hypredrv, PRECON_OPERATOR_CURL,
+                                                   (HYPRE_IJMatrix)C))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetCoordinates(HYPREDRV_t hypredrv, HYPRE_Vector x,
+                                                    HYPRE_Vector y, HYPRE_Vector z),
+                hypredrv_PreconSetCoordinates(hypredrv, (HYPRE_IJVector)x,
+                                              (HYPRE_IJVector)y, (HYPRE_IJVector)z))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetRHS(HYPREDRV_t hypredrv, HYPRE_Vector vec),
-             hypredrv_LinearSystemSetRHS(hypredrv, (HYPRE_IJVector)vec))
-HYPREDRV_FWD(HYPREDRV_LinearSystemSetMatrixFromCSR(
-                HYPREDRV_t hypredrv, HYPRE_BigInt row_start, HYPRE_BigInt row_end,
-                const HYPRE_BigInt *indptr, const HYPRE_BigInt *col_indices,
-                const HYPRE_Real *data),
-             hypredrv_LinearSystemSetMatrixFromCSR(hypredrv, row_start, row_end, indptr,
-                                                   col_indices, data))
-HYPREDRV_FWD(HYPREDRV_LinearSystemSetRHSFromArray(HYPREDRV_t        hypredrv,
-                                                  HYPRE_BigInt      row_start,
-                                                  HYPRE_BigInt      row_end,
-                                                  const HYPRE_Real *values),
-             hypredrv_LinearSystemSetRHSFromArray(hypredrv, row_start, row_end, values))
-HYPREDRV_FWD(HYPREDRV_LinearSystemSetCoarseSchur(HYPREDRV_t hypredrv, int level,
-                                                 HYPRE_Matrix mat_S),
-             hypredrv_PreconSetCoarseSchur(hypredrv, level, (HYPRE_IJMatrix)mat_S))
+             hypredrv_LinearSystemSetRHS(hypredrv, vec))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetMatrixFromCSR(
+                   HYPREDRV_t hypredrv, HYPRE_BigInt row_start, HYPRE_BigInt row_end,
+                   const HYPRE_BigInt *indptr, const HYPRE_BigInt *col_indices,
+                   const HYPRE_Real *data),
+                hypredrv_LinearSystemSetMatrixFromCSR(hypredrv, row_start, row_end,
+                                                      indptr, col_indices, data))
+HYPREDRV_FWD_IJ(
+   HYPREDRV_LinearSystemSetRHSFromArray(HYPREDRV_t hypredrv, HYPRE_BigInt row_start,
+                                        HYPRE_BigInt row_end, const HYPRE_Real *values),
+   hypredrv_LinearSystemSetRHSFromArray(hypredrv, row_start, row_end, values))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetCoarseSchur(HYPREDRV_t hypredrv, int level,
+                                                    HYPRE_Matrix mat_S),
+                hypredrv_PreconSetCoarseSchur(hypredrv, level, (HYPRE_IJMatrix)mat_S))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetInitialGuess(HYPREDRV_t hypredrv, HYPRE_Vector vec),
-             hypredrv_LinearSystemSetInitialGuess(hypredrv, GUESS_REPLACE,
-                                                  (HYPRE_IJVector)vec))
+             hypredrv_LinearSystemSetInitialGuess(hypredrv, GUESS_REPLACE, vec))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetSolution(HYPREDRV_t hypredrv, HYPRE_Vector vec),
-             hypredrv_LinearSystemSetSolution(hypredrv, (HYPRE_IJVector)vec))
+             hypredrv_LinearSystemSetSolution(hypredrv, vec))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetReferenceSolution(HYPREDRV_t   hypredrv,
                                                        HYPRE_Vector vec),
-             hypredrv_LinearSystemSetReferenceSolution(hypredrv, (HYPRE_IJVector)vec))
+             hypredrv_LinearSystemSetReferenceSolution(hypredrv, vec))
 HYPREDRV_FWD(HYPREDRV_LinearSystemResetInitialGuess(HYPREDRV_t hypredrv),
              hypredrv_LinearSystemResetInitialGuess(hypredrv))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetPrecMatrix(HYPREDRV_t hypredrv, HYPRE_Matrix mat),
-             hypredrv_LinearSystemSetPrecMatrix(hypredrv, (HYPRE_IJMatrix)mat))
-HYPREDRV_FWD(HYPREDRV_LinearSystemSetDofmap(HYPREDRV_t hypredrv, int size,
-                                            const int *dofmap),
-             hypredrv_LinearSystemSetDofmap(hypredrv, DOFMAP_FROM_ARRAY, size, 0, dofmap))
-HYPREDRV_FWD(HYPREDRV_LinearSystemSetInterleavedDofmap(HYPREDRV_t hypredrv,
-                                                       int        num_local_blocks,
-                                                       int        num_dof_types),
-             hypredrv_LinearSystemSetDofmap(hypredrv, DOFMAP_INTERLEAVED,
-                                            num_local_blocks, num_dof_types, NULL))
-HYPREDRV_FWD(HYPREDRV_LinearSystemSetContiguousDofmap(HYPREDRV_t hypredrv,
-                                                      int        num_local_blocks,
-                                                      int        num_dof_types),
-             hypredrv_LinearSystemSetDofmap(hypredrv, DOFMAP_CONTIGUOUS, num_local_blocks,
-                                            num_dof_types, NULL))
-HYPREDRV_FWD(HYPREDRV_LinearSystemReadDofmap(HYPREDRV_t hypredrv),
-             hypredrv_LinearSystemSetDofmap(hypredrv, DOFMAP_FROM_INPUT, 0, 0, NULL))
+             hypredrv_LinearSystemSetPrecMatrix(hypredrv, mat))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetDofmap(HYPREDRV_t hypredrv, int size,
+                                               const int *dofmap),
+                hypredrv_LinearSystemSetDofmap(hypredrv, DOFMAP_FROM_ARRAY, size, 0,
+                                               dofmap))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetInterleavedDofmap(HYPREDRV_t hypredrv,
+                                                          int        num_local_blocks,
+                                                          int        num_dof_types),
+                hypredrv_LinearSystemSetDofmap(hypredrv, DOFMAP_INTERLEAVED,
+                                               num_local_blocks, num_dof_types, NULL))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetContiguousDofmap(HYPREDRV_t hypredrv,
+                                                         int        num_local_blocks,
+                                                         int        num_dof_types),
+                hypredrv_LinearSystemSetDofmap(hypredrv, DOFMAP_CONTIGUOUS,
+                                               num_local_blocks, num_dof_types, NULL))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemReadDofmap(HYPREDRV_t hypredrv),
+                hypredrv_LinearSystemSetDofmap(hypredrv, DOFMAP_FROM_INPUT, 0, 0, NULL))
 HYPREDRV_NS_SET(HYPREDRV_LinearSystemSetNearNullSpace, false)
 HYPREDRV_NS_SET(HYPREDRV_LinearSystemSetNullSpace, true)
 
@@ -397,6 +415,7 @@ HYPREDRV_LinearSystemGetSolutionValues(HYPREDRV_t hypredrv, HYPRE_Complex **sol_
                                        HYPRE_MemoryLocation *memory_location)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    if (!sol_data || !memory_location || !hypredrv->vec_x.handle)
       return hypredrv_ErrorFail(ERROR_INVALID_VAL, NULL);
    return hypredrv_LinearSystemGetSolutionValues(hypredrv, sol_data, memory_location);
@@ -407,6 +426,7 @@ HYPREDRV_LinearSystemCopySolutionValues(HYPREDRV_t hypredrv, HYPRE_BigInt count,
                                         HYPRE_Complex *values)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    if (count < 0 || (count && !values) || !hypredrv->vec_x.handle)
       return hypredrv_ErrorFail(ERROR_INVALID_VAL, NULL);
    return hypredrv_LinearSystemCopySolutionValues(hypredrv, count, values);
@@ -416,6 +436,7 @@ uint32_t
 HYPREDRV_LinearSystemGetSolutionLength(HYPREDRV_t hypredrv, HYPRE_BigInt *length)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    if (!length || !hypredrv->vec_x.handle)
       return hypredrv_ErrorFail(
          ERROR_INVALID_VAL,
@@ -436,6 +457,19 @@ HYPREDRV_LinearSystemGetSolutionNorm(HYPREDRV_t hypredrv, const char *norm_type,
 {
    HYPREDRV_API_ENTER();
    if (!norm_type || !norm) return hypredrv_ErrorFail(ERROR_INVALID_VAL, NULL);
+   if (hypredrv_InterfaceIsStructured(hypredrv->iface))
+   {
+      /* Struct/SStruct vectors are never flattened: only the L2 norm is available. */
+      if (!hypredrv->vec_x.handle || (strcmp(norm_type, "L2") && strcmp(norm_type, "l2")))
+         return hypredrv_ErrorFail(
+            ERROR_INVALID_VAL,
+            "HYPREDRV_LinearSystemGetSolutionNorm supports only the "
+            "L2 norm of an installed solution with "
+            "linear_system.interface: %s",
+            hypredrv_InterfaceName(hypredrv->iface));
+      hypredrv_AlgebraVectorNormL2(hypredrv->iface, hypredrv->vec_x.handle, norm);
+      return hypredrv_ErrorCodeGet();
+   }
    hypredrv_LinearSystemComputeVectorNorm(hypredrv_VectorSlotIJ(&hypredrv->vec_x),
                                           norm_type, norm);
    return hypredrv_ErrorCodeGet();
@@ -445,6 +479,7 @@ uint32_t
 HYPREDRV_LinearSystemGetRHSValues(HYPREDRV_t hypredrv, HYPRE_Complex **rhs_data)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    if (!rhs_data || !hypredrv->vec_b.handle)
       return hypredrv_ErrorFail(ERROR_INVALID_VAL, NULL);
    *rhs_data = hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&hypredrv->vec_b),
@@ -463,6 +498,7 @@ uint32_t
 HYPREDRV_LinearSystemPrintDofmap(HYPREDRV_t hypredrv, const char *filename)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    if (!filename) return hypredrv_ErrorFail(ERROR_INVALID_VAL, "Filename cannot be NULL");
    if (!hypredrv->dofmap || !hypredrv->dofmap->data)
       return hypredrv_ErrorFail(ERROR_MISSING_DOFMAP, "DOF map not set.");
@@ -474,6 +510,7 @@ uint32_t
 HYPREDRV_LinearSystemPrint(HYPREDRV_t hypredrv)
 {
    HYPREDRV_API_ENTER();
+   HYPREDRV_REQUIRE_IJ();
    HYPREDRV_CHECK_ARGS();
    hypredrv_LinearSystemPrintData(
       hypredrv->comm, &hypredrv->iargs->ls, hypredrv_MatrixSlotIJ(&hypredrv->mat_A),
@@ -493,8 +530,7 @@ HYPREDRV_FWD(HYPREDRV_LinearSolverApply(HYPREDRV_t hypredrv),
              hypredrv_ObjectLinearSolverApply(hypredrv))
 HYPREDRV_FWD(HYPREDRV_PreconApply(HYPREDRV_t hypredrv, HYPRE_Vector vec_b,
                                   HYPRE_Vector vec_x),
-             hypredrv_ObjectPreconApply(hypredrv, (HYPRE_IJVector)vec_b,
-                                        (HYPRE_IJVector)vec_x))
+             hypredrv_ObjectPreconApply(hypredrv, vec_b, vec_x))
 HYPREDRV_FWD(HYPREDRV_PreconDestroy(HYPREDRV_t hypredrv),
              hypredrv_ObjectPreconDestroy(hypredrv))
 HYPREDRV_FWD(HYPREDRV_LinearSolverDestroy(HYPREDRV_t hypredrv),
