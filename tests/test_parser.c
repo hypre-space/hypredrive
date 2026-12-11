@@ -686,9 +686,16 @@ test_mgr_nested_yaml_fixtures_and_blocks(void)
    ASSERT_NOT_NULL(iargs);
    ASSERT_EQ(hypredrv_InputArgsActivePrecon(iargs)->mgr.level[0].f_relaxation.type, 2);
    ASSERT_EQ(hypredrv_InputArgsActivePrecon(iargs)->mgr.level[0].g_relaxation.type, 20);
+   /* The jacobi alias uses Jacobi through the matvec on GPU builds. */
+#ifdef HYPRE_USING_GPU
+   ASSERT_EQ(hypredrv_InputArgsActivePrecon(iargs)
+                ->mgr.coarsest_level.krylov->precon.amg.relaxation.type,
+             7);
+#else
    ASSERT_EQ(hypredrv_InputArgsActivePrecon(iargs)
                 ->mgr.coarsest_level.krylov->precon.amg.relaxation.type,
              0);
+#endif
    hypredrv_InputArgsDestroy(&iargs);
 
    iargs =

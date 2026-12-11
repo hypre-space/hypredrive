@@ -1017,6 +1017,32 @@ test_nested_krylov_null_invalid_and_setup_without_vectors(void)
    ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_A), 0);
 }
 
+/* Nested runtimes are ParCSR-only: standalone Struct/SStruct solvers and Struct/SStruct
+ * preconditioners are rejected at parse, leaving the arguments unset. */
+static void
+test_nested_krylov_rejects_structured_methods(void)
+{
+   const char *names[] = {"pfmg", "smg", "syspfmg", "split", "ssamg"};
+   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   {
+      for (int as_precon = 0; as_precon < 2; as_precon++)
+      {
+         NestedKrylov_args nk;
+         hypredrv_NestedKrylovSetDefaultArgs(&nk);
+         YAMLnode *node = hypredrv_YAMLnodeCreate(as_precon ? "gmres" : names[i], "", 0);
+         if (as_precon) add_nested_yaml_child(node, "preconditioner", names[i], 1);
+         hypredrv_ErrorCodeResetAll();
+         hypredrv_NestedKrylovSetArgsFromYAML(&nk, node);
+         ASSERT_TRUE(hypredrv_ErrorCodeActive());
+         ASSERT_EQ(nk.is_set, 0);
+         ASSERT_EQ(nk.has_precon, 0);
+         hypredrv_NestedKrylovDestroy(&nk);
+         hypredrv_YAMLnodeDestroy(node);
+      }
+   }
+   hypredrv_ErrorCodeResetAll();
+}
+
 static void
 test_nested_krylov_yaml_and_live_replacement(void)
 {
@@ -1405,6 +1431,7 @@ main(int argc, char **argv)
    HYPRE_ClearAllErrors();
    hypredrv_ErrorCodeResetAll();
    RUN_TEST(test_nested_krylov_null_invalid_and_setup_without_vectors);
+   RUN_TEST(test_nested_krylov_rejects_structured_methods);
    RUN_TEST(test_nested_krylov_yaml_and_live_replacement);
    RUN_TEST(test_nested_krylov_precon_lifecycles_and_mgr_checks);
 
