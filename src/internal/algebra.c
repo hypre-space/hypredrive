@@ -74,8 +74,8 @@ StructGridsEqual(hypre_StructGrid *a, hypre_StructGrid *b)
    if (!a || !b || hypre_StructGridNDim(a) != hypre_StructGridNDim(b) ||
        hypre_StructGridGlobalSize(a) != hypre_StructGridGlobalSize(b))
       return false;
-   HYPRE_Int       ndim = hypre_StructGridNDim(a);
-   hypre_BoxArray *ba = hypre_StructGridBoxes(a), *bb = hypre_StructGridBoxes(b);
+   HYPRE_Int             ndim = hypre_StructGridNDim(a);
+   const hypre_BoxArray *ba = hypre_StructGridBoxes(a), *bb = hypre_StructGridBoxes(b);
    if (!ba || !bb || hypre_BoxArraySize(ba) != hypre_BoxArraySize(bb)) return ba == bb;
    for (HYPRE_Int d = 0; d < ndim; d++)
       if (hypre_IndexD(hypre_StructGridPeriodic(a), d) !=
@@ -114,7 +114,7 @@ SStructGridsEqual(hypre_SStructGrid *a, hypre_SStructGrid *b)
 }
 
 static bool
-StructGhostsEqual(hypre_StructVector *a, hypre_StructVector *b)
+StructGhostsEqual(const hypre_StructVector *a, const hypre_StructVector *b)
 {
    if (!a || !b) return a == b;
    for (HYPRE_Int i = 0; i < 2 * hypre_StructVectorNDim(a); i++)
@@ -253,7 +253,7 @@ hypredrv_AlgebraVectorMemoryLocation(hypredrv_Interface kind, HYPRE_Vector vecto
    if (hypre_SStructVectorObjectType(v) != HYPRE_SSTRUCT) return HYPRE_MEMORY_UNDEFINED;
    for (HYPRE_Int part = 0; part < hypre_SStructVectorNParts(v); part++)
    {
-      hypre_SStructPVector *pv = hypre_SStructVectorPVector(v, part);
+      const hypre_SStructPVector *pv = hypre_SStructVectorPVector(v, part);
       if (pv && hypre_SStructPVectorNVars(pv) > 0 && hypre_SStructPVectorSVector(pv, 0))
          return ActualLocation(
             hypre_StructVectorMemoryLocation(hypre_SStructPVectorSVector(pv, 0)));
@@ -278,7 +278,7 @@ hypredrv_AlgebraMatrixMemoryLocation(hypredrv_Interface kind, HYPRE_Matrix matri
       HYPRE_Int             n  = pA ? hypre_SStructPMatrixNVars(pA) : 0;
       for (HYPRE_Int k = 0; k < n * n; k++)
       {
-         hypre_StructMatrix *block = hypre_SStructPMatrixSMatrix(pA, k / n, k % n);
+         const hypre_StructMatrix *block = hypre_SStructPMatrixSMatrix(pA, k / n, k % n);
          if (block) return ActualLocation(hypre_StructMatrixMemoryLocation(block));
       }
    }
@@ -394,7 +394,7 @@ hypredrv_AlgebraSysPFMGProblem(HYPRE_Matrix matrix)
    if (!grid || hypre_SStructGridNParts(grid) != 1)
       return "SysPFMG supports a single part only (it reads part 0 and ignores the "
              "rest); use ssamg or split for multi-part systems";
-   hypre_SStructPGrid *pgrid = hypre_SStructGridPGrid(grid, 0);
+   const hypre_SStructPGrid *pgrid = hypre_SStructGridPGrid(grid, 0);
    for (HYPRE_Int var = 0; var < hypre_SStructPGridNVars(pgrid); var++)
       if (hypre_SStructPGridVarType(pgrid, var) != HYPRE_SSTRUCT_VARIABLE_CELL)
          return "SysPFMG supports cell-centered variables only";
@@ -404,7 +404,7 @@ hypredrv_AlgebraSysPFMGProblem(HYPRE_Matrix matrix)
 const char *
 hypredrv_AlgebraSSAMGProblem(HYPRE_Matrix matrix)
 {
-   hypre_SStructGrid *grid = SStructMatrixGrid((hypre_SStructMatrix *)matrix);
+   const hypre_SStructGrid *grid = SStructMatrixGrid((hypre_SStructMatrix *)matrix);
    for (HYPRE_Int part = 0; grid && part < hypre_SStructGridNParts(grid); part++)
       if (hypre_SStructPGridNVars(hypre_SStructGridPGrid(grid, part)) != 1)
          return "SSAMG is supported for one variable per part only";
@@ -450,7 +450,8 @@ StructuredDifference(hypredrv_Interface kind, HYPRE_Vector reference, HYPRE_Vect
                                                (HYPRE_SStructVector)y));
 }
 
-#else /* Struct/SStruct interfaces need hypre >= 3.0.0; only IJ handles exist here. */
+#else /* Struct/SStruct objects need hypre >= 3.0.0: the interface map offers only ij, \
+       * so the Struct/SStruct operations below are never reached. */
 
 void
 hypredrv_AlgebraVectorDestroy(hypredrv_Interface kind, HYPRE_Vector vector)
@@ -466,142 +467,49 @@ hypredrv_AlgebraMatrixDestroy(hypredrv_Interface kind, HYPRE_Matrix matrix)
    if (matrix) HYPRE_IJMatrixDestroy((HYPRE_IJMatrix)matrix);
 }
 
-/* Struct/SStruct handles never reach these: the interface map offers only ij. */
-HYPRE_Int
-hypredrv_AlgebraVectorCreateLike(hypredrv_Interface kind, HYPRE_Vector like,
-                                 HYPRE_Vector *created)
-{
-   (void)kind;
-   (void)like;
-   *created = NULL;
-   return HYPRE_ERROR_GENERIC;
-}
-
-HYPRE_Int
-hypredrv_AlgebraVectorFill(hypredrv_Interface kind, HYPRE_Vector v, HYPRE_Complex value)
-{
-   (void)kind;
-   (void)v;
-   (void)value;
-   return HYPRE_ERROR_GENERIC;
-}
-
-HYPRE_Int
-hypredrv_AlgebraVectorCopy(hypredrv_Interface kind, HYPRE_Vector x, HYPRE_Vector y)
-{
-   (void)kind;
-   (void)x;
-   (void)y;
-   return HYPRE_ERROR_GENERIC;
-}
-
-HYPRE_MemoryLocation
-hypredrv_AlgebraVectorMemoryLocation(hypredrv_Interface kind, HYPRE_Vector v)
-{
-   (void)kind;
-   (void)v;
-   return HYPRE_MEMORY_UNDEFINED;
-}
-
-HYPRE_MemoryLocation
-hypredrv_AlgebraMatrixMemoryLocation(hypredrv_Interface kind, HYPRE_Matrix A)
-{
-   (void)kind;
-   (void)A;
-   return HYPRE_MEMORY_UNDEFINED;
-}
-
-const char *
-hypredrv_AlgebraMatrixProblem(hypredrv_Interface kind, MPI_Comm c, HYPRE_Matrix A)
-{
-   (void)kind;
-   (void)c;
-   (void)A;
-   return NULL;
-}
-
-const char *
-hypredrv_AlgebraVectorProblem(hypredrv_Interface kind, MPI_Comm c, HYPRE_Vector v)
-{
-   (void)kind;
-   (void)c;
-   (void)v;
-   return NULL;
-}
-
-const char *
-hypredrv_AlgebraVectorsMismatch(hypredrv_Interface kind, HYPRE_Vector a, HYPRE_Vector b)
-{
-   (void)kind;
-   (void)a;
-   (void)b;
-   return NULL;
-}
-
-const char *
-hypredrv_AlgebraMatrixVectorMismatch(hypredrv_Interface kind, HYPRE_Matrix A,
-                                     HYPRE_Vector v)
-{
-   (void)kind;
-   (void)A;
-   (void)v;
-   return NULL;
-}
-
-const char *
-hypredrv_AlgebraMatricesMismatch(hypredrv_Interface kind, HYPRE_Matrix A, HYPRE_Matrix M)
-{
-   (void)kind;
-   (void)A;
-   (void)M;
-   return NULL;
-}
-
-const char *
-hypredrv_AlgebraSysPFMGProblem(HYPRE_Matrix matrix)
-{
-   (void)matrix;
-   return NULL;
-}
-
-const char *
-hypredrv_AlgebraSSAMGProblem(HYPRE_Matrix matrix)
-{
-   (void)matrix;
-   return NULL;
-}
-
-static HYPRE_Int
-StructuredInnerProd(hypredrv_Interface kind, HYPRE_Vector x, HYPRE_Real *result)
-{
-   (void)kind;
-   (void)x;
-   *result = 0.0;
-   return HYPRE_ERROR_GENERIC;
-}
-
-static HYPRE_Int
-StructuredResidual(hypredrv_Interface kind, HYPRE_Matrix A, HYPRE_Vector b,
-                   HYPRE_Vector x, HYPRE_Vector y)
-{
-   (void)kind;
-   (void)A;
-   (void)b;
-   (void)x;
-   (void)y;
-   return HYPRE_ERROR_GENERIC;
-}
-
-static HYPRE_Int
-StructuredDifference(hypredrv_Interface kind, HYPRE_Vector reference, HYPRE_Vector x,
-                     HYPRE_Vector y)
-{
-   (void)kind;
-   (void)reference;
-   (void)x;
-   (void)y;
-   return HYPRE_ERROR_GENERIC;
-}
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#endif
+#define ALGEBRA_STUB(ret, value, name, ...) \
+   ret name(__VA_ARGS__)                    \
+   {                                        \
+      return value;                         \
+   }
+ALGEBRA_STUB(HYPRE_Int, (*c = NULL, HYPRE_ERROR_GENERIC),
+             hypredrv_AlgebraVectorCreateLike, hypredrv_Interface k, HYPRE_Vector v,
+             HYPRE_Vector *c)
+ALGEBRA_STUB(HYPRE_Int, HYPRE_ERROR_GENERIC, hypredrv_AlgebraVectorFill,
+             hypredrv_Interface k, HYPRE_Vector v, HYPRE_Complex value)
+ALGEBRA_STUB(HYPRE_Int, HYPRE_ERROR_GENERIC, hypredrv_AlgebraVectorCopy,
+             hypredrv_Interface k, HYPRE_Vector x, HYPRE_Vector y)
+ALGEBRA_STUB(HYPRE_MemoryLocation, HYPRE_MEMORY_UNDEFINED,
+             hypredrv_AlgebraVectorMemoryLocation, hypredrv_Interface k, HYPRE_Vector v)
+ALGEBRA_STUB(HYPRE_MemoryLocation, HYPRE_MEMORY_UNDEFINED,
+             hypredrv_AlgebraMatrixMemoryLocation, hypredrv_Interface k, HYPRE_Matrix A)
+ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraMatrixProblem, hypredrv_Interface k,
+             MPI_Comm c, HYPRE_Matrix A)
+ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraVectorProblem, hypredrv_Interface k,
+             MPI_Comm c, HYPRE_Vector v)
+ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraVectorsMismatch, hypredrv_Interface k,
+             HYPRE_Vector a, HYPRE_Vector b)
+ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraMatrixVectorMismatch,
+             hypredrv_Interface k, HYPRE_Matrix A, HYPRE_Vector v)
+ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraMatricesMismatch, hypredrv_Interface k,
+             HYPRE_Matrix A, HYPRE_Matrix M)
+ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraSysPFMGProblem, HYPRE_Matrix A)
+ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraSSAMGProblem, HYPRE_Matrix A)
+ALGEBRA_STUB(static HYPRE_Int, HYPRE_ERROR_GENERIC, StructuredInnerProd,
+             hypredrv_Interface k, HYPRE_Vector x, HYPRE_Real *r)
+ALGEBRA_STUB(static HYPRE_Int, HYPRE_ERROR_GENERIC, StructuredResidual,
+             hypredrv_Interface k, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x,
+             HYPRE_Vector y)
+ALGEBRA_STUB(static HYPRE_Int, HYPRE_ERROR_GENERIC, StructuredDifference,
+             hypredrv_Interface k, HYPRE_Vector r, HYPRE_Vector x, HYPRE_Vector y)
+#undef ALGEBRA_STUB
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 #endif /* HYPREDRV_HAVE_STRUCTURED */
 
@@ -636,7 +544,7 @@ hypredrv_AlgebraResidualNormL2(hypredrv_Interface kind, HYPRE_Matrix A, HYPRE_Ve
    if (*work) code |= StructuredResidual(kind, A, b, x, *work);
    *norm = -1.0;
    if (!code) hypredrv_AlgebraVectorNormL2(kind, *work, norm);
-   AlgebraNormFailure(code | !*work, "Residual norm", norm);
+   AlgebraNormFailure(code || !*work, "Residual norm", norm);
 }
 
 void
@@ -654,6 +562,6 @@ hypredrv_AlgebraErrorNormL2(hypredrv_Interface kind, HYPRE_Vector reference,
    if (error) code |= StructuredDifference(kind, reference, x, error);
    *norm = -1.0;
    if (!code) hypredrv_AlgebraVectorNormL2(kind, error, norm);
-   AlgebraNormFailure(code | !error, "Error norm", norm);
+   AlgebraNormFailure(code || !error, "Error norm", norm);
    hypredrv_AlgebraVectorDestroy(kind, error);
 }

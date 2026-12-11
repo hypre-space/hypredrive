@@ -586,7 +586,7 @@ hypredrv_AMGCreate(AMG_args *args, HYPRE_Solver *precon_ptr)
       AS(SmoothNumLevels, sm->num_levels)};
    const struct
    {
-      HYPRE_Int (*fn)(HYPRE_Solver, HYPRE_Real);
+      HYPRE_Int (*fn)(HYPRE_Solver, hypredrv_RealArg);
       HYPRE_Real v;
    } rsets[] = {
 #if HYPRE_CHECK_MIN_VERSION(22100, 0)

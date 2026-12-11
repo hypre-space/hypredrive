@@ -190,12 +190,12 @@ static const PreconOps precon_ops[] = {
                        HYPRE_SchwarzGetNumIterations},
 #endif
    /* Struct/SStruct methods dispatch through hypredrv_Structured*. */
-   [PRECON_PFMG]    = {"pfmg", NULL, NULL, NULL, &hypredrv_PFMGSchema},
-   [PRECON_SMG]     = {"smg", NULL, NULL, NULL, &hypredrv_SMGSchema},
-   [PRECON_SYSPFMG] = {"syspfmg", NULL, NULL, NULL, &hypredrv_SysPFMGSchema},
-   [PRECON_SPLIT]   = {"split", NULL, NULL, NULL, &hypredrv_SplitSchema},
-   [PRECON_SSAMG]   = {"ssamg", NULL, NULL, NULL, &hypredrv_SSAMGSchema},
-   [PRECON_NONE]    = {"none", NULL, NULL, NULL, NULL}};
+   [PRECON_PFMG]    = {.name = "pfmg", .schema = &hypredrv_PFMGSchema},
+   [PRECON_SMG]     = {.name = "smg", .schema = &hypredrv_SMGSchema},
+   [PRECON_SYSPFMG] = {.name = "syspfmg", .schema = &hypredrv_SysPFMGSchema},
+   [PRECON_SPLIT]   = {.name = "split", .schema = &hypredrv_SplitSchema},
+   [PRECON_SSAMG]   = {.name = "ssamg", .schema = &hypredrv_SSAMGSchema},
+   [PRECON_NONE]    = {.name = "none"}};
 
 static const PreconOps *
 PreconOpsLookup(precon_t method)

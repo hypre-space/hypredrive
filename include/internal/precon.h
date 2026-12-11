@@ -65,9 +65,9 @@ hypredrv_PreconRunsOn(precon_t method, hypredrv_Interface kind)
 {
    hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
    if (method == PRECON_NONE) return true;
-   return hypredrv_PreconStructured(method, &structured)
-             ? hypredrv_StructuredInterface(structured) == kind
-             : kind == HYPREDRV_INTERFACE_IJ;
+   return (bool)(hypredrv_PreconStructured(method, &structured)
+                    ? hypredrv_StructuredInterface(structured) == kind
+                    : kind == HYPREDRV_INTERFACE_IJ);
 }
 
 typedef struct PreconOperators_struct

@@ -62,12 +62,13 @@
 #define HYPREDRV_REQUIRE_IJ()                                                    \
    do                                                                            \
    {                                                                             \
-      if (hypredrv_InterfaceIsStructured(hypredrv->iface))                       \
-         return hypredrv_ErrorFail(                                              \
-            (hypredrv_error_t)(ERROR_INVALID_VAL | ERROR_UNEXPECTED_VAL),        \
-            "%s is not supported with linear_system.interface: %s (it requires " \
-            "interface: ij)",                                                    \
-            __func__, hypredrv_InterfaceName(hypredrv->iface));                  \
+      if (!hypredrv_InterfaceIsStructured(hypredrv->iface)) break;               \
+      hypredrv_ErrorCodeSet(ERROR_UNEXPECTED_VAL);                               \
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,                                      \
+                         "%s is not supported with linear_system.interface: %s " \
+                         "(it requires interface: ij)",                          \
+                         __func__, hypredrv_InterfaceName(hypredrv->iface));     \
+      return hypredrv_ErrorCodeGet();                                            \
    } while (0)
 
 #define HYPREDRV_FWD_IJ(sig, call) \
