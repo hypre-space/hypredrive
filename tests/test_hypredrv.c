@@ -1259,7 +1259,7 @@ test_hypredrv_solver_lifecycle_and_precons(void)
       ASSERT_FALSE(hypredrv_PreconReuseDecide(obj, PRECON_REUSE_CREATE));
       ASSERT_EQ(HYPRE_BoomerAMGSetInterpVecVariant(obj->precon->main, 1), 0);
       ASSERT_EQ(HYPRE_BoomerAMGSetNodal(obj->precon->main, 0), 0);
-      hypredrv_PreconSetup(obj->precon, A);
+      hypredrv_PreconSetup(obj->precon, (HYPRE_Matrix)A, NULL, NULL);
       ASSERT_HAS_FLAG(hypredrv_ErrorCodeGet(), ERROR_HYPRE_INTERNAL);
       clear_errors();
       ASSERT_TRUE(hypredrv_PreconReuseDecide(obj, PRECON_REUSE_CREATE));

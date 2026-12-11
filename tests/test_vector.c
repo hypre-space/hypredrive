@@ -219,10 +219,8 @@ load_vector_source_fixture(void *ctx, uint32_t p, int want_values,
    part->value_size             = sizeof(double);
    part->label                  = NULL;
    if (fixture->fail_values == want_values) return 0;
-   if (fixture->invalid_metadata == 1)
-      part->value_size = 3;
-   else if (fixture->invalid_metadata == 2)
-      part->nrows = UINT64_MAX;
+   if (fixture->invalid_metadata == 1) part->value_size = 3;
+   else if (fixture->invalid_metadata == 2) part->nrows = UINT64_MAX;
    if (want_values)
    {
       double value = fixture->nonfinite ? NAN : 3.0 + p;
@@ -271,7 +269,7 @@ test_vector_source_parts_and_communicator(void)
       ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
    }
    fixture.change_rows = fixture.change_width = 0;
-   fixture.nonfinite   = 1;
+   fixture.nonfinite                          = 1;
    hypredrv_ErrorCodeResetAll();
    hypredrv_IJVectorBuildFromSource(MPI_COMM_SELF, &source, HYPRE_MEMORY_HOST, &vec);
    ASSERT_NULL(vec);
@@ -289,9 +287,9 @@ test_vector_source_parts_and_communicator(void)
 #endif
 
    /* Valid empty-part build and IJVectorComm checks */
-   fixture.nonfinite  = 0;
-   fixture.empty_part = 1;
-   source.nparts      = 2;
+   fixture.nonfinite   = 0;
+   fixture.empty_part  = 1;
+   source.nparts       = 2;
    HYPRE_BigInt  index = 0;
    HYPRE_Complex value = 0;
    hypredrv_ErrorStateReset();

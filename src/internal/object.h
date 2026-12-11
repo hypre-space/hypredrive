@@ -14,6 +14,7 @@
 struct hypredrv_struct
 {
    MPI_Comm                comm;
+   hypredrv_Interface      iface; /* of every attachment; fixed while any exists */
    input_args             *iargs;
    IntArray               *dofmap;
    hypredrv_MatrixSlot     mat_A, mat_M;

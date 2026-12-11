@@ -298,10 +298,10 @@ test_comp_invalid_and_corrupt_inputs(void)
 static void
 run_slice_checks(comp_alg_t algo)
 {
-   const size_t   nbytes = (size_t)1 << 20;
-   unsigned char *input  = (unsigned char *)malloc(nbytes);
-   void          *blob   = NULL;
-   size_t         blob_size = 0;
+   const size_t   nbytes      = (size_t)1 << 20;
+   unsigned char *input       = (unsigned char *)malloc(nbytes);
+   void          *blob        = NULL;
+   size_t         blob_size   = 0;
    const size_t   ranges[][2] = {
       {0, 1000}, {131000, 2000}, {300000, 400000}, {nbytes - 10, 10}, {nbytes, 0},
    };
@@ -423,10 +423,10 @@ ShortSourceRead(void *ctx, uint64_t offset, void *buffer, size_t size)
 static HYPREDRV_MAYBE_UNUSED void
 run_slice_stream_checks(comp_alg_t algo)
 {
-   const size_t   nbytes = (size_t)1 << 20;
-   unsigned char *input  = (unsigned char *)malloc(nbytes);
-   void          *blob   = NULL;
-   size_t         blob_size = 0;
+   const size_t   nbytes      = (size_t)1 << 20;
+   unsigned char *input       = (unsigned char *)malloc(nbytes);
+   void          *blob        = NULL;
+   size_t         blob_size   = 0;
    const size_t   ranges[][2] = {
       {1000, 5000}, {200000, 300000}, {900000, 1000}, {50, 100}, {500000, 10},
    };
@@ -468,7 +468,7 @@ run_slice_stream_checks(comp_alg_t algo)
 
    ShortSource          short_ctx = {blob, 1u << 16};
    hypredrv_SliceSource failing   = {ShortSourceRead, &short_ctx};
-   st = hypredrv_SliceStreamCreate(algo, blob_size, &failing);
+   st                             = hypredrv_SliceStreamCreate(algo, blob_size, &failing);
    ASSERT_NOT_NULL(st);
    ASSERT_EQ(hypredrv_SliceStreamRead(st, &failing, nbytes - 1000, 1000, &slice), 0);
    ASSERT_NULL(slice);

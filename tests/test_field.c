@@ -170,15 +170,15 @@ test_FieldType_real_and_width(void)
    Fields                 fields = {0, 1234, 0};
    static const FieldDesc map[]  = {
       {.name   = "value",
-       .offset = offsetof(Fields, value),
-       .size   = sizeof(fields.value),
-       .kind   = FIELD_REAL,
-       .r      = 0.5},
+        .offset = offsetof(Fields, value),
+        .size   = sizeof(fields.value),
+        .kind   = FIELD_REAL,
+        .r      = 0.5},
       {.name   = "wide",
-       .offset = offsetof(Fields, wide),
-       .size   = sizeof(fields.wide),
-       .kind   = FIELD_REAL,
-       .r      = 0.25},
+        .offset = offsetof(Fields, wide),
+        .size   = sizeof(fields.wide),
+        .kind   = FIELD_REAL,
+        .r      = 0.25},
    };
    node = make_node("1.25");
    hypredrv_FieldAssign(&map[0], &fields, node);
@@ -368,9 +368,9 @@ typedef struct
    static const char       *_n##_keys[]  = {_n##_FIELDS(FIELD_KEY, _type)};  \
    static const FieldDesc   _n##_descs[] = {_n##_FIELDS(FIELD_DESC, _type)}; \
    static const FieldSchema _n##_schema  = {                                 \
-      .fields = _n##_descs,                                                  \
-      .keys   = {_n##_keys, sizeof(_n##_keys) / sizeof(_n##_keys[0])},       \
-      .size   = sizeof(_type)}
+       .fields = _n##_descs,                                                 \
+       .keys   = {_n##_keys, sizeof(_n##_keys) / sizeof(_n##_keys[0])},      \
+       .size   = sizeof(_type)}
 
 TEST_SCHEMA(Counting, SchemaFixture);
 TEST_SCHEMA(Fixture, SchemaFixture);

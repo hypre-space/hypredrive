@@ -1287,9 +1287,9 @@ test_precon_create_setup_destroy_errors_and_none(void)
    hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
    ASSERT_NOT_NULL(precon);
    ASSERT_NULL(precon->main);
-   hypredrv_PreconSetup(precon, NULL);
+   hypredrv_PreconSetup(precon, NULL, NULL, NULL);
    hypredrv_PreconApply(precon, NULL, NULL, NULL);
-   hypredrv_PreconApply(precon, mat, b, x);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
    ASSERT_EQ(hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, NULL, NULL, NULL), 0);
    ASSERT_EQ(hypredrv_PreconKrylovSolve((HYPRE_Solver)precon, NULL, NULL, NULL), 0);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -1298,7 +1298,7 @@ test_precon_create_setup_destroy_errors_and_none(void)
 
    /* PreconSetup NULL precon and NULL A */
    hypredrv_ErrorCodeResetAll();
-   hypredrv_PreconSetup(NULL, mat);
+   hypredrv_PreconSetup(NULL, (HYPRE_Matrix)mat, NULL, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
 
    hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
@@ -1306,7 +1306,7 @@ test_precon_create_setup_destroy_errors_and_none(void)
    hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
    ASSERT_NOT_NULL(precon);
    hypredrv_ErrorCodeResetAll();
-   hypredrv_PreconSetup(precon, NULL);
+   hypredrv_PreconSetup(precon, NULL, NULL, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
    hypredrv_PreconDestroy(&precon, NULL, 0);
 
@@ -1342,9 +1342,10 @@ test_precon_lifecycles_core_methods(void)
       hypredrv_ErrorCodeResetAll();
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
       ASSERT_NOT_NULL(precon);
-      hypredrv_PreconSetup(precon, mat1);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat1, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_PreconApply(precon, mat1, b1, x1);
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat1, (HYPRE_Vector)b1,
+                           (HYPRE_Vector)x1);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       ASSERT_NULL(precon);
@@ -1382,8 +1383,9 @@ test_precon_lifecycles_core_methods(void)
 
       HYPRE_IJVector x2 = precon_test_ij_vector_2(0.0, 0.0);
       hypredrv_ErrorCodeResetAll();
-      hypredrv_PreconSetup(precon, mat2);
-      hypredrv_PreconApply(precon, mat2, b2, x2);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat2, NULL, NULL);
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat2, (HYPRE_Vector)b2,
+                           (HYPRE_Vector)x2);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       HYPRE_BigInt  indices[2] = {0, 1};
       HYPRE_Complex values[2]  = {0.0, 0.0};
@@ -1742,7 +1744,8 @@ test_ams_ads_args_lifecycles_and_operator_checks(void)
          hypredrv_PreconCreate(MPI_COMM_SELF, &args, NULL, NULL, &precon, NULL, 0, &ops);
          ASSERT_NOT_NULL(precon);
          ASSERT_EQ(precon->args->method, methods[m]);
-         ASSERT_EQ(hypredrv_PreconValidateSetup(precon, native_G), missing == -1);
+         ASSERT_EQ(hypredrv_PreconValidateSetup(precon, (HYPRE_Matrix)native_G),
+                   missing == -1);
          if (missing >= 0)
          {
             ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_PRECON);
@@ -2324,8 +2327,9 @@ precon_test_apply_scaled_frelax(int scaled, HYPRE_Complex x[4])
    HYPRE_Precon precon = NULL;
    hypredrv_ErrorCodeResetAll();
    hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap, NULL, &precon, NULL, 0, NULL);
-   hypredrv_PreconSetup(precon, mat);
-   hypredrv_PreconApply(precon, mat, vec[0], vec[1]);
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)vec[0],
+                        (HYPRE_Vector)vec[1]);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_EQ(HYPRE_IJVectorGetValues(vec[1], 4, rows, x), 0);
 
@@ -2354,8 +2358,8 @@ test_mgr_scaled_frelax_and_minimal_apply(void)
       HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(1.0);
       HYPRE_IJVector b   = create_test_ijvector_1x1(1.0);
       HYPRE_IJVector x   = create_test_ijvector_1x1(0.0);
-      hypredrv_PreconSetup(precon, mat);
-      hypredrv_PreconApply(precon, mat, b, x);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       HYPRE_IJVectorDestroy(x);
@@ -2464,8 +2468,8 @@ test_mgr_scaled_frelax_and_minimal_apply(void)
       hypredrv_ErrorCodeResetAll();
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap, NULL, &precon, NULL, 0, NULL);
       HYPRE_IJMatrix mat = precon_test_ij_matrix_4x4();
-      hypredrv_PreconSetup(precon, mat);
-      hypredrv_PreconSetup(precon, mat);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       HYPRE_IJMatrixDestroy(mat);
@@ -3207,7 +3211,7 @@ test_mgr_nested_solvers_and_destroy_variants(void)
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dm4, NULL, &precon, NULL, 0, NULL);
       ASSERT_NOT_NULL(args.mgr.frelax[1]);
       HYPRE_IJMatrix mat4 = precon_test_ij_matrix_4x4();
-      hypredrv_PreconSetup(precon, mat4);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat4, NULL, NULL);
       hypredrv_PreconDestroy(&precon, NULL, 0);
       ASSERT_NULL(args.mgr.frelax[1]);
       HYPRE_IJMatrixDestroy(mat4);
@@ -3251,7 +3255,7 @@ test_mgr_nested_solvers_and_destroy_variants(void)
          HYPRE_Precon precon = NULL;
          hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap3, NULL, &precon, NULL, 0,
                                NULL);
-         hypredrv_PreconSetup(precon, mat1);
+         hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat1, NULL, NULL);
          ASSERT_FALSE(hypredrv_ErrorCodeActive());
          hypredrv_PreconDestroy(&precon, NULL, 0);
       }
@@ -3278,7 +3282,7 @@ test_mgr_nested_solvers_and_destroy_variants(void)
       HYPRE_Precon precon = NULL;
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dm4, NULL, &precon, NULL, 0, NULL);
       HYPRE_IJMatrix mat4 = precon_test_ij_matrix_4x4();
-      hypredrv_PreconSetup(precon, mat4);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat4, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       HYPRE_IJMatrixDestroy(mat4);
@@ -3321,7 +3325,7 @@ test_mgr_nested_solvers_and_destroy_variants(void)
       hypredrv_ErrorCodeResetAll();
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dm, NULL, &precon, NULL, 0, NULL);
       HYPRE_IJMatrix mat = precon_test_ij_matrix_diag(n, 1.0);
-      hypredrv_PreconSetup(precon, mat);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       HYPRE_IJMatrixDestroy(mat);
@@ -3527,11 +3531,11 @@ test_mgr_component_reuse_refresh_and_failed_setup(void)
       HYPRE_IJMatrix A      = precon_test_ij_matrix_4x4();
       HYPRE_Precon   precon = NULL;
       hypredrv_PreconCreate(MPI_COMM_SELF, &args, dofmap, NULL, &precon, NULL, 0, NULL);
-      hypredrv_PreconSetup(precon, A);
-      hypredrv_PreconSetup(precon, A);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)A, NULL, NULL);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)A, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypre_error_w_msg(HYPRE_ERROR_GENERIC, "Injected repeated MGR setup failure");
-      hypredrv_PreconSetup(precon, A);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)A, NULL, NULL);
       ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_HYPRE_INTERNAL);
       hypredrv_ErrorStateReset();
       HYPRE_ClearAllErrors();

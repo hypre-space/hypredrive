@@ -5,19 +5,19 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 
-#include "HYPREDRV.h"
 #include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "HYPREDRV.h"
 #ifndef _MSC_VER
 #include <unistd.h>
 #endif
 
-#include "internal/gen_macros.h"
 #include "internal/args.h"
 #include "internal/error.h"
+#include "internal/gen_macros.h"
 #include "internal/precon_reuse.h"
 #include "internal/presets.h"
 #include "internal/scaling.h"
@@ -84,38 +84,38 @@ test_InputArgsParse_general_ls_and_solver_options(void)
    ASSERT_EQ(args->solver.method, SOLVER_PCG);
    hypredrv_InputArgsDestroy(&args);
 
-   /* All general flags, statistics levels, linear_system keys, scaling, and exec_policy mirror */
-   args = parse_config(
-      "general:\n"
-      "  name: flow-solver\n"
-      "  statistics_filename: stats.out\n"
-      "  warmup: yes\n"
-      "  statistics: 2\n"
-      "  use_millisec: yes\n"
-      "  device_lazy_init: no\n"
-      "  print_config_params: no\n"
-      "  exec_policy: device\n"
-      "  use_vendor_spgemm: yes\n"
-      "  use_vendor_spmv: yes\n"
-      "  use_vendor_sptrans: yes\n"
-      "  num_repetitions: 3\n"
-      "  dev_pool_size: 2\n"
-      "  uvm_pool_size: 3\n"
-      "  host_pool_size: 4\n"
-      "  pinned_pool_size: 0.25\n"
-      "linear_system:\n"
-      "  matrix_filename: m.bin\n"
-      "  rhs_filename: r.bin\n"
-      "  rhs_mode: file\n"
-      "solver:\n"
-      "  scaling:\n"
-      "    enabled: 1\n"
-      "    type: rhs_l2\n"
-      "  pcg:\n"
-      "    max_iter: 50\n"
-      "preconditioner:\n"
-      "  amg:\n"
-      "    print_level: 0\n");
+   /* All general flags, statistics levels, linear_system keys, scaling, and exec_policy
+    * mirror */
+   args = parse_config("general:\n"
+                       "  name: flow-solver\n"
+                       "  statistics_filename: stats.out\n"
+                       "  warmup: yes\n"
+                       "  statistics: 2\n"
+                       "  use_millisec: yes\n"
+                       "  device_lazy_init: no\n"
+                       "  print_config_params: no\n"
+                       "  exec_policy: device\n"
+                       "  use_vendor_spgemm: yes\n"
+                       "  use_vendor_spmv: yes\n"
+                       "  use_vendor_sptrans: yes\n"
+                       "  num_repetitions: 3\n"
+                       "  dev_pool_size: 2\n"
+                       "  uvm_pool_size: 3\n"
+                       "  host_pool_size: 4\n"
+                       "  pinned_pool_size: 0.25\n"
+                       "linear_system:\n"
+                       "  matrix_filename: m.bin\n"
+                       "  rhs_filename: r.bin\n"
+                       "  rhs_mode: file\n"
+                       "solver:\n"
+                       "  scaling:\n"
+                       "    enabled: 1\n"
+                       "    type: rhs_l2\n"
+                       "  pcg:\n"
+                       "    max_iter: 50\n"
+                       "preconditioner:\n"
+                       "  amg:\n"
+                       "    print_level: 0\n");
    ASSERT_NOT_NULL(args);
    ASSERT_STREQ(args->general.name, "flow-solver");
    ASSERT_STREQ(args->general.statistics_filename, "stats.out");
@@ -142,7 +142,8 @@ test_InputArgsParse_general_ls_and_solver_options(void)
    hypredrv_InputArgsDestroy(&args);
 
    /* Host exec_policy mirror + lib_mode vs driver_mode print_config_params */
-   args = parse_config("general:\n  exec_policy: host\nsolver: pcg\npreconditioner: amg\n");
+   args =
+      parse_config("general:\n  exec_policy: host\nsolver: pcg\npreconditioner: amg\n");
    ASSERT_NOT_NULL(args);
    ASSERT_EQ(args->general.exec_policy, 0);
    ASSERT_EQ(args->ls.exec_policy, 0);
@@ -152,7 +153,8 @@ test_InputArgsParse_general_ls_and_solver_options(void)
    char       *simple_argv[] = {"preconditioner: amg\n"};
    hypredrv_ErrorStateReset();
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, true, 1, simple_argv, &lib, NULL);
-   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 1, simple_argv, &drv, NULL);
+   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 1, simple_argv, &drv,
+                                         NULL);
    ASSERT_EQ(lib->general.print_config_params, 0);
    ASSERT_EQ(drv->general.print_config_params, 1);
    hypredrv_InputArgsDestroy(&lib);
@@ -166,7 +168,8 @@ test_InputArgsParse_general_ls_and_solver_options(void)
    } solver_cases[] = {
       {"solver: bicgstab\npreconditioner: amg\n", SOLVER_BICGSTAB},
       {"solver: fgmres\npreconditioner: amg\n", SOLVER_FGMRES},
-      {"wrapper:\n  solver: bicgstab\n  preconditioner: fsai\nsolver: pcg\npreconditioner: amg\n",
+      {"wrapper:\n  solver: bicgstab\n  preconditioner: fsai\nsolver: "
+       "pcg\npreconditioner: amg\n",
        SOLVER_PCG},
    };
    for (size_t i = 0; i < sizeof(solver_cases) / sizeof(solver_cases[0]); i++)
@@ -291,26 +294,26 @@ test_InputArgsParse_precon_methods_variants_and_presets(void)
       ASSERT_NULL(
          parse_config("solver: gmres\npreconditioner:\n  preset: bad_precon_preset\n"));
       ASSERT_TRUE(hypredrv_ErrorCodeActive());
-      ASSERT_NULL(parse_config(
-         "solver: gmres\npreconditioner:\n  - preset: bad_precon_preset\n"));
+      ASSERT_NULL(
+         parse_config("solver: gmres\npreconditioner:\n  - preset: bad_precon_preset\n"));
       ASSERT_TRUE(hypredrv_ErrorCodeActive());
       hypredrv_PresetFreeUserPresets();
    }
 
    /* Variants: typed sequence under amg, root sequence with mixed types & preset */
-   args = parse_config(
-      "solver: pcg\npreconditioner:\n  amg:\n"
-      "    - print_level: 1\n      coarsening:\n        type: HMIS\n        strong_th: 0.25\n"
-      "    - print_level: 2\n      coarsening:\n        type: PMIS\n        strong_th: 0.5\n");
+   args = parse_config("solver: pcg\npreconditioner:\n  amg:\n"
+                       "    - print_level: 1\n      coarsening:\n        type: HMIS\n    "
+                       "    strong_th: 0.25\n"
+                       "    - print_level: 2\n      coarsening:\n        type: PMIS\n    "
+                       "    strong_th: 0.5\n");
    ASSERT_EQ(args->num_precon_variants, 2);
    ASSERT_EQ(args->precon_variants[0].amg.coarsening.type, 10);
    ASSERT_EQ(args->precon_variants[1].amg.coarsening.type, 8);
    hypredrv_InputArgsDestroy(&args);
 
-   args = parse_config(
-      "solver: pcg\npreconditioner:\n"
-      "  - preset: elasticity-2D\n"
-      "  - fsai:\n      print_level: 4\n");
+   args = parse_config("solver: pcg\npreconditioner:\n"
+                       "  - preset: elasticity-2D\n"
+                       "  - fsai:\n      print_level: 4\n");
    ASSERT_EQ(args->num_precon_variants, 2);
    ASSERT_EQ(args->precon_variants[0].method, PRECON_BOOMERAMG);
    ASSERT_EQ(args->precon_variants[0].amg.coarsening.num_functions, 2);
@@ -323,22 +326,23 @@ test_InputArgsParse_precon_methods_variants_and_presets(void)
 static void
 test_InputArgsParse_precon_reuse_and_mgr_options(void)
 {
-   /* Top-level reuse forms: frequency, linear_system_ids, alias, per_timestep, shorthands, adaptive */
-   input_args *args = parse_config(
-      "solver: pcg\npreconditioner:\n  amg:\n    print_level: 0\n  reuse:\n    frequency: 2\n");
+   /* Top-level reuse forms: frequency, linear_system_ids, alias, per_timestep,
+    * shorthands, adaptive */
+   input_args *args = parse_config("solver: pcg\npreconditioner:\n  amg:\n    "
+                                   "print_level: 0\n  reuse:\n    frequency: 2\n");
    ASSERT_EQ(args->precon_reuse.enabled, 1);
    ASSERT_EQ(args->precon_reuse.frequency, 2);
    ASSERT_NULL(args->precon_reuse.linear_system_ids);
    hypredrv_InputArgsDestroy(&args);
 
-   args = parse_config(
-      "solver: pcg\npreconditioner:\n  reuse:\n    linear_system_ids: [0, 3, 5]\n  amg:\n    print_level: 0\n");
+   args = parse_config("solver: pcg\npreconditioner:\n  reuse:\n    linear_system_ids: "
+                       "[0, 3, 5]\n  amg:\n    print_level: 0\n");
    ASSERT_EQ((int)args->precon_reuse.linear_system_ids->size, 3);
    ASSERT_EQ(args->precon_reuse.linear_system_ids->data[2], 5);
    hypredrv_InputArgsDestroy(&args);
 
-   args = parse_config(
-      "solver: pcg\npreconditioner:\n  reuse:\n    linear_solver_ids: [1, 2]\n  amg:\n    print_level: 0\n");
+   args = parse_config("solver: pcg\npreconditioner:\n  reuse:\n    linear_solver_ids: "
+                       "[1, 2]\n  amg:\n    print_level: 0\n");
    ASSERT_EQ((int)args->precon_reuse.linear_system_ids->size, 2);
    hypredrv_InputArgsDestroy(&args);
 
@@ -351,12 +355,14 @@ test_InputArgsParse_precon_reuse_and_mgr_options(void)
    ASSERT_STREQ(args->ls.timestep_filename, "timesteps.txt");
    hypredrv_InputArgsDestroy(&args);
 
-   args = parse_config("solver: pcg\npreconditioner:\n  reuse: 7\n  amg:\n    print_level: 0\n");
+   args = parse_config(
+      "solver: pcg\npreconditioner:\n  reuse: 7\n  amg:\n    print_level: 0\n");
    ASSERT_EQ(args->precon_reuse.frequency, 7);
    ASSERT_EQ((int)args->precon_reuse.policy, (int)PRECON_REUSE_POLICY_STATIC);
    hypredrv_InputArgsDestroy(&args);
 
-   args = parse_config("solver: pcg\npreconditioner:\n  reuse: adaptive\n  amg:\n    print_level: 0\n");
+   args = parse_config(
+      "solver: pcg\npreconditioner:\n  reuse: adaptive\n  amg:\n    print_level: 0\n");
    ASSERT_EQ((int)args->precon_reuse.policy, (int)PRECON_REUSE_POLICY_ADAPTIVE);
    hypredrv_InputArgsDestroy(&args);
 
@@ -377,11 +383,10 @@ test_InputArgsParse_precon_reuse_and_mgr_options(void)
    hypredrv_InputArgsDestroy(&args);
 
    /* MGR flat g_relaxation amg/ilu defaults + component reuse blocks & always alias */
-   args = parse_config(
-      "solver: gmres\npreconditioner:\n  mgr:\n    level:\n"
-      "      0:\n        f_dofs: [2]\n        g_relaxation: amg\n"
-      "      1:\n        f_dofs: [1]\n        g_relaxation: ilu\n"
-      "    coarsest_level: amg\n");
+   args = parse_config("solver: gmres\npreconditioner:\n  mgr:\n    level:\n"
+                       "      0:\n        f_dofs: [2]\n        g_relaxation: amg\n"
+                       "      1:\n        f_dofs: [1]\n        g_relaxation: ilu\n"
+                       "    coarsest_level: amg\n");
    ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.level[0].g_relaxation.type, 20);
    ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)->mgr.level[0].g_relaxation.amg.max_iter,
              1);
@@ -390,14 +395,17 @@ test_InputArgsParse_precon_reuse_and_mgr_options(void)
              1);
    hypredrv_InputArgsDestroy(&args);
 
-   args = parse_config(
-      "solver: gmres\npreconditioner:\n  mgr:\n    level:\n"
-      "      0:\n        f_dofs: [0]\n"
-      "        f_relaxation:\n          amg:\n            max_iter: 1\n          reuse:\n            frequency: 2\n"
-      "        g_relaxation:\n          ilu:\n            max_iter: 1\n          reuse: adaptive\n"
-      "      1:\n        f_dofs: [1]\n"
-      "        f_relaxation:\n          amg:\n            max_iter: 1\n          reuse: always\n"
-      "    coarsest_level:\n      amg:\n        max_iter: 1\n      reuse:\n        enabled: off\n");
+   args = parse_config("solver: gmres\npreconditioner:\n  mgr:\n    level:\n"
+                       "      0:\n        f_dofs: [0]\n"
+                       "        f_relaxation:\n          amg:\n            max_iter: 1\n "
+                       "         reuse:\n            frequency: 2\n"
+                       "        g_relaxation:\n          ilu:\n            max_iter: 1\n "
+                       "         reuse: adaptive\n"
+                       "      1:\n        f_dofs: [1]\n"
+                       "        f_relaxation:\n          amg:\n            max_iter: 1\n "
+                       "         reuse: always\n"
+                       "    coarsest_level:\n      amg:\n        max_iter: 1\n      "
+                       "reuse:\n        enabled: off\n");
    ASSERT_EQ(hypredrv_InputArgsActivePrecon(args)
                 ->mgr.level[0]
                 .f_relaxation.reuse.args.frequency,
@@ -467,29 +475,51 @@ test_InputArgsParse_validation_errors_table(void)
       {"solver: pcg\npreconditioner:\n  preset:\n", 0},
       {"solver: pcg\npreconditioner: totally_unknown\n", 0},
       {"solver: pcg\npreconditioner:\n  amg:\n    print_level: 0\n  orphan_key: 1\n", 0},
-      {"solver: pcg\npreconditioner:\n  reuse: not_valid\n  amg:\n    print_level: 0\n", 0},
-      {"solver: pcg\npreconditioner:\n  reuse:\n    frequency: 1\n    bad_key: 0\n  amg:\n    print_level: 0\n", 0},
-      {"solver: gmres\npreconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
+      {"solver: pcg\npreconditioner:\n  reuse: not_valid\n  amg:\n    print_level: 0\n",
+       0},
+      {"solver: pcg\npreconditioner:\n  reuse:\n    frequency: 1\n    bad_key: 0\n  "
+       "amg:\n    print_level: 0\n",
+       0},
+      {"solver: gmres\npreconditioner:\n  mgr:\n    level:\n      0:\n        f_dofs: "
+       "[0]\n"
        "        f_relaxation:\n          amg:\n            max_iter: 1\n"
-       "          reuse:\n            not_a_key: 0\n    coarsest_level: amg\n", 0},
-      {"solver: pcg\npreconditioner:\n  variants:\n    - amg:\n        print_level: 0\n      fsai:\n        print_level: 1\n", 0},
+       "          reuse:\n            not_a_key: 0\n    coarsest_level: amg\n",
+       0},
+      {"solver: pcg\npreconditioner:\n  variants:\n    - amg:\n        print_level: 0\n  "
+       "    fsai:\n        print_level: 1\n",
+       0},
       {"solver: pcg\nsolver: gmres\npreconditioner: amg\n", ERROR_EXTRA_KEY},
       {"solver: pcg\npreconditioner: amg\npreconditioner: fsai\n", ERROR_EXTRA_KEY},
-      {"general:\n  name: a\ngeneral:\n  name: b\nsolver: pcg\npreconditioner: amg\n", ERROR_EXTRA_KEY},
-      {"linear_system: bad\n  matrix_filename: m.bin\nsolver: pcg\npreconditioner: amg\n", ERROR_UNEXPECTED_VAL},
+      {"general:\n  name: a\ngeneral:\n  name: b\nsolver: pcg\npreconditioner: amg\n",
+       ERROR_EXTRA_KEY},
+      {"linear_system: bad\n  matrix_filename: m.bin\nsolver: pcg\npreconditioner: amg\n",
+       ERROR_UNEXPECTED_VAL},
       {"solver:\npreconditioner: amg\n", ERROR_MISSING_SOLVER},
-      {"solver:\n  pcg:\n    max_iter: 10\n  gmres:\n    max_iter: 20\npreconditioner: amg\n", ERROR_EXTRA_KEY},
+      {"solver:\n  pcg:\n    max_iter: 10\n  gmres:\n    max_iter: 20\npreconditioner: "
+       "amg\n",
+       ERROR_EXTRA_KEY},
       {"solver: pcg\npreconditioner:\n  -\n  - amg:\n      print_level: 0\n", 0},
       {"solver: pcg\npreconditioner:\n", ERROR_MISSING_PRECON},
-      {"solver: pcg\npreconditioner:\n  amg:\n    print_level: 0\n  fsai:\n    print_level: 0\n", ERROR_EXTRA_KEY},
+      {"solver: pcg\npreconditioner:\n  amg:\n    print_level: 0\n  fsai:\n    "
+       "print_level: 0\n",
+       ERROR_EXTRA_KEY},
       {"solver: pcg\npreconditioner:\n  variants: 1\n", 0},
-      {"solver: pcg\npreconditioner:\n  - not_a_real_precon_type:\n      print_level: 0\n", 0},
+      {"solver: pcg\npreconditioner:\n  - not_a_real_precon_type:\n      print_level: "
+       "0\n",
+       0},
       {"solver: pcg\npreconditioner:\n  - preset: __no_such__\n", 0},
-      {"solver:\n  scaling:\n    enabled: 1\npreconditioner: amg\n", ERROR_MISSING_SOLVER},
-      {"solver:\n  gmres:\n    max_iter: 2\n  scaling:\n    enabled: 1\n  pcg:\n    max_iter: 3\npreconditioner: amg\n", ERROR_EXTRA_KEY},
-      {"solver:\n  unknown_solver:\n    max_iter: 2\n  scaling:\n    enabled: 1\npreconditioner: amg\n", ERROR_INVALID_KEY},
+      {"solver:\n  scaling:\n    enabled: 1\npreconditioner: amg\n",
+       ERROR_MISSING_SOLVER},
+      {"solver:\n  gmres:\n    max_iter: 2\n  scaling:\n    enabled: 1\n  pcg:\n    "
+       "max_iter: 3\npreconditioner: amg\n",
+       ERROR_EXTRA_KEY},
+      {"solver:\n  unknown_solver:\n    max_iter: 2\n  scaling:\n    enabled: "
+       "1\npreconditioner: amg\n",
+       ERROR_INVALID_KEY},
       {"solver: gmres\npreconditioner:\n  reuse: 2\n", ERROR_MISSING_PRECON},
-      {"solver: gmres\npreconditioner:\n  amg:\n    max_iter: 1\n  reuse: 2\n  ilu: bj-ilut\n", ERROR_EXTRA_KEY},
+      {"solver: gmres\npreconditioner:\n  amg:\n    max_iter: 1\n  reuse: 2\n  ilu: "
+       "bj-ilut\n",
+       ERROR_EXTRA_KEY},
    };
    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
    {
@@ -510,11 +540,17 @@ test_InputArgsParse_validation_errors_table(void)
       {"general:\n  dev_pool_size: %s\n", "-1"},
       {"general:\n  uvm_pool_size: %s\n", "1e308"},
       {"general:\n  pinned_pool_size: %s\n", "nan"},
-      {"solver:\n  scaling:\n    custom_values: [1, %s]\n  pcg:\n    max_iter: 10\n", "nan"},
+      {"solver:\n  scaling:\n    custom_values: [1, %s]\n  pcg:\n    max_iter: 10\n",
+       "nan"},
       {"preconditioner:\n  reuse:\n    frequency: %s\n  amg:\n    max_iter: 1\n", "2x"},
-      {"preconditioner:\n  reuse:\n    frequency: %s\n  amg:\n    max_iter: 1\n", "2147483648"},
-      {"preconditioner:\n  reuse:\n    type: adaptive\n    adaptive:\n      positive_floor: %s\n  amg:\n    max_iter: 1\n", "nan"},
-      {"linear_system:\n  print_system:\n    type: iterations_over\n    stage: apply\n    threshold: %s\n", "nan"},
+      {"preconditioner:\n  reuse:\n    frequency: %s\n  amg:\n    max_iter: 1\n",
+       "2147483648"},
+      {"preconditioner:\n  reuse:\n    type: adaptive\n    adaptive:\n      "
+       "positive_floor: %s\n  amg:\n    max_iter: 1\n",
+       "nan"},
+      {"linear_system:\n  print_system:\n    type: iterations_over\n    stage: apply\n   "
+       " threshold: %s\n",
+       "nan"},
       {"linear_system:\n  dof_labels:\n    p: %s\n", "2x"},
       {"linear_system:\n  dof_labels: {p: %s}\n", "2147483648"},
    };
@@ -523,7 +559,8 @@ test_InputArgsParse_validation_errors_table(void)
       for (int invalid = 0; invalid <= 1; invalid++)
       {
          char cfg[512];
-         snprintf(cfg, sizeof(cfg), num_cases[i].format, invalid ? num_cases[i].invalid : "2");
+         snprintf(cfg, sizeof(cfg), num_cases[i].format,
+                  invalid ? num_cases[i].invalid : "2");
          if (!strstr(cfg, "preconditioner:")) strcat(cfg, "preconditioner: amg\n");
          input_args *args = parse_config(cfg);
          if (invalid)
@@ -605,9 +642,12 @@ test_InputArgsParsePrecon_partial_variants_cleanup_and_retry(void)
              0);
    const char *formats[] = {
       "preconditioner:\n  - preset: cleanup_mgr\n  - mgr:\n      level:\n        0:\n"
-      "          f_dofs: [0]\n          f_relaxation:\n            gmres:\n              max_iter: %s\n",
-      "preconditioner:\n  variants:\n    - preset: cleanup_mgr\n    - mgr:\n        level:\n          0:\n"
-      "            f_dofs: [0]\n            f_relaxation:\n              gmres:\n                max_iter: %s\n",
+      "          f_dofs: [0]\n          f_relaxation:\n            gmres:\n              "
+      "max_iter: %s\n",
+      "preconditioner:\n  variants:\n    - preset: cleanup_mgr\n    - mgr:\n        "
+      "level:\n          0:\n"
+      "            f_dofs: [0]\n            f_relaxation:\n              gmres:\n        "
+      "        max_iter: %s\n",
       "preconditioner:\n  mgr:\n    - level:\n        0:\n          f_dofs: [0]\n"
       "          f_relaxation:\n            gmres:\n              max_iter: 2\n"
       "    - level:\n        0:\n          f_dofs: [0]\n"
@@ -647,13 +687,27 @@ test_InputArgsParsePrecon_partial_variants_cleanup_and_retry(void)
 static void
 test_InputArgsParse_cli_files_overrides_and_scaling_guards(void)
 {
-   /* CLI overrides on inline YAML, yaml-suffix override value, and inline yaml with .yaml suffix */
+   /* CLI overrides on inline YAML, yaml-suffix override value, and inline yaml with .yaml
+    * suffix */
    char *overrides[] = {
-      "--solver:pcg:max_iter", "50", "--preconditioner:amg:print_level", "2",
-      "--general:statistics", "off", "--general:use_vendor_spgemm", "on",
-      "--general:use_vendor_spmv", "on", "--general:use_vendor_sptrans", "on",
-      "--general:statistics_filename", "stats_cli.out", "--general:device_lazy_init", "off",
-      "--general:name", "run.yml",
+      "--solver:pcg:max_iter",
+      "50",
+      "--preconditioner:amg:print_level",
+      "2",
+      "--general:statistics",
+      "off",
+      "--general:use_vendor_spgemm",
+      "on",
+      "--general:use_vendor_spmv",
+      "on",
+      "--general:use_vendor_sptrans",
+      "on",
+      "--general:statistics_filename",
+      "stats_cli.out",
+      "--general:device_lazy_init",
+      "off",
+      "--general:name",
+      "run.yml",
    };
    input_args *args = parse_config_with_overrides(
       "solver: gmres\npreconditioner:\n  amg:\n    print_level: 0\n", 18, overrides);
@@ -671,7 +725,8 @@ test_InputArgsParse_cli_files_overrides_and_scaling_guards(void)
    ASSERT_STREQ(args->general.statistics_filename, "report.yaml");
    hypredrv_InputArgsDestroy(&args);
 
-   /* File-based driver mode, legacy mode, nodash overrides, stop at -i, subdir include, parent-relative */
+   /* File-based driver mode, legacy mode, nodash overrides, stop at -i, subdir include,
+    * parent-relative */
    char dir[256], subdir[288], outer[288], inner[288], mgr_file[288], bad_file[288],
       miss_inc[288], unsafe[PATH_MAX], missing[PATH_MAX];
    test_scratch_path(dir, sizeof(dir), "hypred_args_files");
@@ -707,14 +762,15 @@ test_InputArgsParse_cli_files_overrides_and_scaling_guards(void)
    fprintf(fp, "solver: pcg\n");
    fclose(fp);
 
-   /* Include from subdir, legacy overrides, driver -i + --args nodash, driver -a before -i */
+   /* Include from subdir, legacy overrides, driver -i + --args nodash, driver -a before
+    * -i */
    char *a_inc[]  = {outer};
    char *a_leg[]  = {inner, "--solver:pcg:max_iter", "100"};
-   char *a_drv1[] = {"hypredrive-cli", "-i", mgr_file, "--args",
-                     "preconditioner:mgr:print_level", "1"};
+   char *a_drv1[] = {
+      "hypredrive-cli", "-i", mgr_file, "--args", "preconditioner:mgr:print_level", "1"};
    char *a_drv2[] = {"hypredrive", "-a", "--general:device_lazy_init", "on", "-i", inner};
-   char *a_drv3[] = {"hypredrive", "-i", inner, "--args",
-                     "--preconditioner:amg:print_level", "2"};
+   char *a_drv3[] = {
+      "hypredrive", "-i", inner, "--args", "--preconditioner:amg:print_level", "2"};
 
    hypredrv_ErrorStateReset();
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 1, a_inc, &args, NULL);
@@ -799,7 +855,8 @@ test_InputArgsParse_cli_files_overrides_and_scaling_guards(void)
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, true, 1, a_obj_bad, &args, "obj");
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    hypredrv_ErrorStateReset();
-   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 1, a_obj_dup, &args, "obj");
+   hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, false, 1, a_obj_dup, &args,
+                                         "obj");
    ASSERT_TRUE((hypredrv_ErrorCodeGet() & ERROR_EXTRA_KEY) != 0);
 
    unlink(outer);
@@ -902,12 +959,12 @@ test_mpi_public_config_replacement_preserves_live_state(void)
                   "general:\n  exec_policy: device\nsolver: pcg\npreconditioner:\n"
                   "  amg:\n    interpolation:\n      prolongation_type: standard\n");
 #endif
-      PreconReuseState *history       = obj->precon_reuse_state;
-      size_t            history_count = test_reuse_decision(obj->precon_reuse_state, 0).age;
-      bool              invalid_vec   = failure == 2 && rank == 1;
-      ASSERT_NE(HYPREDRV_InputArgsParse(invalid_vec ? 0 : 1, invalid_vec ? NULL : argv,
-                                        obj),
-                ERROR_NONE);
+      PreconReuseState *history = obj->precon_reuse_state;
+      size_t history_count      = test_reuse_decision(obj->precon_reuse_state, 0).age;
+      bool   invalid_vec        = failure == 2 && rank == 1;
+      ASSERT_NE(
+         HYPREDRV_InputArgsParse(invalid_vec ? 0 : 1, invalid_vec ? NULL : argv, obj),
+         ERROR_NONE);
       ASSERT_PTR_EQ(obj->iargs, original_args);
       ASSERT_PTR_EQ(obj->solver, original_solver);
       ASSERT_PTR_EQ(obj->precon, original_precon);
@@ -1059,7 +1116,7 @@ test_mpi_preset_and_variant_changes_are_collective(void)
       for (int failure = 0; failure < num_cases; failure++)
       {
          PreconReuseState *history = obj->precon_reuse_state;
-         size_t history_count      = test_reuse_decision(obj->precon_reuse_state, 0).age;
+         size_t   history_count    = test_reuse_decision(obj->precon_reuse_state, 0).age;
          uint32_t code;
          if (failure < 3)
          {
@@ -1072,7 +1129,9 @@ test_mpi_preset_and_variant_changes_are_collective(void)
             const char *name = "pcg";
             if (failure == 6) name = "mpi-mixed-solver";
             else if (rank == 1)
-               name = failure == 3 ? NULL : failure == 4 ? "missing-mpi-solver" : "mpi-bad-solver";
+               name = failure == 3   ? NULL
+                      : failure == 4 ? "missing-mpi-solver"
+                                     : "mpi-bad-solver";
             code = HYPREDRV_InputArgsSetSolverPreset(obj, name);
          }
          else if (failure < 11)
@@ -1081,7 +1140,9 @@ test_mpi_preset_and_variant_changes_are_collective(void)
                failure == 8 && !locations[p] ? "mpi-owned-precon" : "poisson";
             if (failure == 10) name = "mpi-mixed-precon";
             else if (rank == 1)
-               name = failure == 7 ? NULL : failure == 8 ? "missing-mpi-precon" : "mpi-bad-precon";
+               name = failure == 7   ? NULL
+                      : failure == 8 ? "missing-mpi-precon"
+                                     : "mpi-bad-precon";
             code = HYPREDRV_InputArgsSetPreconPreset(obj, name);
          }
          else if (failure == 11)

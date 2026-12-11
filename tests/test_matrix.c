@@ -250,28 +250,27 @@ test_IJMatrixReadMultipartBinary_header_and_path_errors(void)
 static void
 test_IJMatrixReadMultipartBinary_truncated_and_invalid_entries(void)
 {
-   /* Truncated payloads: host (rows, cols, float vals, double vals) + device u32 (rows, cols) */
+   /* Truncated payloads: host (rows, cols, float vals, double vals) + device u32 (rows,
+    * cols) */
    for (int stage = 0; stage < 6; stage++)
    {
       FILE *fp = fopen("test_matrix_trunc.00000.bin", "wb");
       ASSERT_NOT_NULL(fp);
       uint64_t header[11] = {0};
       bool     is_dev     = (stage >= 4);
-      header[1] = (uint64_t)(is_dev ? sizeof(uint32_t) : sizeof(HYPRE_BigInt));
-      header[2] = (uint64_t)(stage == 2 ? sizeof(float) : sizeof(double));
-      header[5] = 1;
-      header[6] = 2;
+      header[1]           = (uint64_t)(is_dev ? sizeof(uint32_t) : sizeof(HYPRE_BigInt));
+      header[2]           = (uint64_t)(stage == 2 ? sizeof(float) : sizeof(double));
+      header[5]           = 1;
+      header[6]           = 2;
       ASSERT_EQ_SIZE(fwrite(header, sizeof(uint64_t), 11, fp), 11u);
       if (!is_dev)
       {
          HYPRE_BigInt z[2] = {0, 0};
-         if (stage == 0)
-            fwrite(z, sizeof(HYPRE_BigInt), 1, fp);
+         if (stage == 0) fwrite(z, sizeof(HYPRE_BigInt), 1, fp);
          else
          {
             fwrite(z, sizeof(HYPRE_BigInt), 2, fp);
-            if (stage == 1)
-               fwrite(z, sizeof(HYPRE_BigInt), 1, fp);
+            if (stage == 1) fwrite(z, sizeof(HYPRE_BigInt), 1, fp);
             else
             {
                fwrite(z, sizeof(HYPRE_BigInt), 2, fp);
@@ -291,8 +290,7 @@ test_IJMatrixReadMultipartBinary_truncated_and_invalid_entries(void)
       else
       {
          uint32_t z32[2] = {0, 0};
-         if (stage == 4)
-            fwrite(z32, sizeof(uint32_t), 1, fp);
+         if (stage == 4) fwrite(z32, sizeof(uint32_t), 1, fp);
          else
          {
             fwrite(z32, sizeof(uint32_t), 2, fp);
@@ -323,7 +321,7 @@ test_IJMatrixReadMultipartBinary_truncated_and_invalid_entries(void)
    assert_matrix_read_rejects("test_matrix_u64ovf");
 
    /* Non-finite float and double coefficients */
-   HYPRE_BigInt z[1] = {0};
+   HYPRE_BigInt z[1]    = {0};
    const float  fnan[1] = {NAN};
    const double dinf[1] = {INFINITY};
    create_matrix_part_typed("test_matrix_nan", 0, 0, 0, 1, z, sizeof(HYPRE_BigInt), z,
@@ -353,18 +351,24 @@ load_matrix_source_fixture(void *ctx, uint32_t p, int want,
    part->value_size        = sizeof(double);
    part->label             = "memory matrix part";
    if (fixture->fail_want == want) return 0;
-   if (fixture->invalid_metadata == 1)
-      part->nnz = UINT64_MAX;
-   else if (fixture->invalid_metadata == 2)
-      part->nrows = UINT64_MAX;
+   if (fixture->invalid_metadata == 1) part->nnz = UINT64_MAX;
+   else if (fixture->invalid_metadata == 2) part->nrows = UINT64_MAX;
    if (want && (!fixture->change_on_values || (want & HYPREDRV_PART_VALUES)))
    {
       switch (fixture->changed_field)
       {
-         case 1: part->nnz++; break;
-         case 2: part->nrows++; break;
-         case 3: part->index_size = part->index_size == 4 ? 8 : 4; break;
-         case 4: part->value_size = sizeof(float); break;
+         case 1:
+            part->nnz++;
+            break;
+         case 2:
+            part->nrows++;
+            break;
+         case 3:
+            part->index_size = part->index_size == 4 ? 8 : 4;
+            break;
+         case 4:
+            part->value_size = sizeof(float);
+            break;
       }
    }
    if (want & HYPREDRV_PART_INDICES)
@@ -430,8 +434,8 @@ test_matrix_source_parts_and_communicator(void)
    }
 
    /* Valid build across memory locations + IJMatrixComm checks */
-   fixture.fail_want = -1;
-   source.nparts     = 2;
+   fixture.fail_want            = -1;
+   source.nparts                = 2;
    HYPRE_BigInt         rows[2] = {0, 1}, cols[2] = {0, 1};
    HYPRE_Int            ncols[2]    = {1, 1};
    HYPRE_Complex        vals[2]     = {0};

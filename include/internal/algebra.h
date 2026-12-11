@@ -11,6 +11,7 @@
 #include <mpi.h>
 #include <stdbool.h>
 #include "HYPRE.h"
+#include "HYPRE_krylov.h"
 #include "internal/compatibility.h"
 #include "internal/containers.h"
 

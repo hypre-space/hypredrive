@@ -14,8 +14,7 @@
 
 #include "logging.h"
 
-__attribute__((constructor))
-static void
+__attribute__((constructor)) static void
 hypredrv_tests_coverage_log_init(void)
 {
    /* Enable verbose logging for coverage; tests may still override via

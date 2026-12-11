@@ -1863,17 +1863,20 @@ test_precon_operator_preflight_is_collective(void)
             hypredrv_Solver *solver = NULL;
             if (path == 0)
             {
-               hypredrv_PreconSetup(precon, hypredrv_MatrixSlotIJ(&obj->mat_A));
+               hypredrv_PreconSetup(
+                  precon, (HYPRE_Matrix)(hypredrv_MatrixSlotIJ(&obj->mat_A)), NULL, NULL);
             }
             else
             {
                solver_args solver_args;
                hypredrv_SolverArgsSetDefaultsForMethod(solvers[path - 1], &solver_args);
-               hypredrv_SolverCreate(MPI_COMM_WORLD, &solver_args, &solver);
+               hypredrv_SolverCreate(MPI_COMM_WORLD, HYPREDRV_INTERFACE_IJ, &solver_args,
+                                     &solver);
                hypredrv_SolverSetupWithReuse(
-                  solver, precon, hypredrv_MatrixSlotIJ(&obj->mat_A),
-                  hypredrv_VectorSlotIJ(&obj->vec_b), hypredrv_VectorSlotIJ(&obj->vec_x),
-                  NULL, NULL, 0);
+                  solver, precon, (HYPRE_Matrix)(hypredrv_MatrixSlotIJ(&obj->mat_A)),
+                  (HYPRE_Matrix)(hypredrv_MatrixSlotIJ(&obj->mat_A)),
+                  (HYPRE_Vector)(hypredrv_VectorSlotIJ(&obj->vec_b)),
+                  (HYPRE_Vector)(hypredrv_VectorSlotIJ(&obj->vec_x)), NULL, NULL, 0);
             }
             uint32_t code = hypredrv_ErrorCodeGet(), low = 0, high = 0;
             MPI_Allreduce(&code, &low, 1, MPI_UINT32_T, MPI_MIN, MPI_COMM_WORLD);

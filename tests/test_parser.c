@@ -43,7 +43,7 @@ pick_value(StrIntMapArray map)
 }
 
 static void
-populate_flat_schema(YAMLnode *parent, StrArray keys,
+populate_flat_schema(YAMLnode *parent, StrArray                    keys,
                      StrIntMapArray (*get_vals)(const char *), int level)
 {
    for (size_t i = 0; i < keys.size; i++)
@@ -80,7 +80,7 @@ populate_amg(YAMLnode *parent, int level)
       }
       else if (!strcmp(key, "relaxation"))
       {
-         YAMLnode *rlx  = add_child(parent, key, "", level);
+         YAMLnode *rlx   = add_child(parent, key, "", level);
          StrArray  rkeys = hypredrv_AMGrlxGetValidKeys();
          for (size_t j = 0; j < rkeys.size; j++)
          {
@@ -96,7 +96,7 @@ populate_amg(YAMLnode *parent, int level)
       }
       else if (!strcmp(key, "smoother"))
       {
-         YAMLnode *smt  = add_child(parent, key, "", level);
+         YAMLnode *smt   = add_child(parent, key, "", level);
          StrArray  skeys = hypredrv_AMGsmtGetValidKeys();
          for (size_t j = 0; j < skeys.size; j++)
          {
@@ -137,7 +137,7 @@ test_exhaustive_solver_ilu_fsai_and_amg_parsers(void)
    /* Exhaustive solver parsers + empty body */
    const struct
    {
-      solver_t method;
+      solver_t    method;
       const char *name;
       StrArray (*get_keys)(void);
       StrIntMapArray (*get_values)(const char *);
@@ -152,7 +152,7 @@ test_exhaustive_solver_ilu_fsai_and_amg_parsers(void)
    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
    {
       solver_args args;
-      YAMLnode   *body   = hypredrv_YAMLnodeCreate(methods[i].name, "", 0);
+      YAMLnode   *body = hypredrv_YAMLnodeCreate(methods[i].name, "", 0);
       populate_flat_schema(body, methods[i].get_keys(), methods[i].get_values, 1);
       hypredrv_ErrorCodeResetAll();
       ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&args, body, NULL));
@@ -252,7 +252,8 @@ test_exhaustive_solver_ilu_fsai_and_amg_parsers(void)
 static void
 test_mgr_parser_levels_relaxations_and_guards(void)
 {
-   /* Exhaustive MGR parser: scalars, nested F/G Krylov, ILU, matched_q/backsolve, OOB level */
+   /* Exhaustive MGR parser: scalars, nested F/G Krylov, ILU, matched_q/backsolve, OOB
+    * level */
    MGR_args args;
    hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args);
    YAMLnode *mgr = hypredrv_YAMLnodeCreate("mgr", "", 0);
@@ -311,7 +312,8 @@ test_mgr_parser_levels_relaxations_and_guards(void)
    hypredrv_YAMLnodeDestroy(mgr);
    hypredrv_MGRDestroyNestedSolverArgs(&args);
 
-   /* Explicit `type:` defaults, F-relax ILU nested block, flat scalars, matched_q=afsai */
+   /* Explicit `type:` defaults, F-relax ILU nested block, flat scalars, matched_q=afsai
+    */
    hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args);
    mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
    levels = add_child(mgr, "level", "", 1);
@@ -344,8 +346,8 @@ test_mgr_parser_levels_relaxations_and_guards(void)
 
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
    hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args);
-   mgr    = hypredrv_YAMLnodeCreate("mgr", "", 0);
-   lvl0   = add_child(add_child(mgr, "level", "", 1), "0", "", 2);
+   mgr  = hypredrv_YAMLnodeCreate("mgr", "", 0);
+   lvl0 = add_child(add_child(mgr, "level", "", 1), "0", "", 2);
    add_child(lvl0, "f_dofs", "[0]", 3);
    YAMLnode *fs = add_child(add_child(lvl0, "f_relaxation", "", 3), "schwarz", "", 4);
    add_child(fs, "variant", "ras-iluk", 5);
@@ -381,12 +383,9 @@ test_mgr_parser_levels_relaxations_and_guards(void)
    hypredrv_FieldDefaults(&hypredrv_MGRclsSchema, &cargs);
    hypredrv_FieldDefaults(&hypredrv_MGRfrlxSchema, &fargs);
    hypredrv_FieldDefaults(&hypredrv_MGRgrlxSchema, &gargs);
-   exercise_component_flat(&hypredrv_MGRclsSchema,
-                           &cargs, "ilu", "ilu");
-   exercise_component_flat(&hypredrv_MGRfrlxSchema,
-                           &fargs, "ilu", "ilu");
-   exercise_component_flat(&hypredrv_MGRgrlxSchema,
-                           &gargs, "ilu", "ilu");
+   exercise_component_flat(&hypredrv_MGRclsSchema, &cargs, "ilu", "ilu");
+   exercise_component_flat(&hypredrv_MGRfrlxSchema, &fargs, "ilu", "ilu");
+   exercise_component_flat(&hypredrv_MGRgrlxSchema, &gargs, "ilu", "ilu");
 
    YAMLnode *fp = hypredrv_YAMLnodeCreate("f_relaxation", "", 0);
    add_child(fp, "amg", "", 1);
@@ -457,10 +456,8 @@ test_mgr_f_dofs_and_scalar_level_validation(void)
       hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args);
       mgr = hypredrv_YAMLnodeCreate("mgr", "", 0);
       l0  = add_child(add_child(mgr, "level", "", 1), "0", "", 2);
-      if (mode == 2)
-         add_child(add_child(l0, "f_dofs", "", 3), "-", "v_x", 4);
-      else
-         add_child(l0, "f_dofs", mode == 0 ? "[unknown_lbl]" : "[v_x]", 3);
+      if (mode == 2) add_child(add_child(l0, "f_dofs", "", 3), "-", "v_x", 4);
+      else add_child(l0, "f_dofs", mode == 0 ? "[unknown_lbl]" : "[v_x]", 3);
       add_child(mgr, "coarsest_level", "amg", 1);
       hypredrv_ErrorCodeResetAll();
       hypredrv_FieldParse(&hypredrv_MGRSchema, &args, mgr, NULL);
@@ -478,7 +475,8 @@ test_nested_krylov_parser_and_error_recovery(void)
 {
    NestedKrylov_args args;
 
-   /* Error cases: bad scalar precon, empty block precon, extra key, unknown precon, unknown solver */
+   /* Error cases: bad scalar precon, empty block precon, extra key, unknown precon,
+    * unknown solver */
    hypredrv_NestedKrylovSetDefaultArgs(&args);
    YAMLnode *s = hypredrv_YAMLnodeCreate("gmres", "", 0);
    add_child(s, "max_iter", "2", 1);
@@ -505,8 +503,8 @@ test_nested_krylov_parser_and_error_recovery(void)
    ASSERT_EQ(extra->valid, YAML_NODE_INVALID_KEY);
    hypredrv_YAMLnodeDestroy(s);
 
-   s = hypredrv_YAMLnodeCreate("gmres", "", 0);
-   p = add_child(s, "preconditioner", "", 1);
+   s             = hypredrv_YAMLnodeCreate("gmres", "", 0);
+   p             = add_child(s, "preconditioner", "", 1);
    YAMLnode *bad = add_child(p, "not_a_precon", "", 2);
    hypredrv_ErrorStateReset();
    hypredrv_NestedKrylovSetArgsFromYAML(&args, s);
@@ -523,7 +521,8 @@ test_nested_krylov_parser_and_error_recovery(void)
    hypredrv_NestedKrylovSetDefaultArgs(NULL);
    hypredrv_NestedKrylovSetArgsFromYAML(&args, NULL);
 
-   /* Solver switch (pcg, fgmres, bicgstab) + scalar amg/mgr + precon-first detach/restore */
+   /* Solver switch (pcg, fgmres, bicgstab) + scalar amg/mgr + precon-first detach/restore
+    */
    const struct
    {
       const char *name;
@@ -531,10 +530,8 @@ test_nested_krylov_parser_and_error_recovery(void)
       const char *precon;
       bool        precon_first;
    } ok_cases[] = {
-      {"pcg", SOLVER_PCG, NULL, false},
-      {"bicgstab", SOLVER_BICGSTAB, NULL, false},
-      {"gmres", SOLVER_GMRES, "amg", true},
-      {"gmres", SOLVER_GMRES, "mgr", false},
+      {"pcg", SOLVER_PCG, NULL, false},       {"bicgstab", SOLVER_BICGSTAB, NULL, false},
+      {"gmres", SOLVER_GMRES, "amg", true},   {"gmres", SOLVER_GMRES, "mgr", false},
       {"fgmres", SOLVER_FGMRES, NULL, false},
    };
    for (size_t i = 0; i < sizeof(ok_cases) / sizeof(ok_cases[0]); i++)
@@ -653,8 +650,8 @@ test_mgr_nested_yaml_fixtures_and_blocks(void)
    char        yaml_path[4096];
    input_args *iargs = NULL;
 
-   snprintf(yaml_path, sizeof(yaml_path),
-            "%s/tests/fixtures/ex3-mgr_Frelax_gmres.yml", HYPREDRIVE_SOURCE_DIR);
+   snprintf(yaml_path, sizeof(yaml_path), "%s/tests/fixtures/ex3-mgr_Frelax_gmres.yml",
+            HYPREDRIVE_SOURCE_DIR);
    char *argv1[] = {yaml_path};
    hypredrv_ErrorStateReset();
    hypredrv_InputArgsParseWithObjectName(MPI_COMM_SELF, true, 1, argv1, &iargs, NULL);
@@ -694,11 +691,11 @@ test_mgr_nested_yaml_fixtures_and_blocks(void)
              0);
    hypredrv_InputArgsDestroy(&iargs);
 
-   iargs = parse_full_config(
-      "linear_system:\n  dof_labels: {V_X: 0, v_y: 1, p: 2}\n"
-      "solver: gmres\npreconditioner:\n  mgr:\n    level:\n"
-      "      0: { f_dofs: [V_X, v_y], prolongation_type: jacobi }\n"
-      "      1: { f_dofs: [2] }\n    coarsest_level: amg\n");
+   iargs =
+      parse_full_config("linear_system:\n  dof_labels: {V_X: 0, v_y: 1, p: 2}\n"
+                        "solver: gmres\npreconditioner:\n  mgr:\n    level:\n"
+                        "      0: { f_dofs: [V_X, v_y], prolongation_type: jacobi }\n"
+                        "      1: { f_dofs: [2] }\n    coarsest_level: amg\n");
    ASSERT_NOT_NULL(iargs);
    ASSERT_EQ(hypredrv_DofLabelMapLookup(iargs->ls.dof_labels, "v_x"), 0);
    ASSERT_EQ(hypredrv_DofLabelMapLookup(iargs->ls.dof_labels, "V_X"), -1);
@@ -1040,8 +1037,7 @@ test_mumps_native_control_maps(void)
       YAMLnode *map    = add_child(parent, cases[i].map, "", 1);
       add_child(map, cases[i].key, cases[i].value, 2);
       hypredrv_ErrorStateReset();
-      ASSERT_EQ(hypredrv_SolverSetArgsFromYAML(&args, parent, NULL),
-                cases[i].accepted);
+      ASSERT_EQ(hypredrv_SolverSetArgsFromYAML(&args, parent, NULL), cases[i].accepted);
       hypredrv_YAMLnodeDestroy(parent);
    }
 
@@ -1113,8 +1109,7 @@ test_mumps_native_path_limits(void)
          YAMLnode *node = hypredrv_YAMLnodeCreate("mumps", "", 0);
          add_child(node, keys[i], path, 1);
          hypredrv_ErrorStateReset();
-         ASSERT_EQ(hypredrv_SolverSetArgsFromYAML(&args, node, NULL),
-                   len < sizes[i]);
+         ASSERT_EQ(hypredrv_SolverSetArgsFromYAML(&args, node, NULL), len < sizes[i]);
          hypredrv_YAMLnodeDestroy(node);
       }
       free(path);
@@ -1173,8 +1168,8 @@ test_mgr_direct_solver_component_paths(void)
    const char *methods[] = {"dsuperlu", "mumps"};
    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
    {
-      bool available = (i == 0) ? hypredrv_DSuperLUBackend.available
-                                : hypredrv_MUMPSBackend.available;
+      bool available =
+         (i == 0) ? hypredrv_DSuperLUBackend.available : hypredrv_MUMPSBackend.available;
       MGR_args args;
       hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args);
       YAMLnode *parent = hypredrv_YAMLnodeCreate("coarsest_level", "", 0);

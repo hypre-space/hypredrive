@@ -48,7 +48,8 @@ parse_solver_yaml_fields(const char *name, solver_t expected_method,
    YAMLnode *parent = hypredrv_YAMLnodeCreate(name, "", 0);
    for (size_t i = 0; i < nupdates; i++)
    {
-      hypredrv_YAMLnodeAddChild(parent, make_scalar_node(updates[i].key, updates[i].value));
+      hypredrv_YAMLnodeAddChild(parent,
+                                make_scalar_node(updates[i].key, updates[i].value));
    }
 
    hypredrv_ErrorCodeResetAll();
@@ -179,10 +180,12 @@ test_solver_method_args_and_schema(void)
 
    /* GMRES */
    static const keyval_pair gmres_updates[] = {
-      {"min_iter", "2"},       {"max_iter", "75"},          {"stop_crit", "1"},
-      {"skip_real_res_check", "1"}, {"krylov_dim", "40"},   {"rel_change", "1"},
-      {"logging", "0"},        {"print_level", "3"},        {"relative_tol", "1.0e-7"},
-      {"absolute_tol", "0.5"}, {"conv_fac_tol", "0.25"},
+      {"min_iter", "2"},          {"max_iter", "75"},
+      {"stop_crit", "1"},         {"skip_real_res_check", "1"},
+      {"krylov_dim", "40"},       {"rel_change", "1"},
+      {"logging", "0"},           {"print_level", "3"},
+      {"relative_tol", "1.0e-7"}, {"absolute_tol", "0.5"},
+      {"conv_fac_tol", "0.25"},
    };
    parse_solver_yaml_fields("gmres", SOLVER_GMRES, gmres_updates,
                             sizeof(gmres_updates) / sizeof(gmres_updates[0]), &args);
@@ -204,17 +207,17 @@ test_solver_method_args_and_schema(void)
       ASSERT_TRUE(hypredrv_StrArrayEntryExists(gmres_keys, gmres_updates[i].key));
    ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(
       hypredrv_GMRESGetValidValues("skip_real_res_check"), "on", NULL));
-   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(
-      hypredrv_GMRESGetValidValues("rel_change"), "off", NULL));
+   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(hypredrv_GMRESGetValidValues("rel_change"),
+                                             "off", NULL));
    ASSERT_EQ(hypredrv_GMRESGetValidValues("unknown_key").size, 0);
    ASSERT_EQ(hypredrv_GMRESGetValidValues("max_iter").size, 0);
 
    /* PCG */
    static const keyval_pair pcg_updates[] = {
-      {"max_iter", "150"},     {"two_norm", "0"},         {"stop_crit", "1"},
-      {"rel_change", "1"},     {"print_level", "2"},      {"recompute_res", "1"},
-      {"relative_tol", "9.0e-8"}, {"absolute_tol", "0.75"},
-      {"residual_tol", "0.33"}, {"conv_fac_tol", "0.12"},
+      {"max_iter", "150"},        {"two_norm", "0"},        {"stop_crit", "1"},
+      {"rel_change", "1"},        {"print_level", "2"},     {"recompute_res", "1"},
+      {"relative_tol", "9.0e-8"}, {"absolute_tol", "0.75"}, {"residual_tol", "0.33"},
+      {"conv_fac_tol", "0.12"},
    };
    parse_solver_yaml_fields("pcg", SOLVER_PCG, pcg_updates,
                             sizeof(pcg_updates) / sizeof(pcg_updates[0]), &args);
@@ -240,8 +243,8 @@ test_solver_method_args_and_schema(void)
 
    /* BiCGSTAB */
    static const keyval_pair bicg_updates[] = {
-      {"min_iter", "3"},       {"max_iter", "120"},       {"stop_crit", "1"},
-      {"logging", "0"},        {"print_level", "4"},      {"relative_tol", "5.0e-7"},
+      {"min_iter", "3"},        {"max_iter", "120"},      {"stop_crit", "1"},
+      {"logging", "0"},         {"print_level", "4"},     {"relative_tol", "5.0e-7"},
       {"absolute_tol", "0.21"}, {"conv_fac_tol", "0.09"},
    };
    parse_solver_yaml_fields("bicgstab", SOLVER_BICGSTAB, bicg_updates,
@@ -259,8 +262,8 @@ test_solver_method_args_and_schema(void)
 
    /* FGMRES */
    static const keyval_pair fgmres_updates[] = {
-      {"min_iter", "1"},       {"max_iter", "200"},       {"krylov_dim", "25"},
-      {"logging", "1"},        {"print_level", "2"},      {"relative_tol", "1.0e-8"},
+      {"min_iter", "1"},       {"max_iter", "200"},  {"krylov_dim", "25"},
+      {"logging", "1"},        {"print_level", "2"}, {"relative_tol", "1.0e-8"},
       {"absolute_tol", "0.1"},
    };
    parse_solver_yaml_fields("fgmres", SOLVER_FGMRES, fgmres_updates,
@@ -293,9 +296,9 @@ test_solver_method_args_and_schema(void)
    {
       solver_args original = {.method = SOLVER_BICGSTAB};
       solver_args before   = original;
-      YAMLnode   *body   = hypredrv_YAMLnodeCreate(methods[i].name, "", 0);
-      YAMLnode   *known  = make_scalar_node("max_iter", "17");
-      YAMLnode   *unk    = make_scalar_node("unknown_key", "value");
+      YAMLnode   *body     = hypredrv_YAMLnodeCreate(methods[i].name, "", 0);
+      YAMLnode   *known    = make_scalar_node("max_iter", "17");
+      YAMLnode   *unk      = make_scalar_node("unknown_key", "value");
       hypredrv_YAMLnodeAddChild(body, known);
       hypredrv_YAMLnodeAddChild(body, unk);
       hypredrv_ErrorCodeResetAll();
@@ -310,8 +313,8 @@ test_solver_method_args_and_schema(void)
 
       for (int form = 0; form < 3; form++)
       {
-         YAMLnode *node = hypredrv_YAMLnodeCreate(
-            form == 2 ? methods[i].name : "solver", form == 0 ? methods[i].name : "", 0);
+         YAMLnode *node = hypredrv_YAMLnodeCreate(form == 2 ? methods[i].name : "solver",
+                                                  form == 0 ? methods[i].name : "", 0);
          if (form == 1)
          {
             hypredrv_YAMLnodeAddChild(node,
@@ -343,8 +346,8 @@ static void
 test_cheby_args_and_schema(void)
 {
    static const keyval_pair updates[] = {
-      {"order", "3"},      {"eig_est", "15"},  {"variant", "1"},
-      {"scale", "2"},      {"fraction", "0.4"},
+      {"order", "3"}, {"eig_est", "15"},   {"variant", "1"},
+      {"scale", "2"}, {"fraction", "0.4"},
    };
    Cheby_args args;
    hypredrv_FieldDefaults(&hypredrv_ChebySchema, &args);
@@ -410,14 +413,15 @@ test_solver_create_solve_destroy_all_methods(void)
       solver_args args;
       hypredrv_SolverArgsSetDefaultsForMethod(methods[i], &args);
       hypredrv_Solver *solver = NULL;
-      hypredrv_SolverCreate(MPI_COMM_SELF, &args, &solver);
+      hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, &solver);
       ASSERT_NOT_NULL(solver);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
       /* Configuration storage can change once the native runtime is created. */
       memset(&args, 0, sizeof(args));
       HYPRE_IJVector x = create_test_ijvector_1x1(0.0);
-      hypredrv_SolverSetupWithReuse(solver, NULL, A, b, x, NULL, NULL, 0);
+      hypredrv_SolverSetupWithReuse(solver, NULL, (HYPRE_Matrix)A, (HYPRE_Matrix)A,
+                                    (HYPRE_Vector)b, (HYPRE_Vector)x, NULL, NULL, 0);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
       /* Unsolved solver must report converged == 0. */
@@ -428,7 +432,8 @@ test_solver_create_solve_destroy_all_methods(void)
       /* First solve from zero; second solve starts at the exact solution. */
       for (int rep = 0; rep < 2; rep++)
       {
-         ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, A, b, x, NULL) >= 0);
+         ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, (HYPRE_Matrix)A, (HYPRE_Vector)b,
+                                              (HYPRE_Vector)x, NULL) >= 0);
          ASSERT_FALSE(hypredrv_ErrorCodeActive());
          HYPRE_Int  converged = 0;
          HYPRE_Real norm      = -1.0;
@@ -450,7 +455,8 @@ test_solver_create_solve_destroy_all_methods(void)
       HYPRE_IJVectorDestroy(x);
    }
 
-   /* PCG breakdown on an indefinite matrix with print_level=0 must not report converged. */
+   /* PCG breakdown on an indefinite matrix with print_level=0 must not report converged.
+    */
    {
       HYPRE_IJMatrix A_neg = create_test_ijmatrix_1x1(-4.0);
       HYPRE_IJVector x_neg = create_test_ijvector_1x1(0.0);
@@ -458,10 +464,13 @@ test_solver_create_solve_destroy_all_methods(void)
       hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_PCG, &args);
       args.print_level        = 0;
       hypredrv_Solver *solver = NULL;
-      hypredrv_SolverCreate(MPI_COMM_SELF, &args, &solver);
+      hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, &solver);
       ASSERT_NOT_NULL(solver);
-      hypredrv_SolverSetupWithReuse(solver, NULL, A_neg, b, x_neg, NULL, NULL, 0);
-      ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, A_neg, b, x_neg, NULL) >= 0);
+      hypredrv_SolverSetupWithReuse(solver, NULL, (HYPRE_Matrix)A_neg,
+                                    (HYPRE_Matrix)A_neg, (HYPRE_Vector)b,
+                                    (HYPRE_Vector)x_neg, NULL, NULL, 0);
+      ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, (HYPRE_Matrix)A_neg, (HYPRE_Vector)b,
+                                           (HYPRE_Vector)x_neg, NULL) >= 0);
       HYPRE_Int converged = 1;
       hypredrv_SolverGetConverged(solver, &converged);
       ASSERT_EQ(converged, 0);
@@ -477,10 +486,13 @@ test_solver_create_solve_destroy_all_methods(void)
       solver_args    args;
       hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_GMRES, &args);
       hypredrv_Solver *solver = NULL;
-      hypredrv_SolverCreate(MPI_COMM_SELF, &args, &solver);
+      hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, &solver);
       ASSERT_NOT_NULL(solver);
-      hypredrv_SolverSetupWithReuse(solver, NULL, A, b_zero, x_zero, NULL, NULL, 0);
-      ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, A, b_zero, x_zero, NULL) >= 0);
+      hypredrv_SolverSetupWithReuse(solver, NULL, (HYPRE_Matrix)A, (HYPRE_Matrix)A,
+                                    (HYPRE_Vector)b_zero, (HYPRE_Vector)x_zero, NULL,
+                                    NULL, 0);
+      ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, (HYPRE_Matrix)A, (HYPRE_Vector)b_zero,
+                                           (HYPRE_Vector)x_zero, NULL) >= 0);
       HYPRE_Int converged = 0;
       hypredrv_SolverGetConverged(solver, &converged);
       ASSERT_EQ(converged, 1);
@@ -510,23 +522,26 @@ test_solver_reuse_and_live_relative_tol(void)
       hypredrv_SolverArgsSetDefaultsForMethod(methods[i], &args);
       args.max_iter           = 1;
       hypredrv_Solver *solver = NULL;
-      hypredrv_SolverCreate(MPI_COMM_SELF, &args, &solver);
+      hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, &solver);
       ASSERT_NOT_NULL(solver);
 
       HYPRE_IJVector x = create_test_vector_2(0.0, 0.0);
-      hypredrv_SolverSetupWithReuse(solver, NULL, A, b, x, NULL, NULL, 0);
+      hypredrv_SolverSetupWithReuse(solver, NULL, (HYPRE_Matrix)A, (HYPRE_Matrix)A,
+                                    (HYPRE_Vector)b, (HYPRE_Vector)x, NULL, NULL, 0);
       HYPRE_Int  converged = 1;
       HYPRE_Real norm      = -1.0;
       if (methods[i] != SOLVER_BICGSTAB)
       {
-         ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, A, b, x, NULL) >= 0);
+         ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, (HYPRE_Matrix)A, (HYPRE_Vector)b,
+                                              (HYPRE_Vector)x, NULL) >= 0);
          hypredrv_SolverGetConverged(solver, &converged);
          ASSERT_EQ(converged, 0);
       }
 
       HYPRE_IJVectorDestroy(x);
       x = create_test_vector_2(1.0, 1.0);
-      ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, A, b, x, NULL) >= 0);
+      ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, (HYPRE_Matrix)A, (HYPRE_Vector)b,
+                                           (HYPRE_Vector)x, NULL) >= 0);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_SolverGetConverged(solver, &converged);
       hypredrv_SolverGetFinalRelativeResidualNorm(solver, &norm);
@@ -535,7 +550,8 @@ test_solver_reuse_and_live_relative_tol(void)
 
       HYPRE_IJVectorDestroy(x);
       x = create_test_vector_2(0.0, 0.0);
-      ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, A, b_zero, x, NULL) >= 0);
+      ASSERT_TRUE(hypredrv_SolverSolveOnly(solver, (HYPRE_Matrix)A, (HYPRE_Vector)b_zero,
+                                           (HYPRE_Vector)x, NULL) >= 0);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       converged = 0;
       hypredrv_SolverGetConverged(solver, &converged);
@@ -580,18 +596,21 @@ test_solver_reuse_and_live_relative_tol(void)
    args.relative_tol       = 0.5;
    args.max_iter           = 100;
    hypredrv_Solver *solver = NULL;
-   hypredrv_SolverCreate(MPI_COMM_SELF, &args, &solver);
+   hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, &solver);
    ASSERT_NOT_NULL(solver);
-   hypredrv_SolverSetupWithReuse(solver, NULL, A20, b20, x20, NULL, NULL, 0);
+   hypredrv_SolverSetupWithReuse(solver, NULL, (HYPRE_Matrix)A20, (HYPRE_Matrix)A20,
+                                 (HYPRE_Vector)b20, (HYPRE_Vector)x20, NULL, NULL, 0);
 
-   HYPRE_Int loose_iters = hypredrv_SolverSolveOnly(solver, A20, b20, x20, NULL);
+   HYPRE_Int loose_iters = hypredrv_SolverSolveOnly(
+      solver, (HYPRE_Matrix)A20, (HYPRE_Vector)b20, (HYPRE_Vector)x20, NULL);
    ASSERT_TRUE(loose_iters > 0);
 
    hypredrv_SolverSetRelativeTol(solver, 1e-10);
    void *x_par = NULL;
    ASSERT_EQ(HYPRE_IJVectorGetObject(x20, &x_par), 0);
    ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)x_par, 0.0), 0);
-   HYPRE_Int tight_iters = hypredrv_SolverSolveOnly(solver, A20, b20, x20, NULL);
+   HYPRE_Int tight_iters = hypredrv_SolverSolveOnly(
+      solver, (HYPRE_Matrix)A20, (HYPRE_Vector)b20, (HYPRE_Vector)x20, NULL);
    ASSERT_TRUE(tight_iters > loose_iters);
    HYPRE_Int  converged = 0;
    HYPRE_Real norm      = 1.0;
@@ -620,16 +639,20 @@ run_solver_failure_logging_capture(void *context)
    struct SolverLogContext *ctx = (struct SolverLogContext *)context;
 
    hypredrv_ErrorCodeResetAll();
-   hypredrv_SolverSetupWithReuse(ctx->solver, NULL, ctx->A, ctx->b, ctx->x, NULL, NULL, 0);
+   hypredrv_SolverSetupWithReuse(ctx->solver, NULL, (HYPRE_Matrix)ctx->A,
+                                 (HYPRE_Matrix)ctx->A, (HYPRE_Vector)ctx->b,
+                                 (HYPRE_Vector)ctx->x, NULL, NULL, 0);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
 
    hypredrv_ErrorCodeResetAll();
-   ASSERT_EQ(hypredrv_SolverSolveOnly(ctx->solver, ctx->A, ctx->b, ctx->x, NULL), -1);
+   ASSERT_EQ(hypredrv_SolverSolveOnly(ctx->solver, (HYPRE_Matrix)ctx->A,
+                                      (HYPRE_Vector)ctx->b, (HYPRE_Vector)ctx->x, NULL),
+             -1);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
 
    solver_args args;
    hypredrv_ErrorCodeResetAll();
-   hypredrv_SolverCreate(MPI_COMM_SELF, &args, NULL);
+   hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
 }
 
@@ -644,12 +667,12 @@ test_solver_error_and_logging_paths(void)
    /* Invalid enum + NULL solver_ptr on create; NULL destroy paths */
    solver_args      args   = {.method = (solver_t)999};
    hypredrv_Solver *solver = NULL;
-   hypredrv_SolverCreate(MPI_COMM_SELF, &args, &solver);
+   hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, &solver);
    ASSERT_NULL(solver);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_SOLVER);
 
    hypredrv_ErrorCodeResetAll();
-   hypredrv_SolverCreate(MPI_COMM_SELF, &args, NULL);
+   hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
 
    hypredrv_SolverDestroy(NULL);
@@ -657,7 +680,7 @@ test_solver_error_and_logging_paths(void)
 
    hypredrv_ErrorStateReset();
    hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_PCG, &args);
-   hypredrv_SolverCreate(MPI_COMM_SELF, &args, &solver);
+   hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, &solver);
    ASSERT_NOT_NULL(solver);
 
    /* SolveOnly NULL checks */
@@ -669,30 +692,35 @@ test_solver_error_and_logging_paths(void)
 
    /* SetupWithReuse NULL argument checks */
    hypredrv_ErrorStateReset();
-   hypredrv_SolverSetupWithReuse(NULL, NULL, A, b, x, NULL, NULL, 0);
+   hypredrv_SolverSetupWithReuse(NULL, NULL, (HYPRE_Matrix)A, (HYPRE_Matrix)A,
+                                 (HYPRE_Vector)b, (HYPRE_Vector)x, NULL, NULL, 0);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    hypredrv_ErrorStateReset();
-   hypredrv_SolverSetupWithReuse(solver, NULL, NULL, b, x, NULL, NULL, 0);
+   hypredrv_SolverSetupWithReuse(solver, NULL, NULL, NULL, (HYPRE_Vector)b,
+                                 (HYPRE_Vector)x, NULL, NULL, 0);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    hypredrv_ErrorStateReset();
-   hypredrv_SolverSetupWithReuse(solver, NULL, A, NULL, x, NULL, NULL, 0);
+   hypredrv_SolverSetupWithReuse(solver, NULL, (HYPRE_Matrix)A, (HYPRE_Matrix)A, NULL,
+                                 (HYPRE_Vector)x, NULL, NULL, 0);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    hypredrv_ErrorStateReset();
-   hypredrv_SolverSetupWithReuse(solver, NULL, A, b, NULL, NULL, NULL, 0);
+   hypredrv_SolverSetupWithReuse(solver, NULL, (HYPRE_Matrix)A, (HYPRE_Matrix)A,
+                                 (HYPRE_Vector)b, NULL, NULL, NULL, 0);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
 
    /* SolverApply NULL argument checks (with NULL stats and non-NULL stats) */
    hypredrv_ErrorStateReset();
-   hypredrv_SolverApply(NULL, A, b, x, NULL, NULL);
+   hypredrv_SolverApply(NULL, (HYPRE_Matrix)A, (HYPRE_Vector)b, (HYPRE_Vector)x, NULL,
+                        NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    hypredrv_ErrorStateReset();
-   hypredrv_SolverApply(solver, NULL, b, x, NULL, NULL);
+   hypredrv_SolverApply(solver, NULL, (HYPRE_Vector)b, (HYPRE_Vector)x, NULL, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    hypredrv_ErrorStateReset();
-   hypredrv_SolverApply(solver, A, NULL, x, NULL, NULL);
+   hypredrv_SolverApply(solver, (HYPRE_Matrix)A, NULL, (HYPRE_Vector)x, NULL, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    hypredrv_ErrorStateReset();
-   hypredrv_SolverApply(solver, A, b, NULL, NULL, NULL);
+   hypredrv_SolverApply(solver, (HYPRE_Matrix)A, (HYPRE_Vector)b, NULL, NULL, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
 
    /* Failure logging + verbose destroy-when-already-NULL */
@@ -701,7 +729,8 @@ test_solver_error_and_logging_paths(void)
 
    struct SolverLogContext ctx = {NULL, A, b, x};
    char                    output[16384];
-   capture_stderr_output(run_solver_failure_logging_capture, &ctx, output, sizeof(output));
+   capture_stderr_output(run_solver_failure_logging_capture, &ctx, output,
+                         sizeof(output));
    ASSERT_NOT_NULL(strstr(output, "solver setup failed: solver is NULL"));
    ASSERT_NOT_NULL(strstr(output, "solver solve failed: solver is NULL"));
    ASSERT_NOT_NULL(strstr(output, "solver create failed: solver_ptr is NULL"));
@@ -716,7 +745,7 @@ test_solver_error_and_logging_paths(void)
    Stats *st = hypredrv_StatsCreate();
    ASSERT_NOT_NULL(st);
    hypredrv_ErrorCodeResetAll();
-   hypredrv_SolverApply(solver, NULL, b, x, NULL, st);
+   hypredrv_SolverApply(solver, NULL, (HYPRE_Vector)b, (HYPRE_Vector)x, NULL, st);
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    hypredrv_StatsDestroy(&st);
 
@@ -746,12 +775,14 @@ test_solver_stats_and_skip_precon_setup(void)
    hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_PCG, &args);
    args.max_iter           = 10;
    hypredrv_Solver *solver = NULL;
-   hypredrv_SolverCreate(MPI_COMM_SELF, &args, &solver);
+   hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, &solver);
    ASSERT_NOT_NULL(solver);
 
-   hypredrv_SolverSetupWithReuse(solver, NULL, A, b_zero, x, NULL, st, 0);
+   hypredrv_SolverSetupWithReuse(solver, NULL, (HYPRE_Matrix)A, (HYPRE_Matrix)A,
+                                 (HYPRE_Vector)b_zero, (HYPRE_Vector)x, NULL, st, 0);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   hypredrv_SolverApply(solver, A, b_zero, x, NULL, st);
+   hypredrv_SolverApply(solver, (HYPRE_Matrix)A, (HYPRE_Vector)b_zero, (HYPRE_Vector)x,
+                        NULL, st);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
    /* skip_precon_setup=1 detaches stats with verbose logging */
@@ -767,7 +798,8 @@ test_solver_stats_and_skip_precon_setup(void)
    hypredrv_LogInitializeFromEnv();
 
    hypredrv_ErrorCodeResetAll();
-   hypredrv_SolverSetupWithReuse(solver, precon, A, b_one, x, NULL, st, 1);
+   hypredrv_SolverSetupWithReuse(solver, precon, (HYPRE_Matrix)A, (HYPRE_Matrix)A,
+                                 (HYPRE_Vector)b_one, (HYPRE_Vector)x, NULL, st, 1);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
    hypredrv_LogReset();
@@ -799,7 +831,7 @@ static void
 configure_nested_solver(NestedKrylov_args *nk, solver_t method)
 {
    hypredrv_NestedKrylovSetDefaultArgs(nk);
-   nk->is_set        = 1;
+   nk->is_set = 1;
    hypredrv_SolverArgsSetDefaultsForMethod(method, &nk->solver);
    nk->solver.max_iter = 20;
 }
@@ -851,9 +883,9 @@ run_nested_lifecycle_variant(solver_t method, int has_precon, precon_t precon_me
    }
 #endif
 
-   HYPRE_IJMatrix ij_A = create_test_ijmatrix_1x1(4.0);
-   HYPRE_IJVector ij_b = create_test_ijvector_1x1(1.0);
-   HYPRE_IJVector ij_x = create_test_ijvector_1x1(0.0);
+   HYPRE_IJMatrix ij_A  = create_test_ijmatrix_1x1(4.0);
+   HYPRE_IJVector ij_b  = create_test_ijvector_1x1(1.0);
+   HYPRE_IJVector ij_x  = create_test_ijvector_1x1(0.0);
    void          *par_A = NULL, *par_b = NULL, *par_x = NULL;
    ASSERT_EQ(HYPRE_IJMatrixGetObject(ij_A, &par_A), 0);
    ASSERT_EQ(HYPRE_IJVectorGetObject(ij_b, &par_b), 0);
@@ -1016,8 +1048,7 @@ test_nested_krylov_yaml_and_live_replacement(void)
             children[i] = add_nested_yaml_child(node, "preconditioner", "amg", 1);
          else if (i == (precon_pos + 1) % 3)
             children[i] = add_nested_yaml_child(node, "max_iter", "17", 1);
-         else
-            children[i] = add_nested_yaml_child(node, "print_level", "0", 1);
+         else children[i] = add_nested_yaml_child(node, "print_level", "0", 1);
       }
       hypredrv_ErrorCodeResetAll();
       hypredrv_NestedKrylovSetArgsFromYAML(&nk, node);
@@ -1033,8 +1064,8 @@ test_nested_krylov_yaml_and_live_replacement(void)
 
    NestedKrylov_args nk;
    configure_nested_solver(&nk, SOLVER_GMRES);
-   nk.has_precon          = 1;
-   nk.precon.method       = PRECON_BOOMERAMG;
+   nk.has_precon    = 1;
+   nk.precon.method = PRECON_BOOMERAMG;
    hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &nk.precon);
    nk.precon.amg.max_iter = 1;
 
@@ -1150,8 +1181,8 @@ test_nested_krylov_precon_lifecycles_and_mgr_checks(void)
    {
       NestedKrylov_args nk;
       configure_nested_solver(&nk, SOLVER_GMRES);
-      nk.has_precon                            = 1;
-      nk.precon.method                         = PRECON_MGR;
+      nk.has_precon    = 1;
+      nk.precon.method = PRECON_MGR;
       hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &nk.precon);
       nk.precon.mgr.num_levels                 = 2;
       nk.precon.mgr.level[0].f_dofs.size       = 1;
@@ -1322,7 +1353,7 @@ test_hypredrv_SolverSolveTimed_closes_solve_annotation_on_rejection(void)
    solver_args    args;
    hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_PCG, &args);
    hypredrv_Solver *solver = NULL;
-   hypredrv_SolverCreate(MPI_COMM_SELF, &args, &solver);
+   hypredrv_SolverCreate(MPI_COMM_SELF, HYPREDRV_INTERFACE_IJ, &args, &solver);
    ASSERT_NOT_NULL(solver);
 
    hypredrv_Solver *solvers[]  = {NULL, solver};
@@ -1334,13 +1365,14 @@ test_hypredrv_SolverSolveTimed_closes_solve_annotation_on_rejection(void)
       hypredrv_ErrorStateReset();
       /* Some MPI implementations return zero on the first call. */
       const double before = MPI_Wtime();
-      const double tick = MPI_Wtick();
+      const double tick   = MPI_Wtick();
       while (MPI_Wtime() <= before + tick)
       {
       }
       hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "solve");
       ASSERT_TRUE(hypredrv_StatsGetLastSolveTime(stats) < 0.0);
-      ASSERT_EQ(hypredrv_SolverSolveTimed(solvers[i], matrices[i], b, x, NULL, stats),
+      ASSERT_EQ(hypredrv_SolverSolveTimed(solvers[i], (HYPRE_Matrix)matrices[i],
+                                          (HYPRE_Vector)b, (HYPRE_Vector)x, NULL, stats),
                 -1);
       ASSERT_TRUE(hypredrv_ErrorCodeActive());
       ASSERT_TRUE(hypredrv_StatsGetLastSolveTime(stats) >= 0.0);
