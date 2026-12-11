@@ -50,12 +50,7 @@ typedef HYPRE_Real hypredrv_RealArg;
 #endif
 
 /* Struct/SStruct interfaces need the vector algebra and SSAMG of hypre 3.0.0. */
-/* Mixed-precision installs of hypre ship no Struct/SStruct headers for user builds. */
-#if HYPREDRV_HYPRE_RELEASE_NUMBER >= 30000 && !defined(HYPRE_MIXED_PRECISION)
-#define HYPREDRV_HAVE_STRUCTURED 1
-#else
-#define HYPREDRV_HAVE_STRUCTURED 0
-#endif
+#define HYPREDRV_HAVE_STRUCTURED (HYPREDRV_HYPRE_RELEASE_NUMBER >= 30000)
 
 #ifndef HYPREDRV_HYPRE_DEVELOP_NUMBER
 #ifdef HYPRE_DEVELOP_NUMBER
