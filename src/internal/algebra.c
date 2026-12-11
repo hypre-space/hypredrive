@@ -123,8 +123,8 @@ SStructGhostsEqual(hypre_SStructVector *a, hypre_SStructVector *b)
 {
    for (HYPRE_Int part = 0; part < hypre_SStructVectorNParts(a); part++)
    {
-      hypre_SStructPVector *pa = hypre_SStructVectorPVector(a, part);
-      hypre_SStructPVector *pb = hypre_SStructVectorPVector(b, part);
+      const hypre_SStructPVector *pa = hypre_SStructVectorPVector(a, part);
+      const hypre_SStructPVector *pb = hypre_SStructVectorPVector(b, part);
       if (!pa || !pb)
       {
          if (pa != pb) return false;

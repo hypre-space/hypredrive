@@ -432,7 +432,8 @@ test_configured_matrix_ingress_is_collective(void)
       ASSERT_FALSE(obj->mat_M.owned);
 #ifdef HYPRE_USING_GPU
       void *native_matrix = NULL;
-      ASSERT_EQ(HYPRE_IJMatrixGetObject(obj->mat_A.handle, &native_matrix), 0);
+      ASSERT_EQ(
+         HYPRE_IJMatrixGetObject(hypredrv_MatrixSlotIJ(&obj->mat_A), &native_matrix), 0);
       ASSERT_EQ(hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)native_matrix),
                 locations[p] ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST);
 #endif

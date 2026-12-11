@@ -300,10 +300,11 @@ test_configured_replacement_failure_and_recovery(void)
    ASSERT_EQ(HYPREDRV_InputArgsParse(3, device_argv, obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemBuild(obj), ERROR_NONE);
    void *native_A = NULL, *native_M = NULL, *native_b = NULL, *native_ref = NULL;
-   ASSERT_EQ(HYPRE_IJMatrixGetObject(obj->mat_A.handle, &native_A), 0);
-   ASSERT_EQ(HYPRE_IJMatrixGetObject(obj->mat_M.handle, &native_M), 0);
-   ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_b.handle, &native_b), 0);
-   ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_xref.handle, &native_ref), 0);
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(hypredrv_MatrixSlotIJ(&obj->mat_A), &native_A), 0);
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(hypredrv_MatrixSlotIJ(&obj->mat_M), &native_M), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_b), &native_b), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_xref), &native_ref),
+             0);
    ASSERT_EQ(hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)native_A),
              HYPRE_MEMORY_DEVICE);
    ASSERT_EQ(hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)native_M),
@@ -312,10 +313,10 @@ test_configured_replacement_failure_and_recovery(void)
              HYPRE_MEMORY_DEVICE);
    ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)native_ref),
              HYPRE_MEMORY_DEVICE);
-   matrix                   = obj->mat_A.handle;
-   precon                   = obj->mat_M.handle;
-   rhs                      = obj->vec_b.handle;
-   HYPRE_IJVector reference = obj->vec_xref.handle;
+   matrix                   = hypredrv_MatrixSlotIJ(&obj->mat_A);
+   precon                   = hypredrv_MatrixSlotIJ(&obj->mat_M);
+   rhs                      = hypredrv_VectorSlotIJ(&obj->vec_b);
+   HYPRE_IJVector reference = hypredrv_VectorSlotIJ(&obj->vec_xref);
    const char    *inputs[]  = {obj->iargs->ls.matrix_filename,
                                obj->iargs->ls.precmat_filename, obj->iargs->ls.rhs_filename,
                                obj->iargs->ls.xref_filename};
@@ -933,7 +934,9 @@ test_preset_replacement_preserves_solver_lifetimes(void)
       ASSERT_EQ(dobj->iargs->general.exec_policy, 1);
       ASSERT_EQ(HYPREDRV_LinearSolverApply(dobj), ERROR_NONE);
       void *solution_object = NULL;
-      ASSERT_EQ(HYPRE_IJVectorGetObject(dobj->vec_x.handle, &solution_object), 0);
+      ASSERT_EQ(
+         HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&dobj->vec_x), &solution_object),
+         0);
       hypre_Vector *solution =
          hypre_ParVectorLocalVector((hypre_ParVector *)solution_object);
       HYPRE_Complex value = 0;

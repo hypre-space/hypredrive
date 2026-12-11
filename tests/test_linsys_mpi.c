@@ -467,8 +467,8 @@ test_csr_solves_validation_and_ownership(void)
       ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, drows, dcols, dvals),
                 ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, drhs), ERROR_NONE);
-      HYPRE_IJMatrix dmat   = obj->mat_A.handle;
-      HYPRE_IJVector drhs_h = obj->vec_b.handle;
+      HYPRE_IJMatrix dmat   = hypredrv_MatrixSlotIJ(&obj->mat_A);
+      HYPRE_IJVector drhs_h = hypredrv_VectorSlotIJ(&obj->vec_b);
       void          *nat_m = NULL, *nat_b = NULL;
       ASSERT_EQ(HYPRE_IJMatrixGetObject(dmat, &nat_m), 0);
       ASSERT_EQ(HYPRE_IJVectorGetObject(drhs_h, &nat_b), 0);
@@ -489,7 +489,7 @@ test_csr_solves_validation_and_ownership(void)
       ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
       void *nat_sol = NULL;
-      ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_x.handle, &nat_sol), 0);
+      ASSERT_EQ(HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_x), &nat_sol), 0);
       hypre_Vector *local = hypre_ParVectorLocalVector((hypre_ParVector *)nat_sol);
       HYPRE_Complex result[2];
       hypre_TMemcpy(result, hypre_VectorData(local), HYPRE_Complex, 2, HYPRE_MEMORY_HOST,
