@@ -536,13 +536,19 @@ hypredrv_SolverSetArgsFromYAML(solver_args *args, YAMLnode *node,
       }
    if (!matched)
    {
+      /* Only the top-level section has a scalar form, and it also takes the
+       * preconditioner methods. */
       if (scalar)
-         node->avail_vals = section ? hypredrv_SolverGetValidSectionTypeIntMap() : types;
+      {
+         node->avail_vals = hypredrv_SolverGetValidSectionTypeIntMap();
+         node->valid      = YAML_NODE_INVALID_VAL;
+      }
       else
+      {
          body->avail_keys = section ? hypredrv_SolverGetValidSectionKeys()
                                     : hypredrv_SolverGetValidKeys();
-      (scalar ? node : body)->valid =
-         scalar ? YAML_NODE_INVALID_VAL : YAML_NODE_INVALID_KEY;
+         body->valid      = YAML_NODE_INVALID_KEY;
+      }
       return SOLVER_FAIL(false, scalar ? ERROR_INVALID_VAL : ERROR_INVALID_KEY,
                          "Unknown solver type: '%s'", token);
    }
