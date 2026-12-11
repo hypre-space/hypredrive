@@ -66,7 +66,7 @@ struct HelpNode_struct
 static StrIntMapArray
 HelpSolverTypeValues(const char *key)
 {
-   return !strcmp(key, "type") ? hypredrv_SolverGetValidTypeIntMap()
+   return !strcmp(key, "type") ? hypredrv_SolverGetValidSectionTypeIntMap()
                                : STR_INT_MAP_ARRAY_VOID();
 }
 
@@ -111,6 +111,16 @@ static const struct
    {"ads", "cycle_type", "ADS auxiliary-space solver cycle type"},
    {"history", "level", "Solver level id sampled by the history source"},
    {"linear_system", "interface", "Matrix/vector interface: ij, struct or sstruct"},
+   {"solver", "amg", "BoomerAMG as the solver (no preconditioner section)"},
+   {"solver", "jacobi", "Jacobi relaxation as the solver (scalar value only)"},
+   {"solver", "gauss-seidel",
+    "Gauss-Seidel relaxation as the solver (scalar value only)"},
+   {"solver", "mgr", "MGR as the solver (no preconditioner section)"},
+   {"solver", "ilu", "ILU as the solver (no preconditioner section)"},
+   {"solver", "fsai", "FSAI as the solver (no preconditioner section)"},
+   {"solver", "ams", "AMS as the solver (no preconditioner section)"},
+   {"solver", "ads", "ADS as the solver (no preconditioner section)"},
+   {"solver", "schwarz", "Schwarz as the solver (no preconditioner section)"},
    {"split", "struct_solver",
     "Struct solver of the diagonal blocks: smg, pfmg or jacobi"},
    {"ssamg", "interp_type", "Interpolation: structured, or with unstructured coupling"},
@@ -376,7 +386,7 @@ HNF(NPrSel, "selectors", "linear_system.print_system.selectors item", "<value>",
 HN(NEig, "eigspec", "linear_system.eigspec section", EigSpec, HE, 0);
 HN(NScl, "scaling", "solver.scaling section", Scaling, HE, 0);
 HNF(NSolv, "solver", "Linear solver settings", "<solver-type>",
-    hypredrv_SolverGetValidKeys, HelpSolverTypeValues, HL(ChSolv), -1,
+    hypredrv_SolverGetValidSectionKeys, HelpSolverTypeValues, HL(ChSolv), -1,
     HELP_FLAG_SHOW_TYPES);
 HN(NPCG, "pcg", "PCG solver", PCG, HL(ChNK), 0);
 HN(NGMRES, "gmres", "GMRES solver", GMRES, HL(ChNK), 0);

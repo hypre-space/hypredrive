@@ -411,6 +411,32 @@ hypredrv_SolverGetValidKeys(void)
    return STR_ARRAY_CREATE(keys);
 }
 
+/* The top-level solver section: the solver types, and the preconditioner methods this
+ * build can run as the solver (SOLVER_PRECON). Nested solvers use the map above. */
+StrIntMapArray
+hypredrv_SolverGetValidSectionTypeIntMap(void)
+{
+   static StrIntMap map[64];
+   static size_t    size = 0;
+   if (size) return (StrIntMapArray){map, size};
+   StrIntMapArray solvers = hypredrv_SolverGetValidTypeIntMap();
+   StrIntMapArray precons = hypredrv_PreconGetValidTypeIntMap();
+   for (size_t i = 0; i < solvers.size; i++) map[size++] = solvers.data[i];
+   for (size_t i = 0; i < precons.size; i++)
+      if (hypredrv_PreconRunsAsSolver((precon_t)precons.data[i].num))
+         map[size++] = (StrIntMap){precons.data[i].str, (int)SOLVER_PRECON};
+   return (StrIntMapArray){map, size};
+}
+
+StrArray
+hypredrv_SolverGetValidSectionKeys(void)
+{
+   static const char *keys[64];
+   StrIntMapArray     map = hypredrv_SolverGetValidSectionTypeIntMap();
+   for (size_t i = 0; i < map.size; i++) keys[i] = map.data[i].str;
+   return (StrArray){keys, map.size};
+}
+
 bool
 hypredrv_SolverRunsOn(solver_t method, hypredrv_Interface kind)
 {
@@ -507,8 +533,11 @@ hypredrv_SolverSetArgsFromYAML(solver_args *args, YAMLnode *node,
       }
    if (!matched)
    {
-      if (scalar) node->avail_vals = types;
-      else body->avail_keys = hypredrv_SolverGetValidKeys();
+      if (scalar)
+         node->avail_vals = section ? hypredrv_SolverGetValidSectionTypeIntMap() : types;
+      else
+         body->avail_keys = section ? hypredrv_SolverGetValidSectionKeys()
+                                    : hypredrv_SolverGetValidKeys();
       (scalar ? node : body)->valid =
          scalar ? YAML_NODE_INVALID_VAL : YAML_NODE_INVALID_KEY;
       return SOLVER_FAIL(false, scalar ? ERROR_INVALID_VAL : ERROR_INVALID_KEY,

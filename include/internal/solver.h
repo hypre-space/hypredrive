@@ -97,6 +97,8 @@ StrIntMapArray hypredrv_FGMRESGetValidValues(const char *);
 StrArray       hypredrv_BiCGSTABGetValidKeys(void);
 StrIntMapArray hypredrv_BiCGSTABGetValidValues(const char *);
 StrArray       hypredrv_SolverGetValidKeys(void);
+StrIntMapArray hypredrv_SolverGetValidSectionTypeIntMap(void);
+StrArray       hypredrv_SolverGetValidSectionKeys(void);
 StrIntMapArray hypredrv_SolverGetValidTypeIntMap(void);
 
 bool hypredrv_SolverSetArgsFromYAML(solver_args *, YAMLnode *, const YAMLnode *);
