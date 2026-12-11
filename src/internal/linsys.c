@@ -464,8 +464,8 @@ NullSpaceValidate(hypredrv_t *hypredrv, bool exact, int num_entries, int num_com
 #endif
    HYPRE_BigInt ilower = 0, iupper = 0;
    uint32_t     status = hypredrv_RecordHypreError(
-      label, HYPRE_IJMatrixGetLocalRange(hypredrv->mat_A.handle, &ilower, &iupper, jlower,
-                                             jupper));
+      label, HYPRE_IJMatrixGetLocalRange(hypredrv_MatrixSlotIJ(&hypredrv->mat_A), &ilower,
+                                             &iupper, jlower, jupper));
    if (status) return status;
    if (!NullSpaceRangeMatches(num_entries, *jlower, *jupper))
       return hypredrv_ErrorFail(
@@ -933,7 +933,7 @@ VectorsFinish(hypredrv_t *hypredrv, bool collective, uint32_t status, int count,
    if (!status) hypredrv_ObjectInstallVectors(hypredrv, count, updates);
    else if (collective)
       for (int i = 0; i < count; i++)
-         if (updates[i].handle) HYPRE_IJVectorDestroy(updates[i].handle);
+         hypredrv_AlgebraVectorDestroy(updates[i].kind, updates[i].handle);
    return status;
 }
 
@@ -941,9 +941,9 @@ static int
 RHSUpdates(hypredrv_t *hypredrv, HYPRE_IJVector rhs, bool owned,
            hypredrv_VectorUpdate updates[2])
 {
-   updates[0] = (hypredrv_VectorUpdate){&hypredrv->vec_b, rhs, owned};
-   updates[1] = (hypredrv_VectorUpdate){&hypredrv->vec_xref, NULL, false};
-   if (hypredrv->vec_b.handle != rhs && hypredrv->vec_b.owned &&
+   updates[0] = hypredrv_IJUpdate(&hypredrv->vec_b, rhs, owned);
+   updates[1] = hypredrv_IJUpdate(&hypredrv->vec_xref, NULL, false);
+   if (hypredrv->vec_b.handle != (HYPRE_Vector)rhs && hypredrv->vec_b.owned &&
        hypredrv->vec_xref.handle == hypredrv->vec_b.handle)
       return 2;
    return 1;
@@ -956,7 +956,8 @@ RHSRange(hypredrv_t *hypredrv, const char *missing, const char *label,
    if (!hypredrv->vec_b.handle)
       return hypredrv_ErrorFail(ERROR_INVALID_VAL, "%s", missing);
    return hypredrv_RecordHypreError(
-      label, HYPRE_IJVectorGetLocalRange(hypredrv->vec_b.handle, first, last));
+      label,
+      HYPRE_IJVectorGetLocalRange(hypredrv_VectorSlotIJ(&hypredrv->vec_b), first, last));
 }
 
 static uint32_t
@@ -1223,8 +1224,8 @@ static void
 InstallMainMatrix(hypredrv_t *hypredrv, HYPRE_IJMatrix mat, bool owned, bool keep_M)
 {
    if (!keep_M) hypredrv->precmat_sequence_cache_args = NULL;
-   hypredrv_ObjectReplaceMatrix(hypredrv, &hypredrv->mat_A, mat, owned);
-   if (!keep_M) hypredrv_ObjectReplaceMatrix(hypredrv, &hypredrv->mat_M, mat, false);
+   hypredrv_ObjectReplaceIJMatrix(hypredrv, &hypredrv->mat_A, mat, owned);
+   if (!keep_M) hypredrv_ObjectReplaceIJMatrix(hypredrv, &hypredrv->mat_M, mat, false);
 }
 
 static uint32_t
@@ -1349,8 +1350,8 @@ hypredrv_LinearSystemSetRHSFromArray(hypredrv_t *hypredrv, HYPRE_BigInt row_star
    else
    {
       HYPRE_BigInt ilower = 0, iupper = -1, jlower = 0, jupper = -1;
-      HYPRE_Int    code = HYPRE_IJMatrixGetLocalRange(hypredrv->mat_A.handle, &ilower,
-                                                      &iupper, &jlower, &jupper);
+      HYPRE_Int    code = HYPRE_IJMatrixGetLocalRange(
+         hypredrv_MatrixSlotIJ(&hypredrv->mat_A), &ilower, &iupper, &jlower, &jupper);
       status |=
          hypredrv_RecordHypreError("SetRHSFromArray: query matrix local range", code);
       if (!code && (row_start != ilower || row_end != iupper))
@@ -1511,8 +1512,8 @@ RHSReadConfigured(hypredrv_t *hypredrv, const LS_args *args, HYPRE_BigInt first,
       if ((status = LS_SYNC(comm, status)) != ERROR_NONE) return status;
       HYPREDRV_LOG_OBJECTF(3, hypredrv, "rhs source: '%s'", filename);
       if (args->type == 3)
-         ok = RHSMatrixMarketRead(comm, MEMLOC_GET(args), hypredrv->mat_A.handle,
-                                  filename, rhs);
+         ok = RHSMatrixMarketRead(comm, MEMLOC_GET(args),
+                                  hypredrv_MatrixSlotIJ(&hypredrv->mat_A), filename, rhs);
       else
          ok = (bool)((status = IJVectorReadFromFile(comm, filename, MEMLOC_GET(args),
                                                     rhs)) == ERROR_NONE);
@@ -1549,9 +1550,11 @@ RHSGenerate(hypredrv_t *hypredrv, const LS_args *args, int mode, HYPRE_BigInt fi
    if ((status = LS_SYNC(hypredrv->comm, status)) != ERROR_NONE) return status;
    status = CreateAssembledVector(hypredrv, col_first, col_last, reference);
    HYPRE_ParVector    par_ref = hypredrv_IJVectorParVector(*reference);
-   HYPRE_ParCSRMatrix par_A   = hypredrv_IJMatrixParCSR(hypredrv->mat_A.handle);
+   HYPRE_ParCSRMatrix par_A =
+      hypredrv_IJMatrixParCSR(hypredrv_MatrixSlotIJ(&hypredrv->mat_A));
    if (!status)
-      status = hypredrv_IJMatrixValidate(hypredrv->mat_A.handle, "Random-solution RHS");
+      status = hypredrv_IJMatrixValidate(hypredrv_MatrixSlotIJ(&hypredrv->mat_A),
+                                         "Random-solution RHS");
    if ((status = LS_SYNC(hypredrv->comm, status)) != ERROR_NONE) return status;
    HYPRE_MemoryLocation orig_loc =
       hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)par_A);
@@ -1601,14 +1604,15 @@ hypredrv_LinearSystemSetRHS(hypredrv_t *hypredrv, HYPRE_IJVector vector)
       status = hypredrv_ErrorFail(
          ERROR_INVALID_VAL, "RHS source, mode, and file format must agree across ranks");
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
-   LINSYS_HYPRE_CALL("SetRHS", HYPRE_IJMatrixGetLocalRange(hypredrv->mat_A.handle, &first,
-                                                           &last, &col_first, &col_last));
+   LINSYS_HYPRE_CALL("SetRHS",
+                     HYPRE_IJMatrixGetLocalRange(hypredrv_MatrixSlotIJ(&hypredrv->mat_A),
+                                                 &first, &last, &col_first, &col_last));
    if ((status = LS_SYNC(comm, status)) == ERROR_NONE)
       status = mode == 2 ? RHSReadConfigured(hypredrv, args, first, last, &rhs)
                          : RHSGenerate(hypredrv, args, mode, first, last, col_first,
                                        col_last, &rhs, &reference);
-   updates[0] = (hypredrv_VectorUpdate){&hypredrv->vec_b, rhs, true};
-   updates[1] = (hypredrv_VectorUpdate){&hypredrv->vec_xref, reference, true};
+   updates[0] = hypredrv_IJUpdate(&hypredrv->vec_b, rhs, true);
+   updates[1] = hypredrv_IJUpdate(&hypredrv->vec_xref, reference, true);
    status     = VectorsFinish(hypredrv, true, status, 2, updates);
    hypredrv_StatsAnnotate(hypredrv->stats, HYPREDRV_ANNOTATE_END, "rhs");
    HYPREDRV_LOG_OBJECTF(3, hypredrv, "rhs setup end (status=0x%x)", status);
@@ -1618,7 +1622,7 @@ hypredrv_LinearSystemSetRHS(hypredrv_t *hypredrv, HYPRE_IJVector vector)
 uint32_t
 hypredrv_LinearSystemSetSolution(hypredrv_t *hypredrv, HYPRE_IJVector vector)
 {
-   hypredrv_VectorUpdate update = {&hypredrv->vec_x, vector, false};
+   hypredrv_VectorUpdate update = hypredrv_IJUpdate(&hypredrv->vec_x, vector, false);
    if (vector)
       return VectorsFinish(hypredrv, false,
                            PrepareUserVector(hypredrv, vector, false, "SetSolution"), 1,
@@ -1629,9 +1633,9 @@ hypredrv_LinearSystemSetSolution(hypredrv_t *hypredrv, HYPRE_IJVector vector)
    if ((status = LS_SYNC(hypredrv->comm, status)) == ERROR_NONE)
    {
       hypredrv_ObjectApplyRuntimeSettings(hypredrv);
-      status = CreateAssembledVector(hypredrv, first, last, &update.handle);
+      status = CreateAssembledVector(hypredrv, first, last, &vector);
    }
-   update.owned = true;
+   update = hypredrv_IJUpdate(&hypredrv->vec_x, vector, true);
    return VectorsFinish(hypredrv, true, status, 1, &update);
 }
 
@@ -1639,7 +1643,8 @@ static uint32_t
 CheckGuess(hypredrv_t *hypredrv, HYPRE_IJVector guess, const char *label, uint32_t status)
 {
    status |= hypredrv_IJVectorValidate(guess, false, label, NULL);
-   if (!status && !hypredrv_IJVectorLayoutsMatch(hypredrv->vec_b.handle, guess, label))
+   if (!status && !hypredrv_IJVectorLayoutsMatch(hypredrv_VectorSlotIJ(&hypredrv->vec_b),
+                                                 guess, label))
       status = hypredrv_ErrorCodeGet();
    return status;
 }
@@ -1673,15 +1678,17 @@ GuessStage(hypredrv_t *hypredrv, const LS_args *args, HYPRE_IJVector vector, int
          {
             uint32_t saved = hypredrv_ErrorCodeGet();
             compat         = (int)hypredrv_IJVectorLayoutsMatch(
-               hypredrv->vec_b.handle, hypredrv->vec_x.handle, "Previous solution");
+               hypredrv_VectorSlotIJ(&hypredrv->vec_b),
+               hypredrv_VectorSlotIJ(&hypredrv->vec_x), "Previous solution");
             if (!compat) hypredrv_ErrorCodeReset(hypredrv_ErrorCodeGet() & ~saved);
          }
          if ((status = LS_SYNC(comm, status)) != ERROR_NONE) return status;
          if (hypredrv_CommAllOk(comm, compat))
             LINSYS_HYPRE_CALL(
                "Initial guess",
-               HYPRE_ParVectorCopy(hypredrv_IJVectorParVector(hypredrv->vec_x.handle),
-                                   par_guess));
+               HYPRE_ParVectorCopy(
+                  hypredrv_IJVectorParVector(hypredrv_VectorSlotIJ(&hypredrv->vec_x)),
+                  par_guess));
          else
             HYPREDRV_LOG_OBJECTF(2, hypredrv,
                                  "no compatible previous solution; using zeros");
@@ -1731,9 +1738,10 @@ hypredrv_LinearSystemSetInitialGuess(hypredrv_t *hypredrv, hypredrv_GuessUpdate 
    if (!status && install)
    {
       const hypredrv_VectorUpdate updates[] = {
-         {&hypredrv->vec_x0, guess,
-          (bool)(!vector || hypredrv_AttachmentIsOwned(hypredrv->lib_mode))},
-         {&hypredrv->vec_x, solution, true}};
+         hypredrv_IJUpdate(
+            &hypredrv->vec_x0, guess,
+            (bool)(!vector || hypredrv_AttachmentIsOwned(hypredrv->lib_mode))),
+         hypredrv_IJUpdate(&hypredrv->vec_x, solution, true)};
       hypredrv_ObjectInstallVectors(hypredrv, 2, updates);
       guess = solution = NULL;
    }
@@ -1746,8 +1754,8 @@ hypredrv_LinearSystemSetInitialGuess(hypredrv_t *hypredrv, hypredrv_GuessUpdate 
 uint32_t
 hypredrv_LinearSystemSetReferenceSolution(hypredrv_t *hypredrv, HYPRE_IJVector vector)
 {
-   hypredrv_VectorUpdate update = {&hypredrv->vec_xref, vector,
-                                   hypredrv_AttachmentIsOwned(hypredrv->lib_mode)};
+   hypredrv_VectorUpdate update = hypredrv_IJUpdate(
+      &hypredrv->vec_xref, vector, hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
    if (vector)
       return VectorsFinish(
          hypredrv, false, PrepareUserVector(hypredrv, vector, true, "Reference solution"),
@@ -1773,11 +1781,9 @@ hypredrv_LinearSystemSetReferenceSolution(hypredrv_t *hypredrv, HYPRE_IJVector v
    HYPREDRV_LOG_OBJECTF(3, hypredrv, "reference solution source: '%s'", filename);
    status |= hypredrv_RecordHypreError("Reference solution", HYPRE_GetError());
    if ((status = LS_SYNC(hypredrv->comm, status)) == ERROR_NONE)
-      status =
-         IJVectorReadFromFile(hypredrv->comm, filename, MEMLOC_GET(args), &update.handle);
-   if (!status)
-      status = PrepareUserVector(hypredrv, update.handle, true, "Reference solution");
-   update.owned = true;
+      status = IJVectorReadFromFile(hypredrv->comm, filename, MEMLOC_GET(args), &vector);
+   if (!status) status = PrepareUserVector(hypredrv, vector, true, "Reference solution");
+   update = hypredrv_IJUpdate(&hypredrv->vec_xref, vector, true);
    return VectorsFinish(hypredrv, true, status, 1, &update);
 }
 
@@ -1795,20 +1801,22 @@ hypredrv_LinearSystemResetInitialGuess(hypredrv_t *hypredrv)
       status = hypredrv_ErrorFail(
          ERROR_INVALID_VAL,
          "ResetInitialGuess: guess and working solution must be set first");
-   else if (!hypredrv_IJVectorLayoutsMatch(hypredrv->vec_x0.handle,
-                                           hypredrv->vec_x.handle, "ResetInitialGuess"))
+   else if (!hypredrv_IJVectorLayoutsMatch(hypredrv_VectorSlotIJ(&hypredrv->vec_x0),
+                                           hypredrv_VectorSlotIJ(&hypredrv->vec_x),
+                                           "ResetInitialGuess"))
       status = hypredrv_ErrorCodeGet();
    if (!status)
    {
-      hypre_ParVector *gp =
-         (hypre_ParVector *)hypredrv_IJVectorParVector(hypredrv->vec_x0.handle);
-      hypre_ParVector *sp =
-         (hypre_ParVector *)hypredrv_IJVectorParVector(hypredrv->vec_x.handle);
+      hypre_ParVector *gp = (hypre_ParVector *)hypredrv_IJVectorParVector(
+         hypredrv_VectorSlotIJ(&hypredrv->vec_x0));
+      hypre_ParVector *sp = (hypre_ParVector *)hypredrv_IJVectorParVector(
+         hypredrv_VectorSlotIJ(&hypredrv->vec_x));
       if (gp != sp && hypre_VectorData(hypre_ParVectorLocalVector(gp)) !=
                          hypre_VectorData(hypre_ParVectorLocalVector(sp)))
          LINSYS_HYPRE_CALL("ResetInitialGuess",
                            HYPRE_ParVectorCopy((HYPRE_ParVector)gp, (HYPRE_ParVector)sp));
-      hypredrv_ScalingApplyToVector(hypredrv->scaling_ctx, hypredrv->vec_x.handle,
+      hypredrv_ScalingApplyToVector(hypredrv->scaling_ctx,
+                                    hypredrv_VectorSlotIJ(&hypredrv->vec_x),
                                     SCALING_VECTOR_INITIAL_GUESS);
    }
    hypredrv_HypreConsumeErrors(MPI_COMM_SELF);
@@ -1847,8 +1855,8 @@ AttachPrecMatrix(hypredrv_t *hypredrv, HYPRE_IJMatrix mat)
    if (hypredrv_ErrorCodeActive()) return hypredrv_ErrorCodeGet();
    uint32_t status = ValidateAndPrepareMatrix(hypredrv, mat, "SetPrecMatrix");
    if (status) return status;
-   hypredrv_ObjectReplaceMatrix(hypredrv, &hypredrv->mat_M, mat,
-                                hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
+   hypredrv_ObjectReplaceIJMatrix(hypredrv, &hypredrv->mat_M, mat,
+                                  hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
    hypredrv->precmat_sequence_cache_args = NULL;
    return hypredrv_ErrorCodeGet();
 }
@@ -1897,7 +1905,7 @@ hypredrv_LinearSystemSetPrecMatrix(hypredrv_t *hypredrv, HYPRE_IJMatrix mat)
    HYPRE_IJMatrix repl = NULL;
    if (source == PRECMAT_MAIN)
    {
-      repl = hypredrv->mat_A.handle;
+      repl = hypredrv_MatrixSlotIJ(&hypredrv->mat_A);
       LS_LOG(3, hypredrv, ls_id, "preconditioner matrix source: reusing main %smatrix",
              args->precmat_sequence_filename[0] ? "sequence " : "");
    }
@@ -1909,8 +1917,9 @@ hypredrv_LinearSystemSetPrecMatrix(hypredrv_t *hypredrv, HYPRE_IJMatrix mat)
    {
       return hypredrv_ErrorCodeGet();
    }
-   hypredrv_ObjectReplaceMatrix(hypredrv, &hypredrv->mat_M, repl,
-                                (bool)(repl != hypredrv->mat_A.handle));
+   hypredrv_ObjectReplaceIJMatrix(
+      hypredrv, &hypredrv->mat_M, repl,
+      (bool)(repl != hypredrv_MatrixSlotIJ(&hypredrv->mat_A)));
    hypredrv->precmat_sequence_cache_args =
       fixed && hypredrv->mat_M.owned ? hypredrv->iargs : NULL;
    LS_LOG(3, hypredrv, ls_id, "preconditioner matrix setup end");

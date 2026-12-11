@@ -33,11 +33,13 @@ read_test_configured_matrix(MPI_Comm comm, const LS_args *args, HYPRE_IJMatrix m
       .comm  = comm,
       .iargs = inputs,
       .stats = stats,
-      .mat_A = {main ? main : *output, !main},
-      .mat_M = {main ? *output : NULL, main && *output != main}};
+      .mat_A = {(HYPRE_Matrix)(main ? main : *output), !main, HYPREDRV_INTERFACE_IJ},
+      .mat_M = {(HYPRE_Matrix)(main ? *output : NULL), main && *output != main,
+                HYPREDRV_INTERFACE_IJ}};
    if (main) hypredrv_LinearSystemSetPrecMatrix(&fixture, NULL);
    else hypredrv_LinearSystemReadMatrix(&fixture);
-   *output = main ? fixture.mat_M.handle : fixture.mat_A.handle;
+   *output = main ? hypredrv_MatrixSlotIJ(&fixture.mat_M)
+                  : hypredrv_MatrixSlotIJ(&fixture.mat_A);
    free(inputs);
 }
 
@@ -48,10 +50,10 @@ create_test_ijmatrix_1x1(double diag)
    ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &mat), 0);
    ASSERT_EQ(HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR), 0);
    ASSERT_EQ(HYPRE_IJMatrixInitialize_v2(mat, HYPRE_MEMORY_HOST), 0);
-   HYPRE_Int    nrows     = 1;
-   HYPRE_Int    ncols[1]  = {1};
-   HYPRE_BigInt rows[1]   = {0};
-   HYPRE_BigInt cols[1]   = {0};
+   HYPRE_Int     nrows     = 1;
+   HYPRE_Int     ncols[1]  = {1};
+   HYPRE_BigInt  rows[1]   = {0};
+   HYPRE_BigInt  cols[1]   = {0};
    HYPRE_Complex values[1] = {diag};
    ASSERT_EQ(HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, values), 0);
    ASSERT_EQ(HYPRE_IJMatrixAssemble(mat), 0);
@@ -65,7 +67,7 @@ create_test_ijvector_1x1(double value)
    ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 0, &vec), 0);
    ASSERT_EQ(HYPRE_IJVectorSetObjectType(vec, HYPRE_PARCSR), 0);
    ASSERT_EQ(HYPRE_IJVectorInitialize_v2(vec, HYPRE_MEMORY_HOST), 0);
-   HYPRE_BigInt idx[1] = {0};
+   HYPRE_BigInt  idx[1] = {0};
    HYPRE_Complex val[1] = {value};
    ASSERT_EQ(HYPRE_IJVectorSetValues(vec, 1, idx, val), 0);
    ASSERT_EQ(HYPRE_IJVectorAssemble(vec), 0);
@@ -128,10 +130,10 @@ create_test_ijmatrix_2x2(double a00, double a01, double a10, double a11)
    ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 1, 0, 1, &mat), 0);
    ASSERT_EQ(HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR), 0);
    ASSERT_EQ(HYPRE_IJMatrixInitialize_v2(mat, HYPRE_MEMORY_HOST), 0);
-   HYPRE_Int    nrows     = 2;
-   HYPRE_Int    ncols[2]  = {2, 2};
-   HYPRE_BigInt rows[2]   = {0, 1};
-   HYPRE_BigInt cols[4]   = {0, 1, 0, 1};
+   HYPRE_Int     nrows     = 2;
+   HYPRE_Int     ncols[2]  = {2, 2};
+   HYPRE_BigInt  rows[2]   = {0, 1};
+   HYPRE_BigInt  cols[4]   = {0, 1, 0, 1};
    HYPRE_Complex values[4] = {a00, a01, a10, a11};
    ASSERT_EQ(HYPRE_IJMatrixSetValues(mat, nrows, ncols, rows, cols, values), 0);
    ASSERT_EQ(HYPRE_IJMatrixAssemble(mat), 0);
@@ -145,7 +147,7 @@ create_test_ijvector_2x1(double v0, double v1)
    ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 1, &vec), 0);
    ASSERT_EQ(HYPRE_IJVectorSetObjectType(vec, HYPRE_PARCSR), 0);
    ASSERT_EQ(HYPRE_IJVectorInitialize_v2(vec, HYPRE_MEMORY_HOST), 0);
-   HYPRE_BigInt idx[2] = {0, 1};
+   HYPRE_BigInt  idx[2] = {0, 1};
    HYPRE_Complex val[2] = {v0, v1};
    ASSERT_EQ(HYPRE_IJVectorSetValues(vec, 2, idx, val), 0);
    ASSERT_EQ(HYPRE_IJVectorAssemble(vec), 0);

@@ -14,7 +14,7 @@ hypredrive_lsseq_LDADD = libHYPREDRV_internal.la
 noinst_LTLIBRARIES = libHYPREDRV_internal.la
 lib_LTLIBRARIES = libHYPREDRV.la
 libHYPREDRV_internal_la_SOURCES = src/internal/error.c src/internal/eigspec.c src/internal/info.c src/internal/stats.c src/internal/utils.c src/internal/containers.c src/internal/yaml.c\
-                         src/internal/field.c src/internal/vector_tags.c src/internal/vector.c src/internal/matrix.c src/internal/linsys.c src/internal/linsys_print.c src/internal/cheby.c src/internal/amg.c\
+                         src/internal/field.c src/internal/vector_tags.c src/internal/vector.c src/internal/matrix.c src/internal/linsys.c src/internal/linsys_print.c src/internal/cheby.c src/internal/algebra.c src/internal/amg.c\
                          src/internal/ams.c src/internal/ads.c src/internal/fsai.c src/internal/ilu.c src/internal/schwarz.c src/internal/mgr_config.c src/internal/mgr_wrappers.c src/internal/mgr_reuse.c src/internal/mgr_construct.c src/internal/precon.c \
 			 src/internal/precon_reuse.c src/internal/presets.c \
 			 src/internal/direct.c src/internal/dsuperlu.c src/internal/mumps.c \

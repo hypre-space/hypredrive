@@ -68,7 +68,8 @@ SetMatrixOperatorSlot(hypredrv_t *hypredrv, PreconOpTag tag, int level,
    {
       status = hypredrv_IJMatrixValidate(matrix, label);
       for (int i = 0; check_dup_schur && i < MAX_MGR_LEVELS - 1; i++)
-         if (i != level && matrix == hypredrv->mat_coarse_schur[i].handle)
+         if (i != level &&
+             matrix == hypredrv_MatrixSlotIJ(&hypredrv->mat_coarse_schur[i]))
             status |= hypredrv_ErrorFail(
                ERROR_INVALID_VAL,
                "A coarse Schur matrix cannot be registered at multiple MGR levels");
@@ -77,9 +78,9 @@ SetMatrixOperatorSlot(hypredrv_t *hypredrv, PreconOpTag tag, int level,
    hypredrv_ObjectPrepareExecution(hypredrv, matrix, 1);
    status = hypredrv_RecordHypreError(mig_label, HYPRE_GetError());
    if ((status = OpStatusSync(hypredrv->comm, status)) != ERROR_NONE) return status;
-   OpInvalidate(hypredrv, (bool)(slot->handle != matrix), consumers);
-   hypredrv_ObjectReplaceMatrix(hypredrv, slot, matrix,
-                                hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
+   OpInvalidate(hypredrv, (bool)(hypredrv_MatrixSlotIJ(slot) != matrix), consumers);
+   hypredrv_ObjectReplaceIJMatrix(hypredrv, slot, matrix,
+                                  hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
    return ERROR_NONE;
 }
 
@@ -117,7 +118,8 @@ hypredrv_PreconSetCoordinates(hypredrv_t *hypredrv, HYPRE_IJVector x, HYPRE_IJVe
    bool           changed = false;
    for (int i = 0; i < 3 && !status; i++)
    {
-      changed = (bool)(changed || vecs[i] != hypredrv->vec_coord[i].handle);
+      changed =
+         (bool)(changed || vecs[i] != hypredrv_VectorSlotIJ(&hypredrv->vec_coord[i]));
       if (!vecs[i]) continue;
       status = hypredrv_IJVectorValidate(vecs[i], true, "Coordinates", NULL);
       if (status) break;
@@ -131,9 +133,10 @@ hypredrv_PreconSetCoordinates(hypredrv_t *hypredrv, HYPRE_IJVector x, HYPRE_IJVe
    if ((status = OpStatusSync(hypredrv->comm, status)) != ERROR_NONE) return status;
    OpInvalidate(hypredrv, changed, (1u << PRECON_AMS) | (1u << PRECON_ADS));
    bool                        own   = hypredrv_AttachmentIsOwned(hypredrv->lib_mode);
-   const hypredrv_VectorUpdate upd[] = {{&hypredrv->vec_coord[0], x, own},
-                                        {&hypredrv->vec_coord[1], y, own},
-                                        {&hypredrv->vec_coord[2], z, own}};
+   const hypredrv_VectorUpdate upd[] = {
+      hypredrv_IJUpdate(&hypredrv->vec_coord[0], x, own),
+      hypredrv_IJUpdate(&hypredrv->vec_coord[1], y, own),
+      hypredrv_IJUpdate(&hypredrv->vec_coord[2], z, own)};
    hypredrv_ObjectInstallVectors(hypredrv, 3, upd);
    return ERROR_NONE;
 }

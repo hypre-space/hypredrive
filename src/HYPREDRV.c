@@ -424,7 +424,8 @@ HYPREDRV_LinearSystemGetSolutionLength(HYPREDRV_t hypredrv, HYPRE_BigInt *length
    HYPRE_BigInt ilower = 0, iupper = -1;
    uint32_t     rc = hypredrv_RecordHypreError(
       "HYPREDRV_LinearSystemGetSolutionLength",
-      HYPRE_IJVectorGetLocalRange(hypredrv->vec_x.handle, &ilower, &iupper));
+      HYPRE_IJVectorGetLocalRange(hypredrv_VectorSlotIJ(&hypredrv->vec_x), &ilower,
+                                      &iupper));
    if (!rc) *length = iupper - ilower + 1;
    return rc ? rc : hypredrv_ErrorCodeGet();
 }
@@ -435,7 +436,8 @@ HYPREDRV_LinearSystemGetSolutionNorm(HYPREDRV_t hypredrv, const char *norm_type,
 {
    HYPREDRV_API_ENTER();
    if (!norm_type || !norm) return hypredrv_ErrorFail(ERROR_INVALID_VAL, NULL);
-   hypredrv_LinearSystemComputeVectorNorm(hypredrv->vec_x.handle, norm_type, norm);
+   hypredrv_LinearSystemComputeVectorNorm(hypredrv_VectorSlotIJ(&hypredrv->vec_x),
+                                          norm_type, norm);
    return hypredrv_ErrorCodeGet();
 }
 
@@ -445,7 +447,8 @@ HYPREDRV_LinearSystemGetRHSValues(HYPREDRV_t hypredrv, HYPRE_Complex **rhs_data)
    HYPREDRV_API_ENTER();
    if (!rhs_data || !hypredrv->vec_b.handle)
       return hypredrv_ErrorFail(ERROR_INVALID_VAL, NULL);
-   *rhs_data = hypredrv_IJVectorData(hypredrv->vec_b.handle, HYPRE_MEMORY_UNDEFINED);
+   *rhs_data = hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&hypredrv->vec_b),
+                                     HYPRE_MEMORY_UNDEFINED);
    return hypredrv_ErrorCodeGet();
 }
 
@@ -472,9 +475,9 @@ HYPREDRV_LinearSystemPrint(HYPREDRV_t hypredrv)
 {
    HYPREDRV_API_ENTER();
    HYPREDRV_CHECK_ARGS();
-   hypredrv_LinearSystemPrintData(hypredrv->comm, &hypredrv->iargs->ls,
-                                  hypredrv->mat_A.handle, hypredrv->vec_b.handle,
-                                  hypredrv->dofmap);
+   hypredrv_LinearSystemPrintData(
+      hypredrv->comm, &hypredrv->iargs->ls, hypredrv_MatrixSlotIJ(&hypredrv->mat_A),
+      hypredrv_VectorSlotIJ(&hypredrv->vec_b), hypredrv->dofmap);
    return hypredrv_ErrorCodeGet();
 }
 

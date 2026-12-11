@@ -37,16 +37,32 @@ struct hypredrv_struct
    bool                    lib_mode, precon_is_setup, stats_printed;
 };
 
+/* `kind` is last, so {slot, handle, owned} initializers select IJ. */
 typedef struct
 {
    hypredrv_VectorSlot *slot;
-   HYPRE_IJVector       handle;
+   HYPRE_Vector         handle;
    bool                 owned;
+   hypredrv_Interface   kind;
 } hypredrv_VectorUpdate;
 
-void     hypredrv_ObjectInstallVectors(hypredrv_t *, int, const hypredrv_VectorUpdate *);
-void     hypredrv_ObjectReplaceMatrix(hypredrv_t *, hypredrv_MatrixSlot *, HYPRE_IJMatrix,
-                                      bool);
+static inline hypredrv_VectorUpdate
+hypredrv_IJUpdate(hypredrv_VectorSlot *slot, HYPRE_IJVector vector, bool owned)
+{
+   return (hypredrv_VectorUpdate){slot, (HYPRE_Vector)vector, owned,
+                                  HYPREDRV_INTERFACE_IJ};
+}
+
+void hypredrv_ObjectInstallVectors(hypredrv_t *, int, const hypredrv_VectorUpdate *);
+void hypredrv_ObjectReplaceMatrix(hypredrv_t *, hypredrv_MatrixSlot *, HYPRE_Matrix, bool,
+                                  hypredrv_Interface);
+static inline void
+hypredrv_ObjectReplaceIJMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
+                               HYPRE_IJMatrix matrix, bool owned)
+{
+   hypredrv_ObjectReplaceMatrix(hypredrv, slot, (HYPRE_Matrix)matrix, owned,
+                                HYPREDRV_INTERFACE_IJ);
+}
 uint32_t hypredrv_ObjectCheckInit(void);
 uint32_t hypredrv_ObjectCheckLive(hypredrv_t *);
 void     hypredrv_ObjectInitialize(void);

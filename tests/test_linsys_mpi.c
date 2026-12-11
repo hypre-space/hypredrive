@@ -21,8 +21,8 @@
 #include "HYPRE_IJ_mv.h"
 #include "_hypre_parcsr_mv.h"
 #include "_hypre_utilities.h"
-#include "internal/gen_macros.h"
 #include "internal/error.h"
+#include "internal/gen_macros.h"
 #include "internal/linsys.h"
 #include "object.h"
 #include "test_helpers.h"
@@ -39,23 +39,22 @@
  * Shared linear-system MPI test fixtures & helpers
  *-----------------------------------------------------------------------------*/
 
-static const char *kCSRBaseYAML =
-   "general:\n"
-   "  statistics: off\n"
-   "  exec_policy: host\n"
-   "linear_system:\n"
-   "  init_guess_mode: zeros\n"
-   "solver:\n"
-   "  pcg:\n"
-   "    max_iter: 100\n"
-   "    relative_tol: 1.0e-8\n"
-   "    print_level: 0\n"
+static const char *kCSRBaseYAML = "general:\n"
+                                  "  statistics: off\n"
+                                  "  exec_policy: host\n"
+                                  "linear_system:\n"
+                                  "  init_guess_mode: zeros\n"
+                                  "solver:\n"
+                                  "  pcg:\n"
+                                  "    max_iter: 100\n"
+                                  "    relative_tol: 1.0e-8\n"
+                                  "    print_level: 0\n"
 #if defined(HYPRE_COMPLEX) && HYPREDRV_HYPRE_RELEASE_NUMBER == 23100
-   "preconditioner: none\n";
+                                  "preconditioner: none\n";
 #else
-   "preconditioner:\n"
-   "  amg:\n"
-   "    print_level: 0\n";
+                                  "preconditioner:\n"
+                                  "  amg:\n"
+                                  "    print_level: 0\n";
 #endif
 
 static void
@@ -83,8 +82,8 @@ static HYPRE_IJMatrix
 create_diag_matrix(MPI_Comm comm, HYPRE_BigInt first, int count, double diag)
 {
    HYPRE_IJMatrix matrix = NULL;
-   ASSERT_EQ(HYPRE_IJMatrixCreate(comm, first, first + count - 1, first, first + count - 1,
-                                  &matrix),
+   ASSERT_EQ(HYPRE_IJMatrixCreate(comm, first, first + count - 1, first,
+                                  first + count - 1, &matrix),
              0);
    ASSERT_EQ(HYPRE_IJMatrixSetObjectType(matrix, HYPRE_PARCSR), 0);
    ASSERT_EQ(HYPRE_IJMatrixInitialize_v2(matrix, HYPRE_MEMORY_HOST), 0);
@@ -117,10 +116,11 @@ create_solution_obj(MPI_Comm comm, int device, HYPRE_BigInt first, int count, in
    ASSERT_EQ(HYPREDRV_Create(comm, &obj), ERROR_NONE);
    if (library) ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
    char yaml[256];
-   snprintf(yaml, sizeof(yaml),
-            "general:\n  statistics: off\n  exec_policy: %s\n"
-            "linear_system:\n  init_guess_mode: previous\nsolver: gmres\npreconditioner: amg\n",
-            device ? "device" : "host");
+   snprintf(
+      yaml, sizeof(yaml),
+      "general:\n  statistics: off\n  exec_policy: %s\n"
+      "linear_system:\n  init_guess_mode: previous\nsolver: gmres\npreconditioner: amg\n",
+      device ? "device" : "host");
    char *argv[] = {yaml};
    ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
    HYPRE_IJVector rhs = create_const_vector(comm, first, count, 2.0);
@@ -146,10 +146,11 @@ build_local_laplacian_csr(HYPRE_BigInt N, HYPRE_BigInt row_start, HYPRE_BigInt r
 {
    HYPRE_BigInt  nrows   = row_end - row_start + 1;
    HYPRE_BigInt  max_nnz = 3 * nrows;
-   HYPRE_BigInt *indptr  = (HYPRE_BigInt *)malloc(sizeof(HYPRE_BigInt) * (size_t)(nrows + 1));
-   HYPRE_BigInt *cols    = (HYPRE_BigInt *)malloc(sizeof(HYPRE_BigInt) * (size_t)max_nnz);
-   HYPRE_Real   *data    = (HYPRE_Real *)malloc(sizeof(HYPRE_Real) * (size_t)max_nnz);
-   HYPRE_Real   *rhs     = (HYPRE_Real *)malloc(sizeof(HYPRE_Real) * (size_t)nrows);
+   HYPRE_BigInt *indptr =
+      (HYPRE_BigInt *)malloc(sizeof(HYPRE_BigInt) * (size_t)(nrows + 1));
+   HYPRE_BigInt *cols = (HYPRE_BigInt *)malloc(sizeof(HYPRE_BigInt) * (size_t)max_nnz);
+   HYPRE_Real   *data = (HYPRE_Real *)malloc(sizeof(HYPRE_Real) * (size_t)max_nnz);
+   HYPRE_Real   *rhs  = (HYPRE_Real *)malloc(sizeof(HYPRE_Real) * (size_t)nrows);
    ASSERT_TRUE(indptr && cols && data && rhs);
 
    HYPRE_BigInt k = 0;
@@ -193,7 +194,8 @@ create_mode_object(MPI_Comm comm, int device, HYPRE_BigInt first, int count)
    HYPRE_IJMatrix matrix = create_diag_matrix(comm, first, count, 1.0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)matrix), ERROR_NONE);
    hypredrv_InputArgsActivePrecon(obj->iargs)->method = PRECON_MGR;
-   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &hypredrv_InputArgsActivePrecon(obj->iargs)->mgr);
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema,
+                          &hypredrv_InputArgsActivePrecon(obj->iargs)->mgr);
    return obj;
 }
 
@@ -224,13 +226,13 @@ create_operator_object(MPI_Comm comm, const char *method, int device)
    HYPRE_IJMatrix mat_C = create_diag_matrix(comm, first, count, 0.0);
    HYPRE_IJMatrix mat_A = create_diag_matrix(comm, first, count, 2.0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)mat_A), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)mat_G), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)mat_G),
+             ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)mat_C), ERROR_NONE);
    HYPRE_IJVector coords = create_const_vector(comm, first, count, 1.0);
    ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)coords), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)coords,
-                                                 (HYPRE_Vector)coords,
-                                                 (HYPRE_Vector)coords),
+   ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(
+                obj, (HYPRE_Vector)coords, (HYPRE_Vector)coords, (HYPRE_Vector)coords),
              ERROR_NONE);
    return obj;
 }
@@ -256,9 +258,11 @@ create_dofmap_object(MPI_Comm comm, const char *precon, int device)
    HYPRE_BigInt first     = 2 * rank;
    HYPRE_BigInt offsets[] = {0, 1, 2}, columns[] = {first, first + 1};
    HYPRE_Real   values[] = {2.0, 2.0}, rhs[] = {4.0, 4.0};
-   ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, first, first + 1, offsets, columns, values),
+   ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, first, first + 1, offsets,
+                                                   columns, values),
              ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, first, first + 1, rhs), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, first, first + 1, rhs),
+             ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, 1, 2), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
@@ -282,8 +286,10 @@ test_csr_solves_validation_and_ownership(void)
       build_local_laplacian_csr(16, 0, 15, &indptr, &cols, &data, &rhs);
 
       HYPREDRV_t obj = create_csr_lib_obj(MPI_COMM_SELF);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 15, indptr, cols, data), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 15, indptr, cols, data), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 15, indptr, cols, data),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 15, indptr, cols, data),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 15, rhs), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 15, rhs), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
@@ -305,8 +311,9 @@ test_csr_solves_validation_and_ownership(void)
 
       HYPRE_BigInt off_ptr[2] = {2, 3}, off_cols[3] = {99, 99, 0};
       HYPRE_Real   off_data[3] = {-10.0, -10.0, 3.0}, rhs1[1] = {6.0};
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, off_ptr, off_cols, off_data),
-                ERROR_NONE);
+      ASSERT_EQ(
+         HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, off_ptr, off_cols, off_data),
+         ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 0, rhs1), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
@@ -317,41 +324,56 @@ test_csr_solves_validation_and_ownership(void)
       ASSERT_EQ_DOUBLE(sol_norm, 2.0, 1e-6);
 
       HYPRE_BigInt empty_ptr[4] = {0, 0, 0, 0};
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 2, empty_ptr, NULL, NULL), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 2, empty_ptr, NULL, NULL),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 
-   /* Invalid args, non-monotone indptr, out-of-range cols, INT_MAX overflow, RHS mismatch */
+   /* Invalid args, non-monotone indptr, out-of-range cols, INT_MAX overflow, RHS mismatch
+    */
    {
-      HYPREDRV_t   obj    = create_csr_lib_obj(MPI_COMM_SELF);
-      HYPRE_BigInt p1[2]  = {0, 1}, pneg[2] = {-1, 0}, cneg[1] = {-1}, coob[1] = {1};
-      HYPRE_BigInt pbad[4] = {0, 2, 1, 3}, c3[3] = {0, 1, 2}, pspike[3] = {0, 4, 1}, c0[1] = {0};
-      HYPRE_Real   d3[3]  = {1.0, 1.0, 1.0}, d1[1] = {1.0};
+      HYPREDRV_t   obj   = create_csr_lib_obj(MPI_COMM_SELF);
+      HYPRE_BigInt p1[2] = {0, 1}, pneg[2] = {-1, 0}, cneg[1] = {-1}, coob[1] = {1};
+      HYPRE_BigInt pbad[4] = {0, 2, 1, 3}, c3[3] = {0, 1, 2}, pspike[3] = {0, 4, 1},
+                   c0[1] = {0};
+      HYPRE_Real d3[3] = {1.0, 1.0, 1.0}, d1[1] = {1.0};
 
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 4, NULL, NULL, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 5, 4, p1, NULL, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, p1, NULL, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, pneg, c0, d1) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, p1, cneg, d1) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, p1, coob, d1) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 2, pbad, c3, d3) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, pspike, c0, d1) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 4, NULL, NULL, NULL) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 5, 4, p1, NULL, NULL) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, p1, NULL, NULL) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, pneg, c0, d1) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, p1, cneg, d1) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, p1, coob, d1) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 2, pbad, c3, d3) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, pspike, c0, d1) &
+                  ERROR_INVALID_VAL);
 
       if (sizeof(HYPRE_BigInt) > sizeof(HYPRE_Int) && sizeof(HYPRE_Int) == sizeof(int))
       {
          HYPRE_BigInt too_many  = (HYPRE_BigInt)((long long)INT_MAX + 1LL);
          HYPRE_BigInt pdummy[2] = {0, 0}, pnnz[2] = {0, too_many};
-         ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, too_many - 1, pdummy, NULL, NULL) &
+         ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, too_many - 1, pdummy,
+                                                           NULL, NULL) &
                      ERROR_INVALID_VAL);
          ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, pnnz, NULL, NULL) &
                      ERROR_INVALID_VAL);
       }
 
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 4, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 5, 4, d1) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 4, NULL) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 5, 4, d1) &
+                  ERROR_INVALID_VAL);
       clear_test_errors();
       ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, p1, c0, d1), ERROR_NONE);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 1, 1, d1) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 1, 1, d1) &
+                  ERROR_INVALID_VAL);
 
       HYPRE_BigInt p10[11], c10[10];
       HYPRE_Real   d10[10], rshort[6] = {0.0};
@@ -363,8 +385,10 @@ test_csr_solves_validation_and_ownership(void)
       }
       p10[10] = 10;
       clear_test_errors();
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 9, p10, c10, d10), ERROR_NONE);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 5, rshort) & ERROR_INVALID_VAL);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 9, p10, c10, d10),
+                ERROR_NONE);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 5, rshort) &
+                  ERROR_INVALID_VAL);
       clear_test_errors();
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
@@ -374,17 +398,22 @@ test_csr_solves_validation_and_ownership(void)
       HYPREDRV_t   obj   = create_csr_lib_obj(MPI_COMM_SELF);
       HYPRE_BigInt ptr[] = {0, 1, 2}, bad[] = {0, 2, 1}, cols[] = {0, 1};
       HYPRE_Real   values[] = {2.0, 2.0}, rhs[] = {1.0, 1.0};
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, ptr, cols, values), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, ptr, cols, values),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, rhs), ERROR_NONE);
-      HYPRE_IJMatrix old_matrix = obj->mat_A.handle;
-      HYPRE_IJVector old_rhs    = obj->vec_b.handle;
-      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)old_rhs), ERROR_NONE);
+      HYPRE_IJMatrix old_matrix = hypredrv_MatrixSlotIJ(&obj->mat_A);
+      HYPRE_IJVector old_rhs    = hypredrv_VectorSlotIJ(&obj->vec_b);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)old_rhs),
+                ERROR_NONE);
 
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, bad, cols, values) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(obj->mat_A.handle == old_matrix && obj->mat_A.owned);
-      ASSERT_TRUE(obj->mat_M.handle == old_matrix && !obj->mat_M.owned);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(obj->vec_b.handle == old_rhs && obj->vec_b.owned && obj->vec_xref.handle == old_rhs);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, bad, cols, values) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(hypredrv_MatrixSlotIJ(&obj->mat_A) == old_matrix && obj->mat_A.owned);
+      ASSERT_TRUE(hypredrv_MatrixSlotIJ(&obj->mat_M) == old_matrix && !obj->mat_M.owned);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, NULL) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(hypredrv_VectorSlotIJ(&obj->vec_b) == old_rhs && obj->vec_b.owned &&
+                  hypredrv_VectorSlotIJ(&obj->vec_xref) == old_rhs);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
@@ -396,7 +425,8 @@ test_csr_solves_validation_and_ownership(void)
 
       values[0] = values[1] = 4.0;
       rhs[0] = rhs[1] = 2.0;
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, ptr, cols, values), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, ptr, cols, values),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, rhs), ERROR_NONE);
       ASSERT_NULL(obj->vec_xref.handle);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
@@ -413,10 +443,12 @@ test_csr_solves_validation_and_ownership(void)
       HYPRE_IJVector bvec   = create_test_ijvector_1x1(2.0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)matrix), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)bvec), ERROR_NONE);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, NULL, NULL, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 0, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(obj->mat_A.handle == matrix && !obj->mat_A.owned);
-      ASSERT_TRUE(obj->vec_b.handle == bvec && !obj->vec_b.owned);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, NULL, NULL, NULL) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 0, NULL) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(hypredrv_MatrixSlotIJ(&obj->mat_A) == matrix && !obj->mat_A.owned);
+      ASSERT_TRUE(hypredrv_VectorSlotIJ(&obj->vec_b) == bvec && !obj->vec_b.owned);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
       HYPRE_Complex actual = 0.0;
       ASSERT_EQ(HYPRE_IJVectorGetValues(bvec, 1, &col, &actual), 0);
@@ -425,26 +457,31 @@ test_csr_solves_validation_and_ownership(void)
       HYPRE_IJMatrixDestroy(matrix);
 
 #ifdef HYPRE_USING_GPU
-      obj               = create_csr_lib_obj(MPI_COMM_SELF);
-      char  yaml[]      = "general:\n  statistics: off\n  exec_policy: device\n"
-                          "solver: pcg\npreconditioner: amg\n";
-      char *argv[]      = {yaml};
+      obj          = create_csr_lib_obj(MPI_COMM_SELF);
+      char  yaml[] = "general:\n  statistics: off\n  exec_policy: device\n"
+                     "solver: pcg\npreconditioner: amg\n";
+      char *argv[] = {yaml};
       ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
       HYPRE_BigInt drows[] = {1, 2, 3}, dcols[] = {-99, 0, 1};
       HYPRE_Real   dvals[] = {-100.0, 2.0, 3.0}, drhs[] = {4.0, 9.0};
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, drows, dcols, dvals), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, drows, dcols, dvals),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, drhs), ERROR_NONE);
-      HYPRE_IJMatrix dmat = obj->mat_A.handle;
+      HYPRE_IJMatrix dmat   = obj->mat_A.handle;
       HYPRE_IJVector drhs_h = obj->vec_b.handle;
       void          *nat_m = NULL, *nat_b = NULL;
       ASSERT_EQ(HYPRE_IJMatrixGetObject(dmat, &nat_m), 0);
       ASSERT_EQ(HYPRE_IJVectorGetObject(drhs_h, &nat_b), 0);
-      ASSERT_EQ(hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)nat_m), HYPRE_MEMORY_DEVICE);
-      ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)nat_b), HYPRE_MEMORY_DEVICE);
+      ASSERT_EQ(hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)nat_m),
+                HYPRE_MEMORY_DEVICE);
+      ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)nat_b),
+                HYPRE_MEMORY_DEVICE);
       HYPRE_BigInt bad_dcols[] = {-99, 0, 2};
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, drows, bad_dcols, dvals) &
+      ASSERT_TRUE(
+         HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, drows, bad_dcols, dvals) &
+         ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, NULL) &
                   ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, NULL) & ERROR_INVALID_VAL);
       ASSERT_PTR_EQ(obj->mat_A.handle, dmat);
       ASSERT_PTR_EQ(obj->vec_b.handle, drhs_h);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
@@ -478,7 +515,8 @@ test_csr_solves_validation_and_ownership(void)
 static void
 test_solution_ownership_aliases_and_validation(void)
 {
-   /* Failed default solution preserves borrowed buffer; configured vectors require iargs */
+   /* Failed default solution preserves borrowed buffer; configured vectors require iargs
+    */
    {
       HYPREDRV_t obj = NULL;
       ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
@@ -494,8 +532,9 @@ test_solution_ownership_aliases_and_validation(void)
       HYPRE_IJVector rhs = create_const_vector(MPI_COMM_SELF, 0, 2, 3.0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)rhs), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)rhs), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)rhs), ERROR_NONE);
-      HYPRE_IJVector sol = obj->vec_x.handle;
+      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)rhs),
+                ERROR_NONE);
+      HYPRE_IJVector sol = hypredrv_VectorSlotIJ(&obj->vec_x);
       uint32_t (*const setters[])(HYPREDRV_t, HYPRE_Vector) = {
          HYPREDRV_LinearSystemSetRHS, HYPREDRV_LinearSystemSetInitialGuess,
          HYPREDRV_LinearSystemSetReferenceSolution};
@@ -507,7 +546,8 @@ test_solution_ownership_aliases_and_validation(void)
          ASSERT_PTR_EQ(obj->vec_xref.handle, rhs);
          ASSERT_PTR_EQ(obj->vec_x.handle, sol);
       }
-      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(rhs, HYPRE_MEMORY_HOST)[0], 3.0, 0.0);
+      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(rhs, HYPRE_MEMORY_HOST)[0], 3.0,
+                       0.0);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 
       /* Supplied guess before parsing */
@@ -516,7 +556,8 @@ test_solution_ownership_aliases_and_validation(void)
       HYPRE_IJVector guess = create_const_vector(MPI_COMM_SELF, 0, 2, 3.0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)rhs), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, NULL), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)guess), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)guess),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
       HYPRE_Complex *data = NULL;
       ASSERT_EQ(test_copy_solution_values(obj, &data), ERROR_NONE);
@@ -524,11 +565,13 @@ test_solution_ownership_aliases_and_validation(void)
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 
-   /* Failed guess preserves vectors & VectorTags; reference alias survives solution replacement */
+   /* Failed guess preserves vectors & VectorTags; reference alias survives solution
+    * replacement */
    {
       HYPREDRV_t obj = create_solution_obj(MPI_COMM_SELF, 0, 0, 2, 0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-      HYPRE_IJVector old_x0 = obj->vec_x0.handle, old_x = obj->vec_x.handle;
+      HYPRE_IJVector old_x0 = hypredrv_VectorSlotIJ(&obj->vec_x0),
+                     old_x  = hypredrv_VectorSlotIJ(&obj->vec_x);
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)
       const int labels[] = {0, 0};
       ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 2, labels), ERROR_NONE);
@@ -550,10 +593,12 @@ test_solution_ownership_aliases_and_validation(void)
       void *native = NULL;
       ASSERT_EQ(HYPRE_IJVectorGetObject(old_x, &native), 0);
       ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)native, 5.0), 0);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)old_x), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)old_x),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, NULL), ERROR_NONE);
       ASSERT_PTR_EQ(obj->vec_xref.handle, old_x);
-      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(old_x, HYPRE_MEMORY_HOST)[0], 5.0, 0.0);
+      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(old_x, HYPRE_MEMORY_HOST)[0], 5.0,
+                       0.0);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 
@@ -567,18 +612,21 @@ test_solution_ownership_aliases_and_validation(void)
       };
       for (size_t p = 0; p < sizeof(locations) / sizeof(locations[0]); p++)
       {
-         HYPREDRV_t     obj      = create_solution_obj(MPI_COMM_SELF, locations[p], 0, 2, 1);
-         HYPRE_IJVector rhs      = obj->vec_b.handle;
-         HYPRE_IJVector guess    = create_const_vector(MPI_COMM_SELF, 0, 2, 3.0);
+         HYPREDRV_t     obj   = create_solution_obj(MPI_COMM_SELF, locations[p], 0, 2, 1);
+         HYPRE_IJVector rhs   = hypredrv_VectorSlotIJ(&obj->vec_b);
+         HYPRE_IJVector guess = create_const_vector(MPI_COMM_SELF, 0, 2, 3.0);
          HYPRE_IJVector solution = create_const_vector(MPI_COMM_SELF, 0, 2, 7.0);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)guess), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)solution), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)guess),
+                   ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)solution),
+                   ERROR_NONE);
          ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
          ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
          HYPRE_Complex *data = NULL;
          ASSERT_EQ(test_copy_solution_values(obj, &data), ERROR_NONE);
          ASSERT_EQ_DOUBLE((double)data[0], 7.0, 0.0);
-         ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(guess, HYPRE_MEMORY_HOST)[0], 3.0, 0.0);
+         ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(guess, HYPRE_MEMORY_HOST)[0], 3.0,
+                          0.0);
          ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
          ASSERT_EQ(HYPRE_IJVectorDestroy(rhs), 0);
          ASSERT_EQ(HYPRE_IJVectorDestroy(guess), 0);
@@ -588,20 +636,25 @@ test_solution_ownership_aliases_and_validation(void)
       for (int library = 0; library < 2; library++)
       {
          HYPREDRV_t     obj = create_solution_obj(MPI_COMM_SELF, 0, 0, 2, library);
-         HYPRE_IJVector rhs = obj->vec_b.handle;
+         HYPRE_IJVector rhs = hypredrv_VectorSlotIJ(&obj->vec_b);
          ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-         HYPRE_IJVector shared = obj->vec_x0.handle;
-         ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)shared), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)shared), ERROR_NONE);
+         HYPRE_IJVector shared = hypredrv_VectorSlotIJ(&obj->vec_x0);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)shared),
+                   ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)shared),
+                   ERROR_NONE);
          ASSERT_TRUE(obj->vec_x.owned && !obj->vec_x0.owned && !obj->vec_xref.owned);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)shared), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)shared),
+                   ERROR_NONE);
          ASSERT_TRUE(obj->vec_x0.owned && !obj->vec_xref.owned);
          ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
          ASSERT_PTR_EQ(obj->vec_xref.handle, shared);
          ASSERT_TRUE(obj->vec_xref.owned);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)obj->vec_b.handle), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)obj->vec_b.handle),
+         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)obj->vec_b.handle),
                    ERROR_NONE);
+         ASSERT_EQ(
+            HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)obj->vec_b.handle),
+            ERROR_NONE);
          ASSERT_EQ(obj->vec_b.owned, !library);
          ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
          HYPRE_Complex *data = NULL;
@@ -619,19 +672,24 @@ test_solution_ownership_aliases_and_validation(void)
          for (int share_sol = 0; share_sol < 2; share_sol++)
          {
             HYPREDRV_t     obj      = create_solution_obj(MPI_COMM_SELF, 0, 0, 2, 0);
-            HYPRE_IJVector original = obj->vec_b.handle;
-            ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)original), ERROR_NONE);
-            ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)original),
+            HYPRE_IJVector original = hypredrv_VectorSlotIJ(&obj->vec_b);
+            ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)original),
                       ERROR_NONE);
+            ASSERT_EQ(
+               HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)original),
+               ERROR_NONE);
             if (share_sol)
-               ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)original), ERROR_NONE);
+               ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)original),
+                         ERROR_NONE);
             if (from_array)
             {
                HYPRE_BigInt offsets[] = {0, 1, 2}, columns[] = {0, 1};
                HYPRE_Real   diagonal[] = {1.0, 1.0}, rhs[] = {8.0, 8.0};
-               ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, offsets, columns, diagonal),
+               ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, offsets,
+                                                               columns, diagonal),
                          ERROR_NONE);
-               ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, rhs), ERROR_NONE);
+               ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 1, rhs),
+                         ERROR_NONE);
             }
             else
             {
@@ -649,39 +707,52 @@ test_solution_ownership_aliases_and_validation(void)
 
       HYPREDRV_t     obj      = create_solution_obj(MPI_COMM_SELF, 0, 0, 2, 0);
       HYPRE_IJVector borrowed = create_const_vector(MPI_COMM_SELF, 0, 2, 9.0);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)borrowed), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)borrowed), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)borrowed), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)borrowed),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)borrowed),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)borrowed),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)borrowed), ERROR_NONE);
       ASSERT_FALSE(obj->vec_b.owned || obj->vec_x0.owned || obj->vec_xref.owned);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
-      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(borrowed, HYPRE_MEMORY_HOST)[0], 9.0, 0.0);
+      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(borrowed, HYPRE_MEMORY_HOST)[0], 9.0,
+                       0.0);
       ASSERT_EQ(HYPRE_IJVectorDestroy(borrowed), 0);
    }
 
-   /* Input validation (uninitialized, shifted, multivector) & private error preservation */
+   /* Input validation (uninitialized, shifted, multivector) & private error preservation
+    */
    {
       HYPREDRV_t obj = create_solution_obj(MPI_COMM_SELF, 0, 0, 2, 0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
-      HYPRE_IJVector old_x0 = obj->vec_x0.handle, old_x = obj->vec_x.handle, old_b = obj->vec_b.handle;
-      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)old_b), ERROR_NONE);
+      HYPRE_IJVector old_x0 = hypredrv_VectorSlotIJ(&obj->vec_x0),
+                     old_x  = hypredrv_VectorSlotIJ(&obj->vec_x),
+                     old_b  = hypredrv_VectorSlotIJ(&obj->vec_b);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)old_b),
+                ERROR_NONE);
 
       HYPRE_IJVector invalid = NULL;
       ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 1, &invalid), 0);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)invalid) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)invalid) &
+                  ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)invalid) &
                   ERROR_INVALID_VAL);
       ASSERT_EQ(HYPRE_IJVectorSetObjectType(invalid, HYPRE_PARCSR), 0);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)invalid) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)invalid) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)invalid) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)invalid) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)invalid) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)invalid) &
+                  ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)invalid) &
                   ERROR_INVALID_VAL);
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
       ASSERT_EQ(HYPRE_IJVectorSetNumComponents(invalid, 2), 0);
       ASSERT_EQ(HYPRE_IJVectorInitialize_v2(invalid, HYPRE_MEMORY_HOST), 0);
       ASSERT_EQ(HYPRE_IJVectorAssemble(invalid), 0);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)invalid) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)invalid) &
+                  ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)invalid) &
                   ERROR_INVALID_VAL);
 #endif
@@ -691,10 +762,12 @@ test_solution_ownership_aliases_and_validation(void)
       ASSERT_EQ(HYPRE_IJVectorDestroy(invalid), 0);
 
       HYPRE_IJVector shifted = create_const_vector(MPI_COMM_SELF, 1, 2, 6.0);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)shifted) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)shifted) &
+                  ERROR_INVALID_VAL);
       ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)shifted), ERROR_NONE);
       ASSERT_TRUE(HYPREDRV_LinearSystemResetInitialGuess(obj) & ERROR_INVALID_VAL);
-      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(shifted, HYPRE_MEMORY_HOST)[0], 6.0, 0.0);
+      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(shifted, HYPRE_MEMORY_HOST)[0], 6.0,
+                       0.0);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
       ASSERT_EQ(HYPRE_IJVectorDestroy(shifted), 0);
 
@@ -705,7 +778,8 @@ test_solution_ownership_aliases_and_validation(void)
       hypredrv_ErrorMsgAdd("Earlier private diagnostic");
       ASSERT_EQ(hypredrv_LinearSystemSetSolution(obj, NULL), ERROR_NONE);
       ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_MISSING_DOFMAP);
-      ASSERT_EQ(hypredrv_LinearSystemSetInitialGuess(obj, GUESS_REPLACE, NULL), ERROR_NONE);
+      ASSERT_EQ(hypredrv_LinearSystemSetInitialGuess(obj, GUESS_REPLACE, NULL),
+                ERROR_NONE);
       ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_MISSING_DOFMAP);
       ASSERT_EQ_U32(hypredrv_LinearSystemResetInitialGuess(obj), ERROR_MISSING_DOFMAP);
       ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, NULL), ERROR_NONE);
@@ -738,13 +812,16 @@ test_solution_generated_file_storage_and_warm_start(void)
          obj->iargs->ls.init_guess_mode = modes[m];
          ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
          void *native = NULL;
-         ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_x0.handle, &native), 0);
+         ASSERT_EQ(HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_x0), &native),
+                   0);
          ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)native),
                    locations[p] ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST);
-         HYPRE_Complex *data = hypredrv_IJVectorData(obj->vec_x0.handle, HYPRE_MEMORY_HOST);
+         HYPRE_Complex *data =
+            hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_x0), HYPRE_MEMORY_HOST);
          for (int i = 0; i < 2; i++)
          {
-            if (modes[m] == 3) ASSERT_TRUE(isfinite((double)data[i]) && fabs((double)data[i]) <= 1.0);
+            if (modes[m] == 3)
+               ASSERT_TRUE(isfinite((double)data[i]) && fabs((double)data[i]) <= 1.0);
             else ASSERT_EQ_DOUBLE((double)data[i], modes[m] == 1 ? 1.0 : 0.0, 0.0);
          }
          ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
@@ -761,7 +838,7 @@ test_solution_generated_file_storage_and_warm_start(void)
       HYPRE_Complex *data = NULL;
       ASSERT_EQ(test_copy_solution_values(obj, &data), ERROR_NONE);
       ASSERT_EQ_DOUBLE((double)data[0], 4.0, 0.0);
-      HYPRE_IJVector saved = obj->vec_x0.handle;
+      HYPRE_IJVector saved = hypredrv_VectorSlotIJ(&obj->vec_x0);
       write_shifted_vector_fixture(prefix, 8.0);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL) & ERROR_INVALID_VAL);
       ASSERT_PTR_EQ(obj->vec_x0.handle, saved);
@@ -776,23 +853,31 @@ test_solution_generated_file_storage_and_warm_start(void)
       ASSERT_PTR_EQ(obj->vec_x0.handle, saved);
       ASSERT_EQ(HYPRE_IJVectorDestroy(fvec), 0);
 
-      /* Configured RHS & reference storage (generated modes + file + shifted rejection) */
+      /* Configured RHS & reference storage (generated modes + file + shifted rejection)
+       */
       HYPRE_BigInt offsets[] = {0, 1, 2}, columns[] = {0, 1};
       HYPRE_Real   diagonal[] = {2.0, 3.0};
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, offsets, columns, diagonal),
-                ERROR_NONE);
-      ASSERT_EQ(hypredrv_IJMatrixMigrate(obj->mat_A.handle, HYPRE_MEMORY_HOST), 0);
+      ASSERT_EQ(
+         HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 1, offsets, columns, diagonal),
+         ERROR_NONE);
+      ASSERT_EQ(
+         hypredrv_IJMatrixMigrate(hypredrv_MatrixSlotIJ(&obj->mat_A), HYPRE_MEMORY_HOST),
+         0);
       for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
       {
          obj->iargs->ls.rhs_mode = modes[m];
          ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, NULL), ERROR_NONE);
          void *native = NULL;
-         ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_b.handle, &native), 0);
+         ASSERT_EQ(HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_b), &native),
+                   0);
          ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)native),
                    locations[p] ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST);
-         data = hypredrv_IJVectorData(obj->vec_b.handle, HYPRE_MEMORY_HOST);
+         data =
+            hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_b), HYPRE_MEMORY_HOST);
          HYPRE_Complex *ref =
-            modes[m] == 4 ? hypredrv_IJVectorData(obj->vec_xref.handle, HYPRE_MEMORY_HOST) : NULL;
+            modes[m] == 4 ? hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_xref),
+                                                  HYPRE_MEMORY_HOST)
+                          : NULL;
          for (int i = 0; i < 2; i++)
          {
             if (modes[m] == 4)
@@ -801,10 +886,11 @@ test_solution_generated_file_storage_and_warm_start(void)
                ASSERT_TRUE(isfinite((double)data[i]) && fabs((double)data[i]) <= 1.0);
             else ASSERT_EQ_DOUBLE((double)data[i], modes[m] == 0 ? 0.0 : 1.0, 0.0);
          }
-         ASSERT_EQ(HYPRE_IJMatrixGetObject(obj->mat_A.handle, &native), 0);
+         ASSERT_EQ(HYPRE_IJMatrixGetObject(hypredrv_MatrixSlotIJ(&obj->mat_A), &native),
+                   0);
          ASSERT_EQ(hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)native),
                    HYPRE_MEMORY_HOST);
-         HYPRE_IJVector saved_ref = obj->vec_xref.handle;
+         HYPRE_IJVector saved_ref = hypredrv_VectorSlotIJ(&obj->vec_xref);
          ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
          ASSERT_PTR_EQ(obj->vec_xref.handle, saved_ref);
       }
@@ -816,14 +902,16 @@ test_solution_generated_file_storage_and_warm_start(void)
       ASSERT_EQ(HYPRE_IJVectorPrint(fvec, prefix), 0);
       obj->iargs->ls.rhs_mode = 2;
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, NULL), ERROR_NONE);
-      HYPRE_IJVector saved_rhs = obj->vec_b.handle;
+      HYPRE_IJVector saved_rhs = hypredrv_VectorSlotIJ(&obj->vec_b);
       write_shifted_vector_fixture(prefix, 3.0);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, NULL) & ERROR_INVALID_VAL);
       ASSERT_PTR_EQ(obj->vec_b.handle, saved_rhs);
       ASSERT_EQ(HYPRE_IJVectorPrint(fvec, prefix), 0);
-      snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s", prefix);
+      snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s",
+               prefix);
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
-      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(obj->vec_xref.handle, HYPRE_MEMORY_HOST)[0],
+      ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(
+                          hypredrv_VectorSlotIJ(&obj->vec_xref), HYPRE_MEMORY_HOST)[0],
                        8.0, 0.0);
       ASSERT_EQ(HYPRE_IJVectorDestroy(fvec), 0);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
@@ -831,7 +919,7 @@ test_solution_generated_file_storage_and_warm_start(void)
       /* GetSolutionValues & CopySolutionValues preserve storage and validate args */
       const int counts[] = {2, 5, 1};
       obj                = create_solution_obj(MPI_COMM_SELF, locations[p], 0, 2, 1);
-      HYPRE_IJVector rhs = obj->vec_b.handle, sol = NULL;
+      HYPRE_IJVector rhs = hypredrv_VectorSlotIJ(&obj->vec_b), sol = NULL;
       for (size_t c = 0; c < 3; c++)
       {
          HYPRE_IJVector prev = sol;
@@ -848,13 +936,16 @@ test_solution_generated_file_storage_and_warm_start(void)
          {
             HYPRE_Complex       *ptr = NULL, host[5];
             HYPRE_MemoryLocation rep = HYPRE_MEMORY_UNDEFINED;
-            ASSERT_EQ(HYPREDRV_LinearSystemGetSolutionValues(obj, &ptr, &rep), ERROR_NONE);
+            ASSERT_EQ(HYPREDRV_LinearSystemGetSolutionValues(obj, &ptr, &rep),
+                      ERROR_NONE);
             ASSERT_PTR_EQ(ptr, native_data);
             ASSERT_EQ(rep, loc);
-            ASSERT_EQ(HYPREDRV_LinearSystemCopySolutionValues(obj, counts[c], host), ERROR_NONE);
+            ASSERT_EQ(HYPREDRV_LinearSystemCopySolutionValues(obj, counts[c], host),
+                      ERROR_NONE);
             for (int i = 0; i < counts[c]; i++)
                ASSERT_EQ_DOUBLE((double)host[i], read ? 11.0 : 7.0, 0.0);
-            if (!read) ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)par, 11.0), 0);
+            if (!read)
+               ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)par, 11.0), 0);
          }
          HYPRE_Complex host[6] = {0};
          ASSERT_EQ(HYPREDRV_LinearSystemCopySolutionValues(obj, 0, NULL), ERROR_NONE);
@@ -863,12 +954,16 @@ test_solution_generated_file_storage_and_warm_start(void)
          ASSERT_EQ_DOUBLE((double)host[1], 0.0, 0.0);
          ASSERT_EQ_U32(HYPREDRV_LinearSystemCopySolutionValues(obj, counts[c] + 1, host),
                        ERROR_INVALID_VAL);
-         ASSERT_EQ_U32(HYPREDRV_LinearSystemCopySolutionValues(obj, -1, host), ERROR_INVALID_VAL);
-         ASSERT_EQ_U32(HYPREDRV_LinearSystemCopySolutionValues(obj, 1, NULL), ERROR_INVALID_VAL);
+         ASSERT_EQ_U32(HYPREDRV_LinearSystemCopySolutionValues(obj, -1, host),
+                       ERROR_INVALID_VAL);
+         ASSERT_EQ_U32(HYPREDRV_LinearSystemCopySolutionValues(obj, 1, NULL),
+                       ERROR_INVALID_VAL);
          HYPRE_Complex       *ptr = NULL;
          HYPRE_MemoryLocation rep;
-         ASSERT_EQ_U32(HYPREDRV_LinearSystemGetSolutionValues(obj, &ptr, NULL), ERROR_INVALID_VAL);
-         ASSERT_EQ_U32(HYPREDRV_LinearSystemGetSolutionValues(obj, NULL, &rep), ERROR_INVALID_VAL);
+         ASSERT_EQ_U32(HYPREDRV_LinearSystemGetSolutionValues(obj, &ptr, NULL),
+                       ERROR_INVALID_VAL);
+         ASSERT_EQ_U32(HYPREDRV_LinearSystemGetSolutionValues(obj, NULL, &rep),
+                       ERROR_INVALID_VAL);
       }
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
       ASSERT_EQ(HYPRE_IJVectorDestroy(sol), 0);
@@ -877,7 +972,7 @@ test_solution_generated_file_storage_and_warm_start(void)
 
    /* Warm start with init_guess_mode: previous and ones + handle self-reattachment */
    {
-      const int     n = 32;
+      const int     n      = 32;
       HYPRE_BigInt *indptr = NULL, *cols = NULL;
       HYPRE_Real   *data = NULL, *rhs_1 = NULL;
       build_local_laplacian_csr(n, 0, n - 1, &indptr, &cols, &data, &rhs_1);
@@ -895,7 +990,8 @@ test_solution_generated_file_storage_and_warm_start(void)
       ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
       char *argv[] = {(char *)prev_yaml};
       ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, n - 1, indptr, cols, data), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, n - 1, indptr, cols, data),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, n - 1, rhs_1), ERROR_NONE);
       int iters = -1;
       for (int pass = 0; pass < 3; pass++)
@@ -909,7 +1005,8 @@ test_solution_generated_file_storage_and_warm_start(void)
          else
          {
             if (pass == 1)
-               ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, n - 1, rhs_1), ERROR_NONE);
+               ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, n - 1, rhs_1),
+                         ERROR_NONE);
             ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
          }
          ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
@@ -923,16 +1020,17 @@ test_solution_generated_file_storage_and_warm_start(void)
       }
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
 
-      const char *ones_yaml =
-         "general:\n  statistics: off\n  exec_policy: host\n"
-         "linear_system:\n  init_guess_mode: ones\n"
-         "solver:\n  gmres:\n    max_iter: 100\n    relative_tol: 1.0e-8\n    print_level: 0\n"
-         "preconditioner:\n  amg:\n    print_level: 0\n";
+      const char *ones_yaml = "general:\n  statistics: off\n  exec_policy: host\n"
+                              "linear_system:\n  init_guess_mode: ones\n"
+                              "solver:\n  gmres:\n    max_iter: 100\n    relative_tol: "
+                              "1.0e-8\n    print_level: 0\n"
+                              "preconditioner:\n  amg:\n    print_level: 0\n";
       ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
       char *ones_argv[] = {(char *)ones_yaml};
       ASSERT_EQ(HYPREDRV_InputArgsParse(1, ones_argv, obj), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, n - 1, indptr, cols, data), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, n - 1, indptr, cols, data),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, n - 1, rhs_a1), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
       HYPRE_Vector x = NULL, x_after = NULL;
@@ -972,7 +1070,9 @@ test_state_vectors_serial(void)
    const int locations[][2] = {
       {0, 0},
 #ifdef HYPRE_USING_GPU
-      {1, 0}, {0, 1}, {1, 1},
+      {1, 0},
+      {0, 1},
+      {1, 1},
 #endif
    };
    for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); i++)
@@ -984,12 +1084,15 @@ test_state_vectors_serial(void)
       HYPRE_IJVector correction = create_const_vector(MPI_COMM_SELF, 0, 1, 2.0);
       HYPRE_IJVector states[]   = {state, other};
 #ifdef HYPRE_USING_GPU
-      if (locations[i][0]) ASSERT_EQ(hypredrv_IJVectorMigrate(state, HYPRE_MEMORY_DEVICE), 0);
-      if (locations[i][1]) ASSERT_EQ(hypredrv_IJVectorMigrate(correction, HYPRE_MEMORY_DEVICE), 0);
+      if (locations[i][0])
+         ASSERT_EQ(hypredrv_IJVectorMigrate(state, HYPRE_MEMORY_DEVICE), 0);
+      if (locations[i][1])
+         ASSERT_EQ(hypredrv_IJVectorMigrate(correction, HYPRE_MEMORY_DEVICE), 0);
       ASSERT_EQ(hypredrv_IJVectorMigrate(other, HYPRE_MEMORY_DEVICE), 0);
 #endif
       ASSERT_EQ(HYPREDRV_StateVectorSet(obj, 2, states), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)correction), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)correction),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_StateVectorApplyCorrection(obj, 0), ERROR_NONE);
       void *ns = NULL, *nc = NULL;
       ASSERT_EQ(HYPRE_IJVectorGetObject(state, &ns), 0);
@@ -1040,7 +1143,8 @@ test_state_vectors_serial(void)
       ASSERT_EQ(HYPRE_IJVectorDestroy(vec), 0);
    }
 
-   /* Registration, rotation, replacement, uninitialized/incompatible rejections, private diagnostics */
+   /* Registration, rotation, replacement, uninitialized/incompatible rejections, private
+    * diagnostics */
    {
       HYPREDRV_t obj = NULL;
       ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
@@ -1048,9 +1152,9 @@ test_state_vectors_serial(void)
       HYPRE_Complex *data = NULL;
       ASSERT_EQ_U32(HYPREDRV_StateVectorGetValues(obj, 0, &data), ERROR_INVALID_VAL);
 
-      HYPRE_IJVector a = create_const_vector(MPI_COMM_SELF, 0, 1, 1.0);
-      HYPRE_IJVector b = create_const_vector(MPI_COMM_SELF, 0, 1, 2.0);
-      HYPRE_IJVector c = create_const_vector(MPI_COMM_SELF, 0, 1, 3.0);
+      HYPRE_IJVector a        = create_const_vector(MPI_COMM_SELF, 0, 1, 1.0);
+      HYPRE_IJVector b        = create_const_vector(MPI_COMM_SELF, 0, 1, 2.0);
+      HYPRE_IJVector c        = create_const_vector(MPI_COMM_SELF, 0, 1, 3.0);
       HYPRE_IJVector states[] = {a, b, c};
       ASSERT_EQ(HYPREDRV_StateVectorSet(obj, 3, states), ERROR_NONE);
       states[0] = c;
@@ -1074,10 +1178,12 @@ test_state_vectors_serial(void)
       ASSERT_EQ_U32(HYPREDRV_StateVectorSet(obj, 3, NULL), ERROR_INVALID_VAL);
       invalid[1] = uninit;
       ASSERT_EQ_U32(HYPREDRV_StateVectorSet(obj, 3, invalid), ERROR_INVALID_VAL);
-      ASSERT_EQ_U32(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)uninit), ERROR_INVALID_VAL);
+      ASSERT_EQ_U32(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)uninit),
+                    ERROR_INVALID_VAL);
       ASSERT_NULL(obj->vec_x.handle);
       HYPRE_MemoryLocation uloc = HYPRE_MEMORY_UNDEFINED;
-      ASSERT_EQ_U32(HYPREDRV_LinearSystemGetSolutionValues(obj, &data, &uloc), ERROR_INVALID_VAL);
+      ASSERT_EQ_U32(HYPREDRV_LinearSystemGetSolutionValues(obj, &data, &uloc),
+                    ERROR_INVALID_VAL);
       ASSERT_EQ_U32(HYPREDRV_StateVectorApplyCorrection(obj, 0), ERROR_INVALID_VAL);
       ASSERT_EQ_U32(HYPREDRV_StateVectorGetValues(obj, 3, &data), ERROR_INVALID_VAL);
       ASSERT_EQ_U32(HYPREDRV_StateVectorGetValues(obj, 0, NULL), ERROR_INVALID_VAL);
@@ -1105,7 +1211,7 @@ test_state_vectors_serial(void)
       ASSERT_EQ_DOUBLE((double)data[0], 3.0, 0.0);
 
       /* Private operations preserve diagnostics */
-      HYPRE_IJVector corr = create_const_vector(MPI_COMM_SELF, 0, 1, 3.0);
+      HYPRE_IJVector corr   = create_const_vector(MPI_COMM_SELF, 0, 1, 3.0);
       HYPRE_IJVector pair[] = {a, b};
       ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)corr), ERROR_NONE);
       clear_test_errors();
@@ -1134,7 +1240,8 @@ test_state_vectors_serial(void)
 static void
 test_nullspace_serial(void)
 {
-   /* Failed replacements preserve existing modes; extreme scaling; private error preservation */
+   /* Failed replacements preserve existing modes; extreme scaling; private error
+    * preservation */
    {
       HYPREDRV_t    obj     = create_mode_object(MPI_COMM_SELF, 0, 7, 2);
       HYPRE_Complex modes[] = {1.0, 2.0, 2.0, 4.0};
@@ -1145,15 +1252,22 @@ test_nullspace_serial(void)
 
       HYPRE_Complex zero[] = {0.0, 0.0}, invalid[] = {NAN, 1.0};
       ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 2, modes) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, modes) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, -1, modes) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 0, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, -1, 1, modes) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 2, modes) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, modes) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, -1, modes) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 0, NULL) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, -1, 1, modes) &
+                  ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, zero) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, invalid) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, invalid) &
+                  ERROR_INVALID_VAL);
       invalid[0] = INFINITY;
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 1, invalid) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 1, invalid) &
+                  ERROR_INVALID_VAL);
       ASSERT_PTR_EQ(obj->vec_ns, exact);
       ASSERT_PTR_EQ(obj->vec_nn, near_m);
       ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.rbm_input_generation,
@@ -1180,9 +1294,12 @@ test_nullspace_serial(void)
 
       clear_test_errors();
       hypredrv_ErrorCodeSet(ERROR_MISSING_DOFMAP);
-      ASSERT_EQ(hypredrv_LinearSystemSetNullSpaceModes(obj, true, 2, 1, modes), ERROR_NONE);
-      ASSERT_EQ(hypredrv_LinearSystemSetNullSpaceModes(obj, false, 2, 1, modes), ERROR_NONE);
-      ASSERT_EQ(hypredrv_LinearSystemSetNullSpaceModes(obj, true, 0, 0, NULL), ERROR_NONE);
+      ASSERT_EQ(hypredrv_LinearSystemSetNullSpaceModes(obj, true, 2, 1, modes),
+                ERROR_NONE);
+      ASSERT_EQ(hypredrv_LinearSystemSetNullSpaceModes(obj, false, 2, 1, modes),
+                ERROR_NONE);
+      ASSERT_EQ(hypredrv_LinearSystemSetNullSpaceModes(obj, true, 0, 0, NULL),
+                ERROR_NONE);
       ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_MISSING_DOFMAP);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
@@ -1203,14 +1320,17 @@ test_nullspace_serial(void)
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
          components = 2;
 #endif
-         ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 2, components, modes), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, components, modes), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 2, components, modes),
+                   ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, components, modes),
+                   ERROR_NONE);
          void *native = NULL;
          ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_nn, &native), 0);
          ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)native),
                    locations[p] ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST);
          ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_ns, &native), 0);
-         ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)native), HYPRE_MEMORY_HOST);
+         ASSERT_EQ(hypre_ParVectorMemoryLocation((hypre_ParVector *)native),
+                   HYPRE_MEMORY_HOST);
          modes[0]              = 99.0;
          HYPRE_Complex *copied = hypredrv_IJVectorData(obj->vec_nn, HYPRE_MEMORY_HOST);
          ASSERT_EQ_DOUBLE((double)copied[0], 1.0, 0.0);
@@ -1224,17 +1344,21 @@ test_nullspace_serial(void)
 
          HYPRE_IJVector vector = create_const_vector(MPI_COMM_SELF, 0, 2, 3.0);
 #ifdef HYPRE_USING_GPU
-         if (locations[p]) ASSERT_EQ(hypredrv_IJVectorMigrate(vector, HYPRE_MEMORY_DEVICE), 0);
+         if (locations[p])
+            ASSERT_EQ(hypredrv_IJVectorMigrate(vector, HYPRE_MEMORY_DEVICE), 0);
 #endif
          hypredrv_LinearSystemProjectOutNullSpace(obj->vec_ns, components, vector);
          ASSERT_FALSE(hypredrv_ErrorCodeActive());
          HYPRE_Complex *projected = hypredrv_IJVectorData(vector, HYPRE_MEMORY_HOST);
-         ASSERT_EQ_DOUBLE((double)(projected[0] + 2.0 * projected[1]), 0.0, TEST_REAL_TOL);
+         ASSERT_EQ_DOUBLE((double)(projected[0] + 2.0 * projected[1]), 0.0,
+                          TEST_REAL_TOL);
          if (components == 2)
-            ASSERT_EQ_DOUBLE((double)(3.0 * projected[0] + projected[1]), 0.0, TEST_REAL_TOL);
+            ASSERT_EQ_DOUBLE((double)(3.0 * projected[0] + projected[1]), 0.0,
+                             TEST_REAL_TOL);
 #ifdef HYPRE_COMPLEX
          const HYPRE_Complex complex_mode[] = {I, 1.0};
-         ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, complex_mode), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 2, 1, complex_mode),
+                   ERROR_NONE);
          ASSERT_EQ(HYPRE_IJVectorGetObject(vector, &native), 0);
          ASSERT_EQ(HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)native, 1.0), 0);
          hypredrv_LinearSystemProjectOutNullSpace(obj->vec_ns, 1, vector);
@@ -1250,10 +1374,12 @@ test_nullspace_serial(void)
          ASSERT_EQ(HYPRE_IJVectorDestroy(vector), 0);
 
          ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 1, NULL), ERROR_NONE);
-         ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(obj->vec_nn, HYPRE_MEMORY_HOST)[0], 0.0, 0.0);
+         ASSERT_EQ_DOUBLE(
+            (double)hypredrv_IJVectorData(obj->vec_nn, HYPRE_MEMORY_HOST)[0], 0.0, 0.0);
 #if !HYPRE_CHECK_MIN_VERSION(22600, 0)
          ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 2, 2, modes), ERROR_NONE);
-         ASSERT_EQ_DOUBLE((double)hypredrv_IJVectorData(obj->vec_nn, HYPRE_MEMORY_HOST)[0], 3.0, 0.0);
+         ASSERT_EQ_DOUBLE(
+            (double)hypredrv_IJVectorData(obj->vec_nn, HYPRE_MEMORY_HOST)[0], 3.0, 0.0);
 #endif
          ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, 0, 0, NULL), ERROR_NONE);
          ASSERT_NULL(obj->vec_ns);
@@ -1280,13 +1406,16 @@ test_aux_operators_serial(void)
          ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
          HYPRE_Precon     precon = obj->precon;
          hypredrv_Solver *solver = obj->solver;
-         ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)obj->mat_G.handle),
+         ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(
+                      obj, (HYPRE_Matrix)obj->mat_G.handle),
                    ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)obj->mat_C.handle),
-                   ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)obj->vec_coord[0].handle,
-                                                       (HYPRE_Vector)obj->vec_coord[1].handle,
-                                                       (HYPRE_Vector)obj->vec_coord[2].handle),
+         ASSERT_EQ(
+            HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)obj->mat_C.handle),
+            ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(
+                      obj, (HYPRE_Vector)obj->vec_coord[0].handle,
+                      (HYPRE_Vector)obj->vec_coord[1].handle,
+                      (HYPRE_Vector)obj->vec_coord[2].handle),
                    ERROR_NONE);
          ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, NULL), ERROR_NONE);
          ASSERT_PTR_EQ(obj->precon, precon);
@@ -1303,8 +1432,8 @@ test_aux_operators_serial(void)
          else if (which == 2)
          {
             HYPRE_IJVector rep = create_test_ijvector_1x1(2.0);
-            ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)rep, (HYPRE_Vector)rep,
-                                                          NULL),
+            ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)rep,
+                                                          (HYPRE_Vector)rep, NULL),
                       ERROR_NONE);
          }
          else
@@ -1312,7 +1441,8 @@ test_aux_operators_serial(void)
                          obj, 0, (HYPRE_Matrix)create_test_ijmatrix_1x1(1.0)),
                       ERROR_NONE);
 
-         if ((m == 0 && (which == 0 || which == 2)) || (m == 1 && which < 3) || (m == 3 && which == 3))
+         if ((m == 0 && (which == 0 || which == 2)) || (m == 1 && which < 3) ||
+             (m == 3 && which == 3))
          {
             ASSERT_NULL(obj->precon);
             ASSERT_NULL(obj->solver);
@@ -1332,32 +1462,40 @@ test_aux_operators_serial(void)
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
       HYPRE_Precon     precon   = obj->precon;
       hypredrv_Solver *solver   = obj->solver;
-      HYPRE_IJMatrix   gradient = obj->mat_G.handle, system = obj->mat_A.handle;
-      HYPRE_IJVector   coords   = obj->vec_coord[0].handle;
+      HYPRE_IJMatrix   gradient = hypredrv_MatrixSlotIJ(&obj->mat_G),
+                     system     = hypredrv_MatrixSlotIJ(&obj->mat_A);
+      HYPRE_IJVector coords     = hypredrv_VectorSlotIJ(&obj->vec_coord[0]);
 
       HYPRE_IJMatrix matrix = NULL;
       ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 0, 0, 0, &matrix), 0);
       ASSERT_EQ(HYPRE_IJMatrixSetObjectType(matrix, HYPRE_PARCSR), 0);
       for (int initialized = 0; initialized < 2; initialized++)
       {
-         if (initialized) ASSERT_EQ(HYPRE_IJMatrixInitialize_v2(matrix, HYPRE_MEMORY_HOST), 0);
-         ASSERT_TRUE(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)matrix) & ERROR_INVALID_VAL);
-         ASSERT_TRUE(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)matrix) & ERROR_INVALID_VAL);
-         ASSERT_TRUE(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)matrix) & ERROR_INVALID_VAL);
-         ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)matrix) & ERROR_INVALID_VAL);
-         ASSERT_TRUE(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)matrix) & ERROR_INVALID_VAL);
+         if (initialized)
+            ASSERT_EQ(HYPRE_IJMatrixInitialize_v2(matrix, HYPRE_MEMORY_HOST), 0);
+         ASSERT_TRUE(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)matrix) &
+                     ERROR_INVALID_VAL);
+         ASSERT_TRUE(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)matrix) &
+                     ERROR_INVALID_VAL);
+         ASSERT_TRUE(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)matrix) &
+                     ERROR_INVALID_VAL);
+         ASSERT_TRUE(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)matrix) &
+                     ERROR_INVALID_VAL);
+         ASSERT_TRUE(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)matrix) &
+                     ERROR_INVALID_VAL);
          ASSERT_PTR_EQ(obj->mat_G.handle, gradient);
          ASSERT_PTR_EQ(obj->mat_A.handle, system);
       }
       HYPRE_IJVector vec = NULL;
       ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 0, &vec), 0);
       ASSERT_EQ(HYPRE_IJVectorSetObjectType(vec, HYPRE_PARCSR), 0);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)vec, NULL, NULL) &
-                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(
+         HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)vec, NULL, NULL) &
+         ERROR_INVALID_VAL);
       ASSERT_EQ(HYPRE_IJVectorDestroy(vec), 0);
       vec = create_test_ijvector_2x1(2.0, 3.0);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)coords, (HYPRE_Vector)vec,
-                                                      NULL) &
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)coords,
+                                                      (HYPRE_Vector)vec, NULL) &
                   ERROR_INVALID_VAL);
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
       HYPRE_IJVector mv = NULL;
@@ -1378,7 +1516,8 @@ test_aux_operators_serial(void)
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 
-   /* Coordinate/matrix alias ownership transfers, borrowed coordinates, private error preservation */
+   /* Coordinate/matrix alias ownership transfers, borrowed coordinates, private error
+    * preservation */
    {
       for (int cf = 0; cf < 2; cf++)
       {
@@ -1391,9 +1530,12 @@ test_aux_operators_serial(void)
                                                           (HYPRE_Vector)shared),
                       ERROR_NONE);
          ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)shared), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)shared), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)shared), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)shared), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)shared),
+                   ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)shared),
+                   ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)shared),
+                   ERROR_NONE);
          if (!cf)
             ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)shared,
                                                           (HYPRE_Vector)shared,
@@ -1402,24 +1544,30 @@ test_aux_operators_serial(void)
          char *argv[] = {"general:\n  statistics: off\n  exec_policy: host\n"
                          "solver: gmres\npreconditioner: amg\n"};
          ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)create_test_ijmatrix_1x1(2.0)),
+         ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(
+                      obj, (HYPRE_Matrix)create_test_ijmatrix_1x1(2.0)),
                    ERROR_NONE);
          HYPRE_Real rhs[] = {8.0};
          ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, 0, rhs), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)obj->vec_b.handle),
-                   ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)obj->vec_b.handle),
+         ASSERT_EQ(
+            HYPREDRV_LinearSystemSetInitialGuess(obj, (HYPRE_Vector)obj->vec_b.handle),
+            ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(
+                      obj, (HYPRE_Vector)obj->vec_b.handle),
                    ERROR_NONE);
          ASSERT_PTR_EQ(obj->vec_coord[0].handle, shared);
          ASSERT_TRUE(obj->vec_coord[0].owned);
 
          HYPRE_IJVector second = create_test_ijvector_1x1(6.0);
          ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)second,
-                                                       (HYPRE_Vector)shared, (HYPRE_Vector)shared),
+                                                       (HYPRE_Vector)shared,
+                                                       (HYPRE_Vector)shared),
                    ERROR_NONE);
-         ASSERT_TRUE(obj->vec_coord[0].owned && obj->vec_coord[1].owned && !obj->vec_coord[2].owned);
+         ASSERT_TRUE(obj->vec_coord[0].owned && obj->vec_coord[1].owned &&
+                     !obj->vec_coord[2].owned);
          ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)shared), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, NULL, NULL, NULL), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, NULL, NULL, NULL),
+                   ERROR_NONE);
          ASSERT_PTR_EQ(obj->vec_b.handle, shared);
          ASSERT_TRUE(obj->vec_b.owned);
          ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
@@ -1431,7 +1579,8 @@ test_aux_operators_serial(void)
          ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
          if (library) ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
          HYPRE_IJVector shared = create_test_ijvector_1x1(9.0);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)shared), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)shared),
+                   ERROR_NONE);
          ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)shared, NULL,
                                                        (HYPRE_Vector)shared),
                    ERROR_NONE);
@@ -1448,11 +1597,18 @@ test_aux_operators_serial(void)
          HYPREDRV_t obj = NULL;
          ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
          HYPRE_IJMatrix shared = create_test_ijmatrix_1x1(3.0);
-         if (sf) ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)shared), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)shared), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)shared), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)shared), ERROR_NONE);
-         if (!sf) ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)shared), ERROR_NONE);
+         if (sf)
+            ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)shared),
+                      ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)shared),
+                   ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)shared),
+                   ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)shared),
+                   ERROR_NONE);
+         if (!sf)
+            ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)shared),
+                      ERROR_NONE);
          ASSERT_TRUE(obj->mat_A.owned && !obj->mat_M.owned && !obj->mat_G.owned &&
                      !obj->mat_C.owned && !obj->mat_coarse_schur[0].owned);
          char *argv[] = {"general:\n  statistics: off\n  exec_policy: host\n"
@@ -1460,16 +1616,19 @@ test_aux_operators_serial(void)
          ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
          HYPRE_BigInt offsets[] = {0, 1}, columns[] = {0};
          HYPRE_Real   values[] = {5.0};
-         ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, offsets, columns, values),
-                   ERROR_NONE);
+         ASSERT_EQ(
+            HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, 0, offsets, columns, values),
+            ERROR_NONE);
          ASSERT_TRUE(obj->mat_G.owned);
          ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, NULL), ERROR_NONE);
          ASSERT_TRUE(obj->mat_C.owned);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)shared), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)shared),
+                   ERROR_NONE);
          ASSERT_TRUE(obj->mat_M.owned && !obj->mat_C.owned);
          ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, NULL), ERROR_NONE);
-         ASSERT_EQ(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)obj->mat_A.handle),
-                   ERROR_NONE);
+         ASSERT_EQ(
+            HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)obj->mat_A.handle),
+            ERROR_NONE);
          ASSERT_TRUE(obj->mat_coarse_schur[0].owned);
          ASSERT_TRUE(HYPREDRV_LinearSystemSetCoarseSchur(obj, 1, (HYPRE_Matrix)shared) &
                      ERROR_INVALID_VAL);
@@ -1481,9 +1640,12 @@ test_aux_operators_serial(void)
       ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
       HYPRE_IJMatrix shared = create_test_ijmatrix_1x1(7.0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)shared), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)shared), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)shared), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)shared), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)shared),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)shared),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)shared),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
       ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(shared), 7.0, 0.0);
       ASSERT_EQ(HYPRE_IJMatrixDestroy(shared), 0);
@@ -1493,8 +1655,10 @@ test_aux_operators_serial(void)
       HYPRE_IJVector vec = create_test_ijvector_1x1(3.0);
       clear_test_errors();
       hypredrv_ErrorCodeSet(ERROR_MISSING_DOFMAP);
-      ASSERT_EQ(hypredrv_PreconSetDiscreteOperator(obj, PRECON_OPERATOR_GRADIENT, mat), ERROR_NONE);
-      ASSERT_EQ(hypredrv_PreconSetDiscreteOperator(obj, PRECON_OPERATOR_CURL, mat), ERROR_NONE);
+      ASSERT_EQ(hypredrv_PreconSetDiscreteOperator(obj, PRECON_OPERATOR_GRADIENT, mat),
+                ERROR_NONE);
+      ASSERT_EQ(hypredrv_PreconSetDiscreteOperator(obj, PRECON_OPERATOR_CURL, mat),
+                ERROR_NONE);
       ASSERT_EQ(hypredrv_PreconSetCoordinates(obj, vec, vec, vec), ERROR_NONE);
       ASSERT_EQ(hypredrv_PreconSetCoarseSchur(obj, 0, mat), ERROR_NONE);
       ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), ERROR_MISSING_DOFMAP);
@@ -1511,10 +1675,11 @@ static void
 test_dofmap_serial(void)
 {
    /* Changed labels invalidate MGR and multi-DOF AMG, keep scalar AMG */
-   const char *methods[] = {("  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
-                             "    coarsest_level: amg"),
-                            "  amg:\n    coarsening:\n      num_functions: 2", "  amg: {}"};
-   const int locations[] = {
+   const char *methods[]   = {("  mgr:\n    level:\n      0:\n        f_dofs: [0]\n"
+                               "    coarsest_level: amg"),
+                              "  amg:\n    coarsening:\n      num_functions: 2",
+                              "  amg: {}"};
+   const int   locations[] = {
       0,
 #ifdef HYPRE_USING_GPU
       1,
@@ -1524,8 +1689,8 @@ test_dofmap_serial(void)
    {
       for (size_t m = 0; m < 3; m++)
       {
-         HYPREDRV_t       obj    = create_dofmap_object(MPI_COMM_SELF, methods[m], locations[p]);
-         HYPRE_Precon     precon = obj->precon;
+         HYPREDRV_t   obj = create_dofmap_object(MPI_COMM_SELF, methods[m], locations[p]);
+         HYPRE_Precon precon     = obj->precon;
          hypredrv_Solver *solver = obj->solver;
          ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 2, obj->dofmap->data), ERROR_NONE);
          ASSERT_PTR_EQ(obj->precon, precon);
@@ -1552,24 +1717,29 @@ test_dofmap_serial(void)
       }
    }
 
-   /* Rejected inputs + file replacement (truncated ASCII, valid ASCII, binary, empty reset) */
+   /* Rejected inputs + file replacement (truncated ASCII, valid ASCII, binary, empty
+    * reset) */
    {
       HYPREDRV_t obj = create_dofmap_object(
-         MPI_COMM_SELF, "  mgr:\n    level:\n      0:\n        f_dofs: [0]\n    coarsest_level: amg",
-         0);
+         MPI_COMM_SELF,
+         "  mgr:\n    level:\n      0:\n        f_dofs: [0]\n    coarsest_level: amg", 0);
       IntArray        *map    = obj->dofmap;
       HYPRE_Precon     precon = obj->precon;
       hypredrv_Solver *solver = obj->solver;
       uint64_t gen = hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.rbm_input_generation;
       ASSERT_TRUE(HYPREDRV_LinearSystemSetDofmap(obj, 1, NULL) & ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetDofmap(obj, -1, map->data) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, INT_MAX, 2) & ERROR_OUT_OF_BOUNDS);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetContiguousDofmap(obj, -1, 2) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 2, -1) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, INT_MAX, 2) &
+                  ERROR_OUT_OF_BOUNDS);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetContiguousDofmap(obj, -1, 2) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 2, -1) &
+                  ERROR_INVALID_VAL);
       clear_test_errors();
       hypredrv_ErrorCodeSet(ERROR_MISSING_DOFMAP);
-      ASSERT_EQ_U32(hypredrv_LinearSystemSetDofmap(obj, DOFMAP_FROM_ARRAY, 2, 0, map->data),
-                    ERROR_MISSING_DOFMAP);
+      ASSERT_EQ_U32(
+         hypredrv_LinearSystemSetDofmap(obj, DOFMAP_FROM_ARRAY, 2, 0, map->data),
+         ERROR_MISSING_DOFMAP);
       ASSERT_PTR_EQ(obj->dofmap, map);
       ASSERT_EQ(hypredrv_InputArgsActivePrecon(obj->iargs)->mgr.rbm_input_generation,
                 gen);
@@ -1579,7 +1749,8 @@ test_dofmap_serial(void)
 
       char prefix[MAX_FILENAME_LENGTH], filename[MAX_FILENAME_LENGTH + 16];
       test_scratch_path(prefix, sizeof(prefix), "dofmap");
-      snprintf(obj->iargs->ls.dofmap_filename, sizeof(obj->iargs->ls.dofmap_filename), "%s", prefix);
+      snprintf(obj->iargs->ls.dofmap_filename, sizeof(obj->iargs->ls.dofmap_filename),
+               "%s", prefix);
       snprintf(filename, sizeof(filename), "%s.00000", prefix);
       FILE *fp = fopen(filename, "w");
       ASSERT_NOT_NULL(fp);
@@ -1608,7 +1779,8 @@ test_dofmap_serial(void)
       ASSERT_EQ_SIZE(fwrite(&count, sizeof(count), 1, fp), 1);
       ASSERT_EQ_SIZE(fwrite(labels, sizeof(int), 2, fp), 2);
       ASSERT_EQ(fclose(fp), 0);
-      snprintf(obj->iargs->ls.dofmap_filename, sizeof(obj->iargs->ls.dofmap_filename), "%s", prefix);
+      snprintf(obj->iargs->ls.dofmap_filename, sizeof(obj->iargs->ls.dofmap_filename),
+               "%s", prefix);
       ASSERT_EQ(HYPREDRV_LinearSystemReadDofmap(obj), ERROR_NONE);
       ASSERT_PTR_EQ(obj->precon, precon);
       ASSERT_PTR_EQ(obj->solver, solver);
@@ -1645,7 +1817,8 @@ test_csr_mpi_collective_and_solve(void)
    MPI_Comm_size(MPI_COMM_WORLD, &size);
    if (size < 2) return;
 
-   /* Rank-local CSR/array errors synchronize across ranks and preserve existing handles */
+   /* Rank-local CSR/array errors synchronize across ranks and preserve existing handles
+    */
    {
       HYPREDRV_t   obj    = create_csr_lib_obj(MPI_COMM_WORLD);
       HYPRE_BigInt first  = 2 * (HYPRE_BigInt)rank;
@@ -1654,11 +1827,16 @@ test_csr_mpi_collective_and_solve(void)
 
       for (int f = 0; f < 4; f++)
       {
-         const HYPRE_BigInt *ptr   = rank == 0 ? (f == 0 ? NULL : f == 1 ? bad : good) : good;
+         const HYPRE_BigInt *ptr   = rank == 0 ? (f == 0   ? NULL
+                                                  : f == 1 ? bad
+                                                           : good)
+                                               : good;
          HYPRE_BigInt        lower = first, upper = first + 1;
          if (rank == 0 && f == 3)
          {
-            upper = (HYPRE_BigInt)((UINTMAX_C(1) << (sizeof(HYPRE_BigInt) * CHAR_BIT - 1)) - 1);
+            upper =
+               (HYPRE_BigInt)((UINTMAX_C(1) << (sizeof(HYPRE_BigInt) * CHAR_BIT - 1)) -
+                              1);
             lower = -upper;
          }
          assert_collective_invalid_input(HYPREDRV_LinearSystemSetMatrixFromCSR(
@@ -1666,8 +1844,9 @@ test_csr_mpi_collective_and_solve(void)
          ASSERT_NULL(obj->mat_A.handle);
       }
 
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, first, first + 1, good, cols, values),
-                ERROR_NONE);
+      ASSERT_EQ(
+         HYPREDRV_LinearSystemSetMatrixFromCSR(obj, first, first + 1, good, cols, values),
+         ERROR_NONE);
       HYPRE_Matrix old_matrix = NULL, cur_matrix = NULL;
       HYPRE_Vector old_rhs = NULL, cur_rhs = NULL;
       ASSERT_EQ(HYPREDRV_LinearSystemGetMatrix(obj, &old_matrix), ERROR_NONE);
@@ -1675,21 +1854,22 @@ test_csr_mpi_collective_and_solve(void)
       for (int shift = -1; shift <= 1; shift += 2)
       {
          HYPRE_BigInt lower = first + (rank == size / 2 ? shift : 0);
-         assert_collective_invalid_input(
-            HYPREDRV_LinearSystemSetMatrixFromCSR(obj, lower, lower + 1, good, cols, values));
+         assert_collective_invalid_input(HYPREDRV_LinearSystemSetMatrixFromCSR(
+            obj, lower, lower + 1, good, cols, values));
          ASSERT_PTR_EQ(obj->mat_A.handle, old_matrix);
       }
       HYPRE_BigInt bad_cols[] = {first, rank == size - 1 ? 2 * size : first + 1};
-      assert_collective_invalid_input(
-         HYPREDRV_LinearSystemSetMatrixFromCSR(obj, first, first + 1, good, bad_cols, values));
-      assert_collective_invalid_input(
-         HYPREDRV_LinearSystemSetMatrixFromCSR(obj, first + 1, first + 2, good, cols, values));
+      assert_collective_invalid_input(HYPREDRV_LinearSystemSetMatrixFromCSR(
+         obj, first, first + 1, good, bad_cols, values));
+      assert_collective_invalid_input(HYPREDRV_LinearSystemSetMatrixFromCSR(
+         obj, first + 1, first + 2, good, cols, values));
       assert_collective_invalid_input(HYPREDRV_LinearSystemSetMatrixFromCSR(
          obj, first, first + 1, rank == 0 ? bad : good, cols, values));
       ASSERT_EQ(HYPREDRV_LinearSystemGetMatrix(obj, &cur_matrix), ERROR_NONE);
       ASSERT_PTR_EQ(cur_matrix, old_matrix);
 
-      ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, first, first + 1, values), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, first, first + 1, values),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemGetRHS(obj, &old_rhs), ERROR_NONE);
       assert_collective_invalid_input(HYPREDRV_LinearSystemSetRHSFromArray(
          obj, first + (rank == 0), first + 1 + (rank == 0), values));
@@ -1697,7 +1877,8 @@ test_csr_mpi_collective_and_solve(void)
          obj, first, first + 1, rank == 0 ? NULL : values));
       ASSERT_EQ(HYPREDRV_LinearSystemGetRHS(obj, &cur_rhs), ERROR_NONE);
       ASSERT_PTR_EQ(cur_rhs, old_rhs);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, first, first + 1, values), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, first, first + 1, values),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 
@@ -1713,25 +1894,29 @@ test_csr_mpi_collective_and_solve(void)
       HYPRE_Int     ncols  = 1;
       HYPRE_Complex actual = -1.0;
       ASSERT_EQ(HYPREDRV_LinearSystemGetMatrix(obj, &matrix), ERROR_NONE);
-      ASSERT_EQ(HYPRE_IJMatrixGetValues((HYPRE_IJMatrix)matrix, 1, &ncols, &col, &col, &actual), 0);
+      ASSERT_EQ(
+         HYPRE_IJMatrixGetValues((HYPRE_IJMatrix)matrix, 1, &ncols, &col, &col, &actual),
+         0);
       ASSERT_EQ(actual, (HYPRE_Complex)(rank ? 2.0 : 0.0));
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 
    /* Distributed 64-row Laplacian solve */
    {
-      int          N = 64, base = N / size, rem = N % size;
-      int          local_n   = base + (rank < rem ? 1 : 0);
-      HYPRE_BigInt row_start = (HYPRE_BigInt)(rank * base + (rank < rem ? rank : rem));
-      HYPRE_BigInt row_end   = row_start + local_n - 1;
+      int           N = 64, base = N / size, rem = N % size;
+      int           local_n   = base + (rank < rem ? 1 : 0);
+      HYPRE_BigInt  row_start = (HYPRE_BigInt)(rank * base + (rank < rem ? rank : rem));
+      HYPRE_BigInt  row_end   = row_start + local_n - 1;
       HYPRE_BigInt *indptr = NULL, *cols = NULL;
       HYPRE_Real   *data = NULL, *rhs = NULL;
       build_local_laplacian_csr(N, row_start, row_end, &indptr, &cols, &data, &rhs);
 
       HYPREDRV_t obj = create_csr_lib_obj(MPI_COMM_WORLD);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, row_start, row_end, indptr, cols, data),
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrixFromCSR(obj, row_start, row_end, indptr,
+                                                      cols, data),
                 ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, row_start, row_end, rhs), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetRHSFromArray(obj, row_start, row_end, rhs),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
@@ -1768,17 +1953,20 @@ test_solution_mpi_replacement(void)
    };
    for (size_t p = 0; p < sizeof(locations) / sizeof(locations[0]); p++)
    {
-      int            count  = rank ? 2 : 0;
-      HYPRE_BigInt   first  = rank ? 2 * (rank - 1) : 0;
-      HYPREDRV_t     obj    = create_solution_obj(MPI_COMM_WORLD, locations[p], first, count, 0);
+      int          count = rank ? 2 : 0;
+      HYPRE_BigInt first = rank ? 2 * (rank - 1) : 0;
+      HYPREDRV_t obj = create_solution_obj(MPI_COMM_WORLD, locations[p], first, count, 0);
       HYPRE_IJMatrix matrix = create_diag_matrix(MPI_COMM_WORLD, first, count, 2.0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)matrix), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
 
-      HYPRE_IJVector prev_x0 = obj->vec_x0.handle, prev_x = obj->vec_x.handle, rhs = obj->vec_b.handle;
-      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)rhs), ERROR_NONE);
-      const bool rhs_o = obj->vec_b.owned, x0_o = obj->vec_x0.owned, x_o = obj->vec_x.owned,
-                 xr_o = obj->vec_xref.owned;
+      HYPRE_IJVector prev_x0 = hypredrv_VectorSlotIJ(&obj->vec_x0),
+                     prev_x  = hypredrv_VectorSlotIJ(&obj->vec_x),
+                     rhs     = hypredrv_VectorSlotIJ(&obj->vec_b);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)rhs),
+                ERROR_NONE);
+      const bool rhs_o = obj->vec_b.owned, x0_o = obj->vec_x0.owned,
+                 x_o = obj->vec_x.owned, xr_o = obj->vec_xref.owned;
 
       input_args *saved_args = obj->iargs;
       if (rank == 1) obj->iargs = NULL;
@@ -1799,20 +1987,23 @@ test_solution_mpi_replacement(void)
       }
       obj->iargs = saved_args;
 
-      if (rank == 1) obj->vec_b.handle = NULL;
+      if (rank == 1) obj->vec_b.handle = (HYPRE_Vector)NULL;
       ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL) & ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetSolution(obj, NULL) & ERROR_INVALID_VAL);
-      obj->vec_b.handle = rhs;
+      obj->vec_b.handle = (HYPRE_Vector)rhs;
 
       HYPRE_IJVector external = create_const_vector(MPI_COMM_WORLD, first, count, 7.0);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetInitialGuess(obj, rank ? NULL : (HYPRE_Vector)external) &
-                  ERROR_INVALID_VAL);
-      if (rank == 1) hypre_error_w_msg(HYPRE_ERROR_GENERIC, "injected solution construction failure");
+      ASSERT_TRUE(
+         HYPREDRV_LinearSystemSetInitialGuess(obj, rank ? NULL : (HYPRE_Vector)external) &
+         ERROR_INVALID_VAL);
+      if (rank == 1)
+         hypre_error_w_msg(HYPRE_ERROR_GENERIC, "injected solution construction failure");
       ASSERT_TRUE(HYPREDRV_LinearSystemSetSolution(obj, NULL) & ERROR_HYPRE_INTERNAL);
       ASSERT_PTR_EQ(obj->vec_x.handle, prev_x);
       ASSERT_EQ(HYPRE_GetError(), 0);
 
-      ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)external), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)external),
+                ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
       HYPRE_Complex *data = NULL;
@@ -1825,13 +2016,15 @@ test_solution_mpi_replacement(void)
 
       obj->iargs->ls.rhs_mode = 4;
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, NULL), ERROR_NONE);
-      data               = hypredrv_IJVectorData(obj->vec_b.handle, HYPRE_MEMORY_HOST);
-      HYPRE_Complex *ref = hypredrv_IJVectorData(obj->vec_xref.handle, HYPRE_MEMORY_HOST);
+      data = hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_b), HYPRE_MEMORY_HOST);
+      HYPRE_Complex *ref =
+         hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_xref), HYPRE_MEMORY_HOST);
       for (int i = 0; i < count; i++)
          ASSERT_EQ_DOUBLE((double)data[i], 2.0 * (double)ref[i], 1e-12);
 
-      HYPRE_IJVector saved_rhs = obj->vec_b.handle, saved_ref = obj->vec_xref.handle;
-      obj->iargs->ls.rhs_mode = rank ? 4 : 0;
+      HYPRE_IJVector saved_rhs = hypredrv_VectorSlotIJ(&obj->vec_b),
+                     saved_ref = hypredrv_VectorSlotIJ(&obj->vec_xref);
+      obj->iargs->ls.rhs_mode  = rank ? 4 : 0;
       ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, NULL) & ERROR_INVALID_VAL);
       ASSERT_PTR_EQ(obj->vec_b.handle, saved_rhs);
       ASSERT_PTR_EQ(obj->vec_xref.handle, saved_ref);
@@ -1841,19 +2034,23 @@ test_solution_mpi_replacement(void)
          test_scratch_path(prefix, sizeof(prefix),
                            locations[p] ? "world-rhs-device" : "world-rhs-host");
       MPI_Bcast(prefix, sizeof(prefix), MPI_CHAR, 0, MPI_COMM_WORLD);
-      ASSERT_EQ(HYPRE_IJVectorPrint(obj->vec_b.handle, prefix), 0);
-      snprintf(obj->iargs->ls.rhs_filename, sizeof(obj->iargs->ls.rhs_filename), "%s", prefix);
+      ASSERT_EQ(HYPRE_IJVectorPrint(hypredrv_VectorSlotIJ(&obj->vec_b), prefix), 0);
+      snprintf(obj->iargs->ls.rhs_filename, sizeof(obj->iargs->ls.rhs_filename), "%s",
+               prefix);
       obj->iargs->ls.rhs_mode = 2;
       ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, NULL), ERROR_NONE);
-      saved_rhs           = obj->vec_b.handle;
+      saved_rhs           = hypredrv_VectorSlotIJ(&obj->vec_b);
       obj->iargs->ls.type = rank ? 1 : 3;
       ASSERT_TRUE(HYPREDRV_LinearSystemSetRHS(obj, NULL) & ERROR_INVALID_VAL);
       obj->iargs->ls.type = 1;
 
-      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)saved_rhs), ERROR_NONE);
-      snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s", prefix);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)saved_rhs),
+                ERROR_NONE);
+      snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s",
+               prefix);
       if (!rank) obj->iargs->ls.xref_filename[0] = '\0';
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL) &
+                  ERROR_INVALID_VAL);
       obj->iargs->ls.xref_filename[0] = '\0';
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
       ASSERT_PTR_EQ(obj->vec_xref.handle, saved_rhs);
@@ -1890,7 +2087,8 @@ test_solution_mpi_replacement(void)
       }
       MPI_Barrier(MPI_COMM_WORLD);
 
-      const hypredrv_VectorSlot retained[] = {obj->vec_b, obj->vec_x0, obj->vec_x, obj->vec_xref};
+      const hypredrv_VectorSlot retained[] = {obj->vec_b, obj->vec_x0, obj->vec_x,
+                                              obj->vec_xref};
       for (size_t f = 0; f < 3; f++)
       {
          const char *sel       = rank == 1 ? file_prefixes[f] : prefix;
@@ -1904,30 +2102,39 @@ test_solution_mpi_replacement(void)
          for (size_t i = 0; i < 3; i++)
          {
             ASSERT_TRUE(setters[i](obj, NULL) & ERROR_INVALID_VAL);
-            const hypredrv_VectorSlot cur[] = {obj->vec_b, obj->vec_x0, obj->vec_x, obj->vec_xref};
+            const hypredrv_VectorSlot cur[] = {obj->vec_b, obj->vec_x0, obj->vec_x,
+                                               obj->vec_xref};
             for (size_t v = 0; v < 4; v++)
-               ASSERT_TRUE(cur[v].handle == retained[v].handle && cur[v].owned == retained[v].owned);
+               ASSERT_TRUE(cur[v].handle == retained[v].handle &&
+                           cur[v].owned == retained[v].owned);
          }
       }
 
-      snprintf(obj->iargs->ls.rhs_filename, sizeof(obj->iargs->ls.rhs_filename), "%s", prefix);
+      snprintf(obj->iargs->ls.rhs_filename, sizeof(obj->iargs->ls.rhs_filename), "%s",
+               prefix);
       obj->iargs->ls.x0_filename[0] = '\0';
       snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s",
                file_prefixes[0]);
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
-      data = hypredrv_IJVectorData(obj->vec_xref.handle, HYPRE_MEMORY_HOST);
+      data =
+         hypredrv_IJVectorData(hypredrv_VectorSlotIJ(&obj->vec_xref), HYPRE_MEMORY_HOST);
       for (int i = 0; i < count; i++) ASSERT_EQ_DOUBLE((double)data[i], 5.0, 0.0);
 
-      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)saved_rhs), ERROR_NONE);
-      snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s", prefix);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, (HYPRE_Vector)saved_rhs),
+                ERROR_NONE);
+      snprintf(obj->iargs->ls.xref_filename, sizeof(obj->iargs->ls.xref_filename), "%s",
+               prefix);
       if (rank == 1)
-         hypre_error_w_msg(HYPRE_ERROR_GENERIC, "injected reference construction failure");
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL) & ERROR_HYPRE_INTERNAL);
+         hypre_error_w_msg(HYPRE_ERROR_GENERIC,
+                           "injected reference construction failure");
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL) &
+                  ERROR_HYPRE_INTERNAL);
       ASSERT_PTR_EQ(obj->vec_xref.handle, saved_rhs);
       ASSERT_EQ(HYPRE_GetError(), 0);
       ASSERT_EQ(HYPREDRV_LinearSystemSetReferenceSolution(obj, NULL), ERROR_NONE);
       if (!rank)
-         ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)obj->vec_b.handle), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)obj->vec_b.handle),
+                   ERROR_NONE);
       MPI_Barrier(MPI_COMM_WORLD);
 
       HYPRE_IJVector shifted = create_const_vector(MPI_COMM_WORLD, first + 2, count, 2.0);
@@ -2000,46 +2207,54 @@ test_nullspace_mpi_empty_rank(void)
    };
    for (size_t p = 0; p < sizeof(locations) / sizeof(locations[0]); p++)
    {
-      int                  device  = locations[p];
-      int                  count   = rank ? 2 : 0;
-      HYPRE_BigInt         first   = rank ? 2 * (rank - 1) : 0;
-      HYPREDRV_t           obj     = create_mode_object(MPI_COMM_WORLD, device, first, count);
+      int                  device = locations[p];
+      int                  count  = rank ? 2 : 0;
+      HYPRE_BigInt         first  = rank ? 2 * (rank - 1) : 0;
+      HYPREDRV_t           obj = create_mode_object(MPI_COMM_WORLD, device, first, count);
       HYPRE_Complex        modes[] = {1.0, 2.0, 3.0, 1.0};
       const HYPRE_Complex *values  = count ? modes : NULL;
       ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, values), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSystemSetNearNullSpace(obj, count, 1, values), ERROR_NONE);
       HYPRE_IJVector exact = obj->vec_ns, near_m = obj->vec_nn;
 
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, rank == 1 ? NULL : values) &
-                  ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, rank == 1 ? count + 1 : count, 1, values) &
+      ASSERT_TRUE(
+         HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, rank == 1 ? NULL : values) &
+         ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(
+                     obj, rank == 1 ? count + 1 : count, 1, values) &
                   ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, count, rank ? 1 : 0, values) &
                   ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, count, rank ? 1 : 2, values) &
-                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(
+         HYPREDRV_LinearSystemSetNearNullSpace(obj, count, rank ? 1 : 2, values) &
+         ERROR_INVALID_VAL);
       ASSERT_TRUE((rank ? HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, values)
                         : HYPREDRV_LinearSystemSetNearNullSpace(obj, count, 1, values)) &
                   ERROR_INVALID_VAL);
       if (rank == 1) modes[0] = NAN;
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, values) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, values) &
+                  ERROR_INVALID_VAL);
       modes[0] = 1.0;
 
-      HYPRE_IJMatrix saved = obj->mat_A.handle;
-      if (!rank) obj->mat_A.handle = NULL;
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, values) & ERROR_INVALID_VAL);
-      obj->mat_A.handle = saved;
+      HYPRE_IJMatrix saved = hypredrv_MatrixSlotIJ(&obj->mat_A);
+      if (!rank) obj->mat_A.handle = (HYPRE_Matrix)NULL;
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, values) &
+                  ERROR_INVALID_VAL);
+      obj->mat_A.handle = (HYPRE_Matrix)saved;
       ASSERT_PTR_EQ(obj->vec_ns, exact);
 
-      if (rank == 1) hypre_error_w_msg(HYPRE_ERROR_GENERIC, "injected mode construction failure");
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, count, 1, values) & ERROR_HYPRE_INTERNAL);
+      if (rank == 1)
+         hypre_error_w_msg(HYPRE_ERROR_GENERIC, "injected mode construction failure");
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetNearNullSpace(obj, count, 1, values) &
+                  ERROR_HYPRE_INTERNAL);
       ASSERT_PTR_EQ(obj->vec_nn, near_m);
       ASSERT_EQ(HYPRE_GetError(), 0);
 
       ASSERT_EQ(HYPREDRV_LinearSystemSetNullSpace(obj, count, 1, values), ERROR_NONE);
       clear_test_errors();
       if (!rank) hypredrv_ErrorCodeSet(ERROR_MISSING_DOFMAP);
-      ASSERT_EQ(hypredrv_LinearSystemSetNullSpaceModes(obj, false, count, 1, values), ERROR_NONE);
+      ASSERT_EQ(hypredrv_LinearSystemSetNullSpaceModes(obj, false, count, 1, values),
+                ERROR_NONE);
       ASSERT_EQ_U32(hypredrv_ErrorCodeGet(), rank ? ERROR_NONE : ERROR_MISSING_DOFMAP);
       clear_test_errors();
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
@@ -2087,15 +2302,18 @@ test_aux_operators_mpi_registration(void)
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
       HYPRE_Precon     precon   = obj->precon;
       hypredrv_Solver *solver   = obj->solver;
-      HYPRE_IJMatrix   gradient = obj->mat_G.handle;
-      HYPRE_IJVector   coords   = obj->vec_coord[0].handle;
+      HYPRE_IJMatrix   gradient = hypredrv_MatrixSlotIJ(&obj->mat_G);
+      HYPRE_IJVector   coords   = hypredrv_VectorSlotIJ(&obj->vec_coord[0]);
 
       ASSERT_TRUE((rank ? HYPREDRV_LinearSystemSetDiscreteGradient(obj, NULL)
                         : HYPREDRV_LinearSystemSetDiscreteCurl(obj, NULL)) &
                   ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetCoarseSchur(obj, rank, NULL) & ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetCoarseSchur(obj, rank ? 0 : -1, NULL) & ERROR_INVALID_VAL);
-      if (rank) hypre_error_w_msg(HYPRE_ERROR_GENERIC, "Injected operator registration failure");
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetCoarseSchur(obj, rank, NULL) &
+                  ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetCoarseSchur(obj, rank ? 0 : -1, NULL) &
+                  ERROR_INVALID_VAL);
+      if (rank)
+         hypre_error_w_msg(HYPRE_ERROR_GENERIC, "Injected operator registration failure");
       ASSERT_TRUE(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)gradient) &
                   ERROR_HYPRE_INTERNAL);
       ASSERT_EQ(HYPRE_GetError(), 0);
@@ -2103,7 +2321,8 @@ test_aux_operators_mpi_registration(void)
       HYPRE_IJMatrix bad_mat = NULL;
       HYPRE_IJVector bad_vec = NULL;
       HYPRE_BigInt   first = rank ? rank - 1 : 0, last = rank ? first : -1;
-      ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_WORLD, first, last, first, last, &bad_mat), 0);
+      ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_WORLD, first, last, first, last, &bad_mat),
+                0);
       ASSERT_EQ(HYPRE_IJMatrixSetObjectType(bad_mat, HYPRE_PARCSR), 0);
       ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_WORLD, first, last, &bad_vec), 0);
       ASSERT_EQ(HYPRE_IJVectorSetObjectType(bad_vec, HYPRE_PARCSR), 0);
@@ -2120,13 +2339,15 @@ test_aux_operators_mpi_registration(void)
       ASSERT_EQ(HYPRE_IJMatrixDestroy(bad_mat), 0);
       ASSERT_EQ(HYPRE_IJVectorDestroy(bad_vec), 0);
 
-      ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(
-                   obj, (HYPRE_Matrix)(rank ? obj->mat_C.handle : gradient)),
-                ERROR_NONE);
+      ASSERT_EQ(
+         HYPREDRV_LinearSystemSetDiscreteGradient(
+            obj, (HYPRE_Matrix)(rank ? hypredrv_MatrixSlotIJ(&obj->mat_C) : gradient)),
+         ERROR_NONE);
       ASSERT_NULL(obj->precon);
       ASSERT_NULL(obj->solver);
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)coords, (HYPRE_Vector)coords,
+      ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)coords,
+                                                    (HYPRE_Vector)coords,
                                                     rank ? NULL : (HYPRE_Vector)coords),
                 ERROR_NONE);
       ASSERT_NULL(obj->precon);
@@ -2154,24 +2375,29 @@ test_dofmap_mpi_collective_and_invalidation(void)
       ASSERT_EQ(HYPREDRV_Create(MPI_COMM_WORLD, &obj), ERROR_NONE);
       int labels[] = {2, 4, 2, 4};
       int count    = rank ? 4 : 0;
-      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, count, rank ? labels : NULL), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, count, rank ? labels : NULL),
+                ERROR_NONE);
       ASSERT_EQ_SIZE(obj->dofmap->size, (size_t)count);
       ASSERT_EQ_SIZE(obj->dofmap->g_unique_size, 2);
       ASSERT_TRUE(HYPREDRV_LinearSystemReadDofmap(obj) & ERROR_INVALID_VAL);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, count, obj->dofmap->data), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, count, obj->dofmap->data),
+                ERROR_NONE);
 
       IntArray *saved = obj->dofmap;
       ASSERT_TRUE((rank ? HYPREDRV_LinearSystemSetInterleavedDofmap(obj, 2, 2)
                         : HYPREDRV_LinearSystemSetContiguousDofmap(obj, 0, 2)) &
                   ERROR_INVALID_VAL);
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetDofmap(obj, rank ? -1 : 0, labels) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetDofmap(obj, rank ? -1 : 0, labels) &
+                  ERROR_INVALID_VAL);
       ASSERT_TRUE(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, rank ? INT_MAX : 0, 2) &
                   ERROR_OUT_OF_BOUNDS);
       ASSERT_PTR_EQ(obj->dofmap, saved);
 
-      ASSERT_EQ(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, rank ? 2 : 0, 2), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, rank ? 2 : 0, 2),
+                ERROR_NONE);
       if (rank) ASSERT_EQ(obj->dofmap->data[1], 1);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, rank ? 2 : 0, 2), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, rank ? 2 : 0, 2),
+                ERROR_NONE);
       if (rank) ASSERT_EQ(obj->dofmap->data[1], 0);
 
       char *argv[] = {"general:\n  statistics: off\n  exec_policy: host\n"
@@ -2185,11 +2411,13 @@ test_dofmap_mpi_collective_and_invalidation(void)
       if (!rank) test_scratch_path(prefix, sizeof(prefix), "world-dofmap");
       MPI_Bcast(prefix, sizeof(prefix), MPI_CHAR, 0, MPI_COMM_WORLD);
       ASSERT_EQ(HYPREDRV_LinearSystemPrintDofmap(obj, prefix), ERROR_NONE);
-      snprintf(obj->iargs->ls.dofmap_filename, sizeof(obj->iargs->ls.dofmap_filename), "%s", prefix);
+      snprintf(obj->iargs->ls.dofmap_filename, sizeof(obj->iargs->ls.dofmap_filename),
+               "%s", prefix);
       saved = obj->dofmap;
       if (!rank) obj->iargs->ls.dofmap_filename[0] = '\0';
       ASSERT_TRUE(HYPREDRV_LinearSystemReadDofmap(obj) & ERROR_INVALID_VAL);
-      snprintf(obj->iargs->ls.dofmap_filename, sizeof(obj->iargs->ls.dofmap_filename), "%s", prefix);
+      snprintf(obj->iargs->ls.dofmap_filename, sizeof(obj->iargs->ls.dofmap_filename),
+               "%s", prefix);
       if (!rank)
       {
          memset(obj->iargs->ls.dirname, 'x', sizeof(obj->iargs->ls.dirname) - 1);
@@ -2220,12 +2448,14 @@ test_dofmap_mpi_collective_and_invalidation(void)
       HYPRE_Precon     precon = obj->precon;
       hypredrv_Solver *solver = obj->solver;
       IntArray        *map    = obj->dofmap;
-      ASSERT_TRUE(HYPREDRV_LinearSystemSetContiguousDofmap(obj, rank ? -1 : 1, 2) & ERROR_INVALID_VAL);
+      ASSERT_TRUE(HYPREDRV_LinearSystemSetContiguousDofmap(obj, rank ? -1 : 1, 2) &
+                  ERROR_INVALID_VAL);
       ASSERT_PTR_EQ(obj->dofmap, map);
       ASSERT_PTR_EQ(obj->precon, precon);
       ASSERT_PTR_EQ(obj->solver, solver);
       int labels[] = {1, 0};
-      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 2, rank ? map->data : labels), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 2, rank ? map->data : labels),
+                ERROR_NONE);
       ASSERT_NULL(obj->precon);
       ASSERT_NULL(obj->solver);
       ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);

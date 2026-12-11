@@ -378,7 +378,7 @@ hypredrv_EigSpecCompute(hypredrv_t *hypredrv)
    MPI_Comm            comm  = hypredrv->comm;
    EigSpecContext      ctx   = {.eargs  = eargs,
                                 .comm   = comm,
-                                .mat_A  = hypredrv->mat_A.handle,
+                                .mat_A  = hypredrv_MatrixSlotIJ(&hypredrv->mat_A),
                                 .iupper = -1,
                                 .jupper = -1,
                                 .myid   = hypredrv->mypid};

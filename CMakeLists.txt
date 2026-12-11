@@ -187,6 +187,7 @@ set(SOURCE_FILES
     src/internal/linsys.c
     src/internal/linsys_print.c
     src/internal/cheby.c
+    src/internal/algebra.c
     src/internal/amg.c
     src/internal/ams.c
     src/internal/ads.c

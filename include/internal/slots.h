@@ -11,18 +11,37 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "HYPRE_IJ_mv.h"
+#include "internal/algebra.h"
 
+/* An attachment: the application's handle, whether the object owns it, and the
+ * interface it was attached under (fixed at attachment). `kind` is last, so
+ * {handle, owned} initializers select IJ. */
 typedef struct
 {
-   HYPRE_IJMatrix handle;
-   bool           owned;
+   HYPRE_Matrix       handle;
+   bool               owned;
+   hypredrv_Interface kind;
 } hypredrv_MatrixSlot;
 
 typedef struct
 {
-   HYPRE_IJVector handle;
-   bool           owned;
+   HYPRE_Vector       handle;
+   bool               owned;
+   hypredrv_Interface kind;
 } hypredrv_VectorSlot;
+
+/* The only way to read a slot as an IJ object: a Struct/SStruct slot yields NULL. */
+static inline HYPRE_IJMatrix
+hypredrv_MatrixSlotIJ(const hypredrv_MatrixSlot *slot)
+{
+   return slot->kind == HYPREDRV_INTERFACE_IJ ? (HYPRE_IJMatrix)slot->handle : NULL;
+}
+
+static inline HYPRE_IJVector
+hypredrv_VectorSlotIJ(const hypredrv_VectorSlot *slot)
+{
+   return slot->kind == HYPREDRV_INTERFACE_IJ ? (HYPRE_IJVector)slot->handle : NULL;
+}
 
 static inline bool
 hypredrv_AttachmentIsOwned(bool library_mode)
@@ -33,17 +52,15 @@ hypredrv_AttachmentIsOwned(bool library_mode)
 static inline void
 hypredrv_MatrixSlotRelease(hypredrv_MatrixSlot *slot)
 {
-   if (slot->handle && slot->owned) HYPRE_IJMatrixDestroy(slot->handle);
-   slot->handle = NULL;
-   slot->owned  = false;
+   if (slot->owned) hypredrv_AlgebraMatrixDestroy(slot->kind, slot->handle);
+   *slot = (hypredrv_MatrixSlot){NULL, false, HYPREDRV_INTERFACE_IJ};
 }
 
 static inline void
 hypredrv_VectorSlotRelease(hypredrv_VectorSlot *slot)
 {
-   if (slot->handle && slot->owned) HYPRE_IJVectorDestroy(slot->handle);
-   slot->handle = NULL;
-   slot->owned  = false;
+   if (slot->owned) hypredrv_AlgebraVectorDestroy(slot->kind, slot->handle);
+   *slot = (hypredrv_VectorSlot){NULL, false, HYPREDRV_INTERFACE_IJ};
 }
 
 #endif
