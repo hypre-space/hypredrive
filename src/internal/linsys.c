@@ -2308,6 +2308,13 @@ hypredrv_LinearSystemComputeErrorNorm(HYPRE_IJVector vec_xref, HYPRE_IJVector ve
    HYPRE_ParVector par_e = hypredrv_IJVectorParVector(vec_e);
    HYPRE_ParVector par_x = hypredrv_IJVectorParVector(vec_x);
    HYPRE_ParVector par_r = hypredrv_IJVectorParVector(vec_xref);
+   if (!hypredrv_CommAllOk(hypredrv_IJVectorComm(vec_x), par_e && par_x && par_r))
+   {
+      if (vec_e) HYPRE_IJVectorDestroy(vec_e);
+      hypredrv_ErrorCodeSet(ERROR_UNKNOWN);
+      *e_norm = -1.0;
+      return;
+   }
 #if HYPRE_CHECK_MIN_VERSION(22800, 0)
    hypre_ParVectorAxpyz(1.0, par_x, -1.0, par_r, par_e);
 #else
@@ -2345,9 +2352,9 @@ BuildResidual(HYPRE_IJMatrix mat_A, HYPRE_IJVector vec_b, HYPRE_IJVector vec_x,
    {
       par_r = hypre_IJVectorObject(*work);
    }
-   HYPRE_ParVectorCopy(par_b, par_r);
-   HYPRE_ParCSRMatrixMatvec(-1.0, par_A, par_x, 1.0, par_r);
-   return true;
+   HYPRE_Int code = HYPRE_ParVectorCopy(par_b, par_r);
+   if (!code) code = HYPRE_ParCSRMatrixMatvec(-1.0, par_A, par_x, 1.0, par_r);
+   return hypredrv_CommAllOk(hypredrv_IJVectorComm(vec_b), !code);
 }
 
 void

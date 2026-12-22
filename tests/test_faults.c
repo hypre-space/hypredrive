@@ -56,14 +56,6 @@ fault_raise(void)
    return HYPRE_GetError();
 }
 
-/* hypre's error flag is sticky, so later unrelated hypre calls also return it.
- * Scenarios therefore stop injecting hypre faults once the system is attached. */
-static void
-fault_attachment_done(void)
-{
-   if (g_fault_kind == FAULT_HYPRE) g_fault_kind = FAULT_NONE;
-}
-
 /*-----------------------------------------------------------------------------
  * Wrapped calls
  *-----------------------------------------------------------------------------*/
@@ -242,7 +234,6 @@ solve_library_system(const void *config, double *result)
    STEP(HYPREDRV_LinearSystemSetNearNullSpace(obj, NUM_ROWS, 1, mode));
    STEP(HYPREDRV_LinearSystemSetNullSpace(obj, NUM_ROWS, 1, mode));
    STEP(HYPREDRV_LinearSystemSetPrecMatrix(obj, NULL));
-   fault_attachment_done();
    STEP(HYPREDRV_AnnotateLevelBegin(obj, 0, "timestep", 0));
    STEP(HYPREDRV_LinearSolverCreate(obj));
    STEP(HYPREDRV_LinearSolverSetup(obj));
@@ -303,15 +294,12 @@ solve_file_systems(const void *config, double *result)
    uint32_t          code    = 0;
    HYPREDRV_t        obj     = NULL;
    char             *argv[1] = {(char *)cfg->yaml};
-   FaultKind         kind    = g_fault_kind;
    STEP(HYPREDRV_Create(MPI_COMM_SELF, &obj));
    STEP(HYPREDRV_InputArgsParse(1, argv, obj));
    for (int ls = 0; ls < cfg->num_systems; ls++)
    {
       double norm = 0.0;
-      if (!g_fault_hit) g_fault_kind = kind;
       STEP(HYPREDRV_LinearSystemBuild(obj));
-      fault_attachment_done();
       STEP(HYPREDRV_PreconCreate(obj));
       STEP(HYPREDRV_LinearSolverCreate(obj));
       STEP(HYPREDRV_LinearSolverSetup(obj));

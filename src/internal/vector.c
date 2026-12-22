@@ -110,7 +110,9 @@ hypredrv_IJVectorCreateParCSR(MPI_Comm comm, HYPRE_BigInt ilower, HYPRE_BigInt i
                               HYPRE_MemoryLocation location, HYPRE_IJVector *vec_ptr)
 {
    HYPRE_Int code = HYPRE_IJVectorCreate(comm, ilower, iupper, vec_ptr);
-   if (!code) code = HYPRE_IJVectorSetObjectType(*vec_ptr, HYPRE_PARCSR);
+   /* A pending error makes Create report failure for a vector it did create, and hypre
+    * frees only vectors with an object type. */
+   if (*vec_ptr) code |= HYPRE_IJVectorSetObjectType(*vec_ptr, HYPRE_PARCSR);
    if (!code) code = HYPRE_IJVectorInitialize_v2(*vec_ptr, location);
    return code;
 }

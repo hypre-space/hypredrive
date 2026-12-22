@@ -750,6 +750,7 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_Vector 
 static bool
 RestoreScaledSystemState(hypredrv_t *hypredrv)
 {
+   hypredrv_HypreConsumeErrors(hypredrv->comm); /* they would hide the operands */
    if (hypredrv->scaling_ctx && hypredrv_ScalingIsApplied(hypredrv->scaling_ctx))
       hypredrv_ScalingUndoOnSystem(hypredrv->scaling_ctx);
    return hypredrv_DistributedErrorStateSync(hypredrv->comm);
@@ -1195,6 +1196,7 @@ hypredrv_ObjectLinearSolverApply(hypredrv_t *hypredrv)
                 "L2 norm of ref. solution: %e\n",
                 e_norm, x_norm, xref_norm);
    }
+   hypredrv_HypreConsumeErrors(hypredrv->comm);
    HYPREDRV_LOG_OBJECTF(2, hypredrv, "solve finished (iters=%d)",
                         hypredrv_StatsGetLastIter(hypredrv->stats));
    hypredrv_PreconReuseRecordSolve(hypredrv, solve_succeeded);
