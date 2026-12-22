@@ -375,6 +375,12 @@ test_parse_rejections(void)
       YAML_HEAD "solver: nothing\n",
       YAML_HEAD "solver:\n  amg:\n    bogus_key: 1\n",
       YAML_HEAD "solver:\n  ilu:\n    max_iter: 0\n",
+      YAML_HEAD "solver:\n  ilu:\n    tolerance: -1.0\n",
+      YAML_HEAD "solver:\n  amg:\n    tolerance: 1.0\n",
+      /* A list: only the preconditioner section takes variants. */
+      YAML_HEAD "solver:\n  amg:\n    - max_iter: 5\n    - max_iter: 6\n",
+      /* A fixed setting of amg takes no options. */
+      YAML_HEAD "solver:\n  jacobi:\n    max_iter: 5\n",
       /* Two methods in one section. */
       YAML_HEAD "solver:\n  amg:\n    max_iter: 5\n  ilu:\n    max_iter: 5\n",
 #if HYPREDRV_HAVE_STRUCTURED

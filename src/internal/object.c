@@ -169,10 +169,14 @@ hypredrv_ObjectApplyRuntimeSettings(const hypredrv_t *hypredrv)
    const General_args *g = &hypredrv->iargs->general;
    if (hypredrv_InterfaceIsStructured(hypredrv->iface))
    {
-      /* Struct/SStruct objects fix their memory location when the application builds
-       * them, and hypre's structured solvers need the global location to still match
-       * it: only the vendor-kernel switches apply. SSAMG setup fails in cuSPARSE
-       * SpGEMM (hypre 3.2.1), so hypre's own SpGEMM is used. */
+      /* Struct/SStruct objects must live where general.exec_policy runs, and hypre's
+       * structured solvers take the location of what they allocate from the global
+       * one. SSAMG setup fails in cuSPARSE SpGEMM (hypre 3.2.1), so hypre's own SpGEMM
+       * is used. */
+#ifdef HYPRE_USING_GPU
+      HYPRE_SetMemoryLocation(g->exec_policy ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST);
+      HYPRE_SetExecutionPolicy(g->exec_policy ? HYPRE_EXEC_DEVICE : HYPRE_EXEC_HOST);
+#endif
 #if HYPRE_CHECK_MIN_VERSION(22500, 0)
       if (g->exec_policy)
       {
@@ -597,15 +601,21 @@ ValidateSolverSystem(hypredrv_t *hypredrv, SolverPreparation op, bool has_pm,
                          "Solver setup/apply requires its configured matrix and vectors");
 }
 
-/* hypre's Struct/SStruct solvers read state that only a setup on the current matrices
- * provides. */
+/* hypre's Struct/SStruct solvers, and AMS and ADS as the solver, read state that only a
+ * setup on the current matrices provides. */
 static void
-StructuredRequireSetup(const hypredrv_t *hypredrv, SolverPreparation op)
+RequireCurrentSetup(const hypredrv_t *hypredrv, SolverPreparation op)
 {
-   if (op == PREPARE_SOLVER_APPLY && !hypredrv_SolverIsSetup(hypredrv->solver))
+   if (op != PREPARE_SOLVER_APPLY || !hypredrv->iargs ||
+       hypredrv_SolverIsSetup(hypredrv->solver))
+      return;
+   precon_t method       = hypredrv_InputArgsActivePrecon(hypredrv->iargs)->method;
+   bool     keeps_matrix = (bool)(hypredrv->iargs->solver.method == SOLVER_PRECON &&
+                              (method == PRECON_AMS || method == PRECON_ADS));
+   if (keeps_matrix || hypredrv_InterfaceIsStructured(hypredrv->iface))
       hypredrv_ErrorFail(ERROR_INVALID_SOLVER,
-                         "Struct/SStruct solver apply requires a successful setup with "
-                         "the current matrices");
+                         "This solver's apply requires a successful setup with the "
+                         "current matrices");
 }
 
 /* hypredrive never migrates Struct/SStruct objects: they must live where
@@ -713,11 +723,12 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_Vector 
    HYPRE_Matrix matrix = (op == PREPARE_SOLVER_SETUP && !direct) ? hypredrv->mat_M.handle
                                                                  : hypredrv->mat_A.handle;
    ValidateSolverSystem(hypredrv, op, has_pm, matrix, rhs, solution);
-   if (structured) StructuredRequireSetup(hypredrv, op);
+   RequireCurrentSetup(hypredrv, op);
    if (structured && !hypredrv_ErrorCodeActive())
       StructuredCompatibility(hypredrv, op, rhs, solution);
    hypredrv_HypreConsumeErrors(hypredrv->comm);
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) return true;
+   hypredrv_AlgebraUseLocationOf(hypredrv->iface, hypredrv->vec_b.handle);
 #ifdef HYPRE_USING_GPU
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
 #endif
@@ -961,8 +972,11 @@ hypredrv_ObjectPreconSetup(hypredrv_t *hypredrv)
        hypredrv_MGRComponentReuseSetupMode(&pargs->mgr, hypredrv->stats, next_ls_id))
       HYPREDRV_LOG_OBJECTF(2, hypredrv,
                            "rerunning MGR setup with preserved component handles");
-   hypredrv_PreconSetup(hypredrv->precon, hypredrv->mat_A.handle, hypredrv->vec_b.handle,
-                        hypredrv->vec_x.handle);
+   bool own_M =
+      (bool)(hypredrv_InterfaceIsStructured(hypredrv->iface) && hypredrv->mat_M.handle);
+   hypredrv_PreconSetup(hypredrv->precon,
+                        own_M ? hypredrv->mat_M.handle : hypredrv->mat_A.handle,
+                        hypredrv->vec_b.handle, hypredrv->vec_x.handle);
    hypredrv_HypreConsumeErrors(hypredrv->comm);
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm))
    {

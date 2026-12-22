@@ -471,14 +471,32 @@ StructuredUnsupported(const input_args *iargs)
       return "ssamg.interp_type: unstructured with general.exec_policy: device";
 #endif
    const LS_args *ls = &iargs->ls;
+   const struct
+   {
+      const char *value, *key;
+   } files[] = {
+      {ls->dirname, "linear_system.dirname"},
+      {ls->sequence_filename, "linear_system.sequence_filename"},
+      {ls->matrix_filename, "linear_system.matrix_filename"},
+      {ls->matrix_basename, "linear_system.matrix_basename"},
+      {ls->precmat_filename, "linear_system.precmat_filename"},
+      {ls->precmat_basename, "linear_system.precmat_basename"},
+      {ls->rhs_filename, "linear_system.rhs_filename"},
+      {ls->rhs_basename, "linear_system.rhs_basename"},
+      {ls->xref_filename, "linear_system.xref_filename"},
+      {ls->xref_basename, "linear_system.xref_basename"},
+      {ls->dofmap_filename, "linear_system.dofmap_filename"},
+      {ls->dofmap_basename, "linear_system.dofmap_basename"},
+   };
+   for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+      if (files[i].value[0]) return files[i].key;
+   if (ls->dof_labels) return "linear_system.dof_labels";
    if (iargs->scaling.enabled) return "solver.scaling";
    if (ls->print_system.enabled) return "linear_system.print_system";
    if (ls->eigspec.enable) return "linear_system.eigspec";
    if (ls->x0_filename[0] || ls->init_guess_mode == 2 || ls->init_guess_mode == 3)
       return "file and random initial guesses (use init_guess_mode zeros, ones or "
              "previous)";
-   if (ls->dofmap_filename[0] || ls->dofmap_basename[0])
-      return "linear_system.dofmap_filename";
    if (iargs->precon_reuse.enabled &&
        iargs->precon_reuse.policy == PRECON_REUSE_POLICY_ADAPTIVE)
       return "preconditioner.reuse with an adaptive policy";
@@ -500,7 +518,11 @@ InputArgsValidateInterface(const input_args *iargs)
    hypredrv_Interface kind   = (hypredrv_Interface)iargs->ls.iface;
    const char        *iname  = hypredrv_InterfaceName(kind);
    solver_t           method = iargs->solver.method;
-   const char        *sname  = MapName(hypredrv_SolverGetValidTypeIntMap(), (int)method);
+   bool runs_precon = (bool)(method == SOLVER_PRECON && iargs->num_precon_variants > 0);
+   const char               *sname      = runs_precon
+                                             ? MapName(hypredrv_PreconGetValidTypeIntMap(),
+                                                       (int)iargs->precon_variants[0].method)
+                                             : MapName(hypredrv_SolverGetValidTypeIntMap(), (int)method);
    hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
    bool                      standalone = hypredrv_SolverStructured(method, &structured);
    const char               *problem =
@@ -513,7 +535,7 @@ InputArgsValidateInterface(const input_args *iargs)
                          sname, iname);
    else if (problem)
       hypredrv_ErrorFail(ERROR_INVALID_VAL, "solver.%s: %s", sname, problem);
-   for (int i = 0; i < iargs->num_precon_variants; i++)
+   for (int i = 0; !runs_precon && i < iargs->num_precon_variants; i++)
    {
       const precon_args *p = &iargs->precon_variants[i];
       const char *pname    = MapName(hypredrv_PreconGetValidTypeIntMap(), (int)p->method);
@@ -767,6 +789,21 @@ InterfaceChangeRejected(const hypredrv_t *hypredrv, const input_args *replacemen
    return true;
 }
 
+/* Null-space modes are IJ vectors: the other interfaces can neither use nor clear them.
+ */
+static void
+SetInterface(hypredrv_t *hypredrv, hypredrv_Interface next)
+{
+   if (next != hypredrv->iface)
+   {
+      if (hypredrv->vec_ns) HYPRE_IJVectorDestroy(hypredrv->vec_ns);
+      if (hypredrv->vec_nn) HYPRE_IJVectorDestroy(hypredrv->vec_nn);
+      hypredrv->vec_ns = hypredrv->vec_nn = NULL;
+      hypredrv->num_ns                    = 0;
+   }
+   hypredrv->iface = next;
+}
+
 uint32_t
 hypredrv_InputArgsParseObject(hypredrv_t *hypredrv, int argc, char **argv)
 {
@@ -807,8 +844,8 @@ hypredrv_InputArgsParseObject(hypredrv_t *hypredrv, int argc, char **argv)
    hypredrv_PreconReuseStateDestroy(&hypredrv->precon_reuse_state);
    hypredrv_InputArgsDestroy(&hypredrv->iargs);
    hypredrv->iargs = replacement;
-   hypredrv->iface = (hypredrv_Interface)replacement->ls.iface;
-   replacement     = NULL;
+   SetInterface(hypredrv, (hypredrv_Interface)replacement->ls.iface);
+   replacement = NULL;
    hypredrv_IntArrayDestroy(&hypredrv->precon_reuse_timesteps.ids);
    hypredrv_IntArrayDestroy(&hypredrv->precon_reuse_timesteps.starts);
    hypredrv->precon_reuse_timesteps = timesteps;

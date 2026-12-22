@@ -344,9 +344,29 @@ hypredrv_PreconArgsSetSolver(precon_t method, const char *name, precon_args *arg
    hypredrv_PreconArgsSetDefaultsForName(method, name, args);
    args->amg.max_iter  = 100;
    args->amg.tolerance = 1.0e-6;
+   if (body && !hypredrv_StrArrayEntryExists(hypredrv_PreconGetValidKeys(), name))
+   {
+      YAML_NODE_SET_INVALID_KEY(body);
+      hypredrv_ErrorFail(ERROR_INVALID_KEY,
+                         "'%s' takes no options: write 'solver: %s', or set the options "
+                         "of 'amg'",
+                         name, name);
+      return;
+   }
+   if (body && hypredrv_YAMLnodeSequenceSize(body) > 0)
+   {
+      YAML_NODE_SET_VALID(body);
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                         "solver.%s expects a mapping of options, not a list", name);
+      return;
+   }
    if (body) PreconParseBody(method, args, body);
-   if (!hypredrv_ErrorCodeActive() && args->amg.max_iter < 1)
+   if (hypredrv_ErrorCodeActive()) return;
+   if (args->amg.max_iter < 1)
       hypredrv_ErrorFail(ERROR_INVALID_VAL, "solver.%s.max_iter must be positive", name);
+   if (!(args->amg.tolerance >= 0.0 && args->amg.tolerance < 1.0))
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "solver.%s.tolerance must be in [0, 1)",
+                         name);
 }
 
 /* The stored tolerance, used when the method is created, and the live object's. */

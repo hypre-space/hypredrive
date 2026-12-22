@@ -16,7 +16,7 @@ Unreleased
 - Fix umpire linking issues (#276, #277)
 - Code refactoring (#275, #280, #281)
 - Improve CI caching and cache cleanup (#271, #273)
-- Add Struct and SStruct support through (#ABC)
+- Add Struct and SStruct support, and ParCSR preconditioner methods as solvers (#ABC)
 
 #====================================
 

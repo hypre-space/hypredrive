@@ -130,6 +130,7 @@ hypredrv_StructuredMatrixProblem(hypredrv_StructuredMethod method, HYPRE_Matrix 
    if (!matrix) return NULL;
    if (method == STRUCTURED_SYSPFMG) return hypredrv_AlgebraSysPFMGProblem(matrix);
    if (method == STRUCTURED_SSAMG) return hypredrv_AlgebraSSAMGProblem(matrix);
+   if (method == STRUCTURED_SPLIT) return hypredrv_AlgebraDiagonalProblem(matrix);
    return NULL;
 }
 

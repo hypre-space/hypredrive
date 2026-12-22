@@ -565,7 +565,7 @@ Rules for the Struct/SStruct interfaces:
   objects must use ``HYPRE_SSTRUCT`` storage; ``HYPRE_PARCSR`` and ``HYPRE_STRUCT``
   storage are rejected. hypredrive checks compatibility on all ranks before setup.
 - **Objects must live where the solve runs.** hypredrive does not migrate Struct/SStruct
-  objects and does not change hypre's global memory location under these interfaces.
+  objects.
   With GPU support, hypre creates new objects in device memory, which matches the
   default ``general.exec_policy: device``. For a host run on a GPU-enabled build, call
   ``HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST)`` and
@@ -580,13 +580,12 @@ Rules for the Struct/SStruct interfaces:
   rejected under ``general.exec_policy: device``. SSAMG setup on multi-part grids
   fails in cuSPARSE SpGEMM, so these interfaces always use hypre's own SpGEMM:
   ``general.use_vendor_spgemm`` is ignored.
-- **Do not change hypre's global memory location after building Struct/SStruct objects.**
-  hypre's structured solvers require it to match the location their operands were
-  created with, even on CPU-only builds. An ``ij`` object in the same process sets it
-  from its own ``general.exec_policy`` when its solver is created
-  (``HYPRE_SetMemoryLocation``). If an application mixes ``ij`` and Struct/SStruct objects, it
-  should use the same ``general.exec_policy`` for both and build the Struct/SStruct objects
-  after the first ``ij`` solver is created.
+- **hypredrive sets hypre's global memory location and execution policy.** hypre's
+  structured solvers require them to match the location of their operands, so hypredrive
+  sets both before it works on Struct/SStruct objects, as it does for ``ij`` objects from
+  their ``general.exec_policy``. An application that mixes objects in host and device
+  memory should set them again (``HYPRE_SetMemoryLocation`` and
+  ``HYPRE_SetExecutionPolicy``) before it calls hypre on its own objects.
 - **Valid solvers and preconditioners:**
 
   .. list-table::
@@ -712,15 +711,20 @@ Differences between the methods:
   relative residual test. ``tolerance`` still defines convergence.
 - ``ilu`` is a Richardson iteration on a one-level factorization and needs many
   iterations on large systems.
-- ``schwarz`` iterates only for the overlapping variants (``ras-*`` and ``as-*``). The
-  domain-based variants (``mp``, ``ad``, ``par-ad``, ``par-mp`` and ``mp-fw``) apply one
+- ``schwarz`` iterates only for the overlapping variants (``ras-*``, ``as-*`` and
+  ``mp``), and hypre starts them from zero: they ignore the current solution. The
+  domain-based variants (``ad``, ``par-ad``, ``par-mp`` and ``mp-fw``) apply one
   sweep per solve in hypre: ``max_iter`` and ``tolerance`` do not drive them, the reported
   iteration count is 1, and convergence is whatever the verified residual says.
 - ``mgr`` needs a dofmap, and ``ams`` and ``ads`` need their discrete operators and
   coordinates, exactly as preconditioners. A missing input is reported at setup. An ``mgr``
-  without reduction levels and with a coarsest-level solver other than ``amg`` (or with a
-  nested Krylov solver) applies that solver once per solve, so ``max_iter`` does not
-  drive it and the reported iteration count is 1.
+  without reduction levels calls its coarsest-level solver once per solve, so the
+  ``max_iter`` and ``tolerance`` of ``mgr`` do not drive it. With ``amg`` there, set the
+  ``max_iter`` and ``tolerance`` of that ``amg``, whose iterations are reported; with any
+  other solver the reported iteration count is 1.
+- ``ams`` and ``ads`` solve with the matrix of their setup, so an apply after attaching
+  another matrix returns an error until the next setup.
+- ``jacobi`` and ``gauss-seidel`` accept the scalar form only (``solver: jacobi``).
 - ``schwarz`` is not available on GPUs.
 
 Examples: ``examples/ex1-amg-solver.yml``, ``examples/ex1-ilu-solver.yml``,
@@ -818,7 +822,10 @@ hierarchy. Each ``HYPREDRV_LinearSolverSetup`` call rebuilds it; repeated
 Method restrictions that hypredrive enforces because hypre does not:
 
 - ``syspfmg`` accepts a single part with cell-centered variables.
-- ``ssamg`` accepts one variable per part. Several coupled parts are supported.
+- ``ssamg`` accepts one cell-centered variable per part. Several coupled parts are
+  supported.
+- ``split`` and ``syspfmg`` need a stencil entry from every variable to itself, so they
+  reject saddle-point systems with a zero diagonal block.
 - ``ssamg`` uses structured interpolation by default (hypre's documented default).
   The ``unstructured`` variant fails for some grid sizes, and in parallel on grids
   with inter-part graph entries, in hypre 3.2.1.

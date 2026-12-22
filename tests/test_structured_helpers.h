@@ -296,7 +296,8 @@ test_sstruct_two_part_create(int n, int object_type, TestSStructSystem *sys)
 {
    HYPRE_Int             offsets[5][2] = {{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
    HYPRE_SStructVariable vartypes[1]   = {HYPRE_SSTRUCT_VARIABLE_CELL};
-   HYPRE_Int             index_map[2] = {0, 1}, index_dir[2] = {1, 1};
+   /* hypre reads three entries in 2D too. */
+   HYPRE_Int             index_map[3] = {0, 1, 2}, index_dir[3] = {1, 1, 1};
    HYPRE_Int             ilo[2], ihi[2];
    *sys             = (TestSStructSystem){0};
    sys->n           = n;

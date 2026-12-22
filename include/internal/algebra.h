@@ -44,6 +44,9 @@ HYPRE_Int hypredrv_AlgebraVectorCreateLike(hypredrv_Interface, HYPRE_Vector like
                                            HYPRE_Vector *created); /* zero-filled */
 HYPRE_Int hypredrv_AlgebraVectorFill(hypredrv_Interface, HYPRE_Vector, HYPRE_Complex);
 HYPRE_Int hypredrv_AlgebraVectorCopy(hypredrv_Interface, HYPRE_Vector x, HYPRE_Vector y);
+/* Point hypre's global memory location and execution policy at a Struct/SStruct
+ * vector's; every operation above does. */
+void                 hypredrv_AlgebraUseLocationOf(hypredrv_Interface, HYPRE_Vector);
 HYPRE_MemoryLocation hypredrv_AlgebraVectorMemoryLocation(hypredrv_Interface,
                                                           HYPRE_Vector);
 HYPRE_MemoryLocation hypredrv_AlgebraMatrixMemoryLocation(hypredrv_Interface,
@@ -69,6 +72,7 @@ const char *hypredrv_AlgebraMatricesMismatch(hypredrv_Interface, HYPRE_Matrix,
  * SSAMG one variable per part. NULL when the operator is admissible. */
 const char *hypredrv_AlgebraSysPFMGProblem(HYPRE_Matrix);
 const char *hypredrv_AlgebraSSAMGProblem(HYPRE_Matrix);
+const char *hypredrv_AlgebraDiagonalProblem(HYPRE_Matrix);
 
 /* L2 norms for every kind. `work` caches the residual vector between calls (the
  * caller destroys it with hypredrv_AlgebraVectorDestroy). A failure records an error

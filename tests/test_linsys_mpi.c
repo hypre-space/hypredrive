@@ -1393,6 +1393,42 @@ test_nullspace_serial(void)
  * 6. Serial auxiliary operators: invalidation, validation, aliases, ownership
  *-----------------------------------------------------------------------------*/
 
+/* AMS and ADS as the solver keep the matrix of their setup: an apply after another one
+ * is attached asks for a new setup. */
+static void
+test_aux_solver_replaced_matrix(void)
+{
+   const char *methods[] = {"ams", "ads"};
+   for (size_t m = 0; m < 2; m++)
+   {
+      HYPREDRV_t obj = create_operator_object(MPI_COMM_SELF, methods[m], 0);
+      char       yaml[128];
+      snprintf(yaml, sizeof(yaml),
+               "general:\n  statistics: off\n  exec_policy: host\nsolver: %s\n",
+               methods[m]);
+      char *argv[] = {yaml};
+      ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
+      /* Zero operators give the l1 smoothers of GPU builds a zero diagonal. */
+      HYPRE_IJMatrix mat_G = create_diag_matrix(MPI_COMM_SELF, 0, 1, 1.0);
+      HYPRE_IJMatrix mat_C = create_diag_matrix(MPI_COMM_SELF, 0, 1, 1.0);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)mat_G),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)mat_C),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
+
+      HYPRE_IJMatrix next = create_diag_matrix(MPI_COMM_SELF, 0, 1, 4.0);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)next), ERROR_NONE);
+      ASSERT_TRUE(HYPREDRV_LinearSolverApply(obj) & ERROR_INVALID_SOLVER);
+      clear_test_errors();
+      ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   }
+}
+
 static void
 test_aux_operators_serial(void)
 {
@@ -2488,6 +2524,7 @@ main(int argc, char **argv)
       RUN_TEST(test_state_vectors_serial);
       RUN_TEST(test_nullspace_serial);
       RUN_TEST(test_aux_operators_serial);
+      RUN_TEST(test_aux_solver_replaced_matrix);
       RUN_TEST(test_dofmap_serial);
    }
    MPI_Barrier(MPI_COMM_WORLD);

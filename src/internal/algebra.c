@@ -191,11 +191,44 @@ hypredrv_AlgebraMatrixDestroy(hypredrv_Interface kind, HYPRE_Matrix matrix)
    else HYPRE_SStructMatrixDestroy((HYPRE_SStructMatrix)matrix);
 }
 
+/* The location hypre recorded when the vector was built. */
+static HYPRE_MemoryLocation
+RecordedLocation(hypredrv_Interface kind, HYPRE_Vector vector)
+{
+   if (!vector || kind == HYPREDRV_INTERFACE_IJ) return HYPRE_MEMORY_UNDEFINED;
+   if (kind == HYPREDRV_INTERFACE_STRUCT)
+      return hypre_StructVectorMemoryLocation((hypre_StructVector *)vector);
+   hypre_SStructVector *v = (hypre_SStructVector *)vector;
+   if (hypre_SStructVectorObjectType(v) != HYPRE_SSTRUCT) return HYPRE_MEMORY_UNDEFINED;
+   for (HYPRE_Int part = 0; part < hypre_SStructVectorNParts(v); part++)
+   {
+      const hypre_SStructPVector *pv = hypre_SStructVectorPVector(v, part);
+      if (pv && hypre_SStructPVectorNVars(pv) > 0 && hypre_SStructPVectorSVector(pv, 0))
+         return hypre_StructVectorMemoryLocation(hypre_SStructPVectorSVector(pv, 0));
+   }
+   return HYPRE_MEMORY_UNDEFINED;
+}
+
+/* hypre's box loops and new Struct/SStruct objects follow the global location and
+ * execution policy, which an IJ object or the application may have changed since the
+ * operands were built. */
+void
+hypredrv_AlgebraUseLocationOf(hypredrv_Interface kind, HYPRE_Vector vector)
+{
+   HYPRE_MemoryLocation location = RecordedLocation(kind, vector);
+   if (location == HYPRE_MEMORY_UNDEFINED) return;
+   HYPRE_SetMemoryLocation(location);
+   HYPRE_SetExecutionPolicy(ActualLocation(location) == HYPRE_MEMORY_DEVICE
+                               ? HYPRE_EXEC_DEVICE
+                               : HYPRE_EXEC_HOST);
+}
+
 HYPRE_Int
 hypredrv_AlgebraVectorCreateLike(hypredrv_Interface kind, HYPRE_Vector like,
                                  HYPRE_Vector *created)
 {
    *created = NULL;
+   hypredrv_AlgebraUseLocationOf(kind, like);
    if (kind == HYPREDRV_INTERFACE_STRUCT)
    {
       HYPRE_StructVector clone = NULL;
@@ -217,6 +250,7 @@ HYPRE_Int
 hypredrv_AlgebraVectorFill(hypredrv_Interface kind, HYPRE_Vector vector,
                            HYPRE_Complex value)
 {
+   hypredrv_AlgebraUseLocationOf(kind, vector);
    if (kind == HYPREDRV_INTERFACE_STRUCT)
       return HYPRE_StructVectorSetConstantValues((HYPRE_StructVector)vector, value);
    if (kind == HYPREDRV_INTERFACE_SSTRUCT)
@@ -228,6 +262,7 @@ HYPRE_Int
 hypredrv_AlgebraVectorCopy(hypredrv_Interface kind, HYPRE_Vector x, HYPRE_Vector y)
 {
    if (x == y) return 0;
+   hypredrv_AlgebraUseLocationOf(kind, x);
    if (kind == HYPREDRV_INTERFACE_STRUCT)
       return HYPRE_StructVectorCopy((HYPRE_StructVector)x, (HYPRE_StructVector)y);
    if (kind == HYPREDRV_INTERFACE_SSTRUCT)
@@ -238,20 +273,7 @@ hypredrv_AlgebraVectorCopy(hypredrv_Interface kind, HYPRE_Vector x, HYPRE_Vector
 HYPRE_MemoryLocation
 hypredrv_AlgebraVectorMemoryLocation(hypredrv_Interface kind, HYPRE_Vector vector)
 {
-   if (!vector || kind == HYPREDRV_INTERFACE_IJ) return HYPRE_MEMORY_UNDEFINED;
-   if (kind == HYPREDRV_INTERFACE_STRUCT)
-      return ActualLocation(
-         hypre_StructVectorMemoryLocation((hypre_StructVector *)vector));
-   hypre_SStructVector *v = (hypre_SStructVector *)vector;
-   if (hypre_SStructVectorObjectType(v) != HYPRE_SSTRUCT) return HYPRE_MEMORY_UNDEFINED;
-   for (HYPRE_Int part = 0; part < hypre_SStructVectorNParts(v); part++)
-   {
-      const hypre_SStructPVector *pv = hypre_SStructVectorPVector(v, part);
-      if (pv && hypre_SStructPVectorNVars(pv) > 0 && hypre_SStructPVectorSVector(pv, 0))
-         return ActualLocation(
-            hypre_StructVectorMemoryLocation(hypre_SStructPVectorSVector(pv, 0)));
-   }
-   return HYPRE_MEMORY_UNDEFINED;
+   return ActualLocation(RecordedLocation(kind, vector));
 }
 
 HYPRE_MemoryLocation
@@ -390,6 +412,23 @@ hypredrv_AlgebraSysPFMGProblem(HYPRE_Matrix matrix)
    for (HYPRE_Int var = 0; var < hypre_SStructPGridNVars(pgrid); var++)
       if (hypre_SStructPGridVarType(pgrid, var) != HYPRE_SSTRUCT_VARIABLE_CELL)
          return "SysPFMG supports cell-centered variables only";
+   return hypredrv_AlgebraDiagonalProblem(matrix);
+}
+
+/* Split and SysPFMG build a solver from the diagonal block of every variable, which
+ * hypre leaves out when the stencil of a variable has no entry to itself. */
+const char *
+hypredrv_AlgebraDiagonalProblem(HYPRE_Matrix matrix)
+{
+   hypre_SStructMatrix *A = (hypre_SStructMatrix *)matrix;
+   for (HYPRE_Int part = 0; part < hypre_SStructMatrixNParts(A); part++)
+   {
+      hypre_SStructPMatrix *pA = hypre_SStructMatrixPMatrix(A, part);
+      for (HYPRE_Int var = 0; pA && var < hypre_SStructPMatrixNVars(pA); var++)
+         if (!hypre_SStructPMatrixSMatrix(pA, var, var))
+            return "every variable needs a stencil entry to itself (a zero diagonal "
+                   "block, as in saddle-point systems, is not supported)";
+   }
    return NULL;
 }
 
@@ -398,14 +437,20 @@ hypredrv_AlgebraSSAMGProblem(HYPRE_Matrix matrix)
 {
    const hypre_SStructGrid *grid = SStructMatrixGrid((hypre_SStructMatrix *)matrix);
    for (HYPRE_Int part = 0; grid && part < hypre_SStructGridNParts(grid); part++)
-      if (hypre_SStructPGridNVars(hypre_SStructGridPGrid(grid, part)) != 1)
+   {
+      const hypre_SStructPGrid *pgrid = hypre_SStructGridPGrid(grid, part);
+      if (hypre_SStructPGridNVars(pgrid) != 1)
          return "SSAMG is supported for one variable per part only";
+      if (hypre_SStructPGridVarType(pgrid, 0) != HYPRE_SSTRUCT_VARIABLE_CELL)
+         return "SSAMG is supported for cell-centered variables only";
+   }
    return grid ? NULL : "SSAMG is supported for one variable per part only";
 }
 
 static HYPRE_Int
 StructuredInnerProd(hypredrv_Interface kind, HYPRE_Vector x, HYPRE_Real *result)
 {
+   hypredrv_AlgebraUseLocationOf(kind, x);
    return kind == HYPREDRV_INTERFACE_STRUCT
              ? HYPRE_StructVectorInnerProd((HYPRE_StructVector)x, (HYPRE_StructVector)x,
                                            result)
@@ -491,6 +536,11 @@ ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraMatricesMismatch, hypredrv_Inte
              HYPRE_Matrix A, HYPRE_Matrix M)
 ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraSysPFMGProblem, HYPRE_Matrix A)
 ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraSSAMGProblem, HYPRE_Matrix A)
+ALGEBRA_STUB(const char *, NULL, hypredrv_AlgebraDiagonalProblem, HYPRE_Matrix A)
+void
+hypredrv_AlgebraUseLocationOf(hypredrv_Interface k, HYPRE_Vector v)
+{
+}
 ALGEBRA_STUB(static HYPRE_Int, HYPRE_ERROR_GENERIC, StructuredInnerProd,
              hypredrv_Interface k, HYPRE_Vector x, HYPRE_Real *r)
 ALGEBRA_STUB(static HYPRE_Int, HYPRE_ERROR_GENERIC, StructuredResidual,

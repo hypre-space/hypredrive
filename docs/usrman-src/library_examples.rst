@@ -556,12 +556,13 @@ Every refined level needs at least four cells per direction.
 
 .. note::
 
-   With hypre 3.2.1, SSAMG setup can abort in parallel runs with two or more
-   refinement levels (an MPI error raised from ``hypre_SStructMatmultCommunicate``).
-   It happens when, on some multigrid level, a process owns boxes of one part but not
-   of another part that its neighbors still own. With this driver, grid sizes 16, 32
-   and 64 work, and 20, 24, 36, 40 and 48 fail. Serial runs and one refinement level
-   are not affected.
+   With hypre 3.0.0 to 3.2.1, SSAMG setup can abort in parallel runs with refinement
+   (an MPI error raised from ``hypre_SStructMatmultCommunicate``). It happens when, on
+   some multigrid level, a process owns boxes of one part but not of another part that
+   its neighbors still own, so it depends on both the grid size and ``-P``. With
+   ``-P 2 2 2``, for example, the sizes 16, 32 and 64 work with one and two levels; 20,
+   36 and 40 fail with both, and 24 and 48 only with two. Serial runs are not affected.
+   PCG alone, or preconditioned with ``split``, solves the affected cases.
 
    With GPU support the driver builds Struct and SStruct objects in device memory,
    so ``general.exec_policy: host`` is rejected for ``-m struct`` and ``-m sstruct``.

@@ -436,9 +436,14 @@ StrArray
 hypredrv_SolverGetValidSectionKeys(void)
 {
    static const char *keys[64];
-   StrIntMapArray     map = hypredrv_SolverGetValidSectionTypeIntMap();
-   for (size_t i = 0; i < map.size; i++) keys[i] = map.data[i].str;
-   return (StrArray){keys, map.size};
+   StrIntMapArray     map  = hypredrv_SolverGetValidSectionTypeIntMap();
+   size_t             size = 0;
+   /* jacobi and gauss-seidel name fixed settings of amg: values, not sections. */
+   for (size_t i = 0; i < map.size; i++)
+      if (map.data[i].num != (int)SOLVER_PRECON ||
+          hypredrv_StrArrayEntryExists(hypredrv_PreconGetValidKeys(), map.data[i].str))
+         keys[size++] = map.data[i].str;
+   return (StrArray){keys, size};
 }
 
 bool
@@ -481,6 +486,10 @@ SolverParseBody(solver_t method, solver_args *args, YAMLnode *body,
    const SolverOps *ops = &solver_ops[method];
    hypredrv_SolverArgsSetDefaultsForMethod(method, args);
    YAML_NODE_SET_VALID(body);
+   if (hypredrv_YAMLnodeSequenceSize(body) > 0)
+      return SOLVER_FAIL(false, ERROR_INVALID_VAL,
+                         "Solver method '%s' expects a mapping of options, not a list",
+                         body->key);
    if (ops->parse)
    {
       if (body->val[0])
@@ -1264,6 +1273,17 @@ hypredrv_NestedKrylovSetDefaultArgs(NestedKrylov_args *args)
    args->precon.method = PRECON_NONE;
 }
 
+/* The method a "solver" or "preconditioner" node selects, in scalar or mapped form;
+ * a node keyed by the method names itself. */
+static const char *
+MethodName(const YAMLnode *node)
+{
+   if (node->val[0]) return node->val;
+   bool section =
+      (bool)(!strcmp(node->key, "solver") || !strcmp(node->key, "preconditioner"));
+   return section && node->children ? node->children->key : node->key;
+}
+
 void
 hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_node)
 {
@@ -1287,7 +1307,7 @@ hypredrv_NestedKrylovSetArgsFromYAML(NestedKrylov_args *args, YAMLnode *solver_n
       hypredrv_ErrorFail(ERROR_INVALID_VAL,
                          "'%s' needs linear_system.interface: struct or sstruct and "
                          "cannot be nested",
-                         structured->val[0] ? structured->val : structured->key);
+                         MethodName(structured));
       YAML_NODE_SET_INVALID_KEY(structured);
       hypredrv_PreconArgsDestroyOwnedConfig(&parsed_precon);
       return;

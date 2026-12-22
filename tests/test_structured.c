@@ -832,6 +832,17 @@ test_struct_precon_standalone(void)
    HYPRE_StructPFMGDestroy(pfmg);
    ASSERT_TRUE(test_struct_distance(out, reference) < 1.0e-12);
    ASSERT_TRUE(test_struct_distance(out, sys.xref) < 24.0);
+
+   /* A preconditioning matrix is what the setup and the apply use: M = 2 A. */
+   HYPRE_StructMatrix M = test_struct_matrix_create(sys.grid, sys.stencil, 24, 8.0, -2.0);
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
+   STRUCTURED_OK(HYPREDRV_PreconSetup(obj));
+   STRUCTURED_OK(HYPREDRV_PreconApply(obj, (HYPRE_Vector)sys.b, (HYPRE_Vector)out));
+   ASSERT_EQ(HYPRE_StructVectorScaleValues(out, 2.0), 0);
+   ASSERT_TRUE(test_struct_distance(out, reference) < 1.0e-12);
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, NULL));
+   HYPRE_StructMatrixDestroy(M);
+   STRUCTURED_OK(HYPREDRV_PreconSetup(obj));
    HYPRE_StructVectorDestroy(reference);
 
    /* Apply vectors must be laid out like the setup vectors. */
@@ -877,6 +888,14 @@ test_config_rejections(void)
       /* IJ-only features requested explicitly. */
       YAML_STRUCT("solver:\n  pcg:\n    max_iter: 10\n  scaling:\n    enabled: on\n"),
       YAML_HEAD("struct") "  init_guess_mode: random\nsolver: pfmg\n",
+      YAML_HEAD("struct") "  matrix_filename: A.out\nsolver: pcg\n",
+      YAML_HEAD("struct") "  rhs_filename: b.out\nsolver: pcg\n",
+      YAML_HEAD("struct") "  precmat_filename: M.out\nsolver: pcg\n",
+      YAML_HEAD("struct") "  precmat_basename: M\nsolver: pcg\n",
+      YAML_HEAD("struct") "  xref_filename: x.out\nsolver: pcg\n",
+      YAML_HEAD("struct") "  dof_labels: {u: 0, p: 1}\nsolver: pcg\n",
+      /* A list of options: only the preconditioner section takes variants. */
+      YAML_STRUCT("solver:\n  smg:\n    - max_iter: 5\n    - max_iter: 6\n"),
 #ifdef HYPRE_USING_GPU
       /* hypre's unstructured SSAMG interpolation setup crashes on device objects. */
       YAML_SSTRUCT("solver:\n  ssamg:\n    interp_type: unstructured\n"),
@@ -1504,6 +1523,198 @@ test_sstruct_admission(void)
    test_sstruct_system_destroy(&two_part);
 }
 
+/* One part with a node-centered variable, or with a cell-centered pair whose second
+ * variable is coupled to the first only (a zero diagonal block). */
+static void
+sstruct_unsupported_create(int saddle, TestSStructSystem *sys)
+{
+   HYPRE_Int             center[2] = {0, 0}, entry[1] = {0}, second[1] = {1};
+   HYPRE_SStructVariable vartypes[2] = {saddle ? HYPRE_SSTRUCT_VARIABLE_CELL
+                                               : HYPRE_SSTRUCT_VARIABLE_NODE,
+                                        HYPRE_SSTRUCT_VARIABLE_CELL};
+   int lo, hi;
+   *sys             = (TestSStructSystem){0};
+   sys->n           = 8;
+   sys->nparts      = 1;
+   sys->nvars       = saddle ? 2 : 1;
+   sys->object_type = HYPRE_SSTRUCT;
+   test_structured_strip(sys->n, &lo, &hi);
+   HYPRE_Int ilo[2] = {1, lo}, ihi[2] = {sys->n, hi};
+   ASSERT_EQ(HYPRE_SStructGridCreate(MPI_COMM_WORLD, 2, 1, &sys->grid), 0);
+   if (lo <= hi) ASSERT_EQ(HYPRE_SStructGridSetExtents(sys->grid, 0, ilo, ihi), 0);
+   ASSERT_EQ(HYPRE_SStructGridSetVariables(sys->grid, 0, sys->nvars, vartypes), 0);
+   ASSERT_EQ(HYPRE_SStructGridAssemble(sys->grid), 0);
+   ASSERT_EQ(HYPRE_SStructGraphCreate(MPI_COMM_WORLD, sys->grid, &sys->graph), 0);
+   ASSERT_EQ(HYPRE_SStructGraphSetObjectType(sys->graph, HYPRE_SSTRUCT), 0);
+   for (int var = 0; var < sys->nvars; var++)
+   {
+      int size = saddle && var == 0 ? 2 : 1;
+      ASSERT_EQ(HYPRE_SStructStencilCreate(2, size, &sys->stencils[var]), 0);
+      ASSERT_EQ(HYPRE_SStructStencilSetEntry(sys->stencils[var], 0, center, 0), 0);
+      if (size == 2)
+         ASSERT_EQ(HYPRE_SStructStencilSetEntry(sys->stencils[var], 1, center, 1), 0);
+      ASSERT_EQ(HYPRE_SStructGraphSetStencil(sys->graph, 0, var, sys->stencils[var]), 0);
+   }
+   ASSERT_EQ(HYPRE_SStructGraphAssemble(sys->graph), 0);
+   ASSERT_EQ(HYPRE_SStructMatrixCreate(MPI_COMM_WORLD, sys->graph, &sys->A), 0);
+   ASSERT_EQ(HYPRE_SStructMatrixSetObjectType(sys->A, HYPRE_SSTRUCT), 0);
+   ASSERT_EQ(HYPRE_SStructMatrixInitialize(sys->A), 0);
+   if (lo <= hi)
+   {
+      size_t         count  = (size_t)sys->n * (size_t)(hi - lo + 1);
+      HYPRE_Complex *values = (HYPRE_Complex *)malloc(count * sizeof(HYPRE_Complex));
+      ASSERT_NOT_NULL(values);
+      for (size_t k = 0; k < count; k++) values[k] = 2.0;
+      values = test_structured_values_stage(values, count);
+      for (int var = 0; var < sys->nvars; var++)
+         ASSERT_EQ(
+            HYPRE_SStructMatrixSetBoxValues(sys->A, 0, ilo, ihi, var, 1, entry, values),
+            0);
+      if (saddle)
+         ASSERT_EQ(
+            HYPRE_SStructMatrixSetBoxValues(sys->A, 0, ilo, ihi, 0, 1, second, values),
+            0);
+      test_structured_values_free(values);
+   }
+   test_sstruct_finish(sys);
+}
+
+/* Operators that hypre's setups would crash on are rejected in both roles. */
+static void
+test_sstruct_unsupported_operators(void)
+{
+   const struct
+   {
+      int         saddle;
+      const char *yaml;
+   } cases[] = {
+      {0, YAML_SSTRUCT("solver: ssamg\n")},
+      {0, YAML_SSTRUCT("solver: gmres\npreconditioner: ssamg\n")},
+      {1, YAML_SSTRUCT("solver: split\n")},
+      {1, YAML_SSTRUCT("solver: gmres\npreconditioner: split\n")},
+      {1, YAML_SSTRUCT("solver: syspfmg\n")},
+      {1, YAML_SSTRUCT("solver: gmres\npreconditioner: syspfmg\n")},
+   };
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      TestSStructSystem sys;
+      sstruct_unsupported_create(cases[i].saddle, &sys);
+      HYPREDRV_t obj = structured_create(cases[i].yaml);
+      sstruct_attach(obj, &sys, 1);
+      STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+      STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
+      structured_destroy(&obj);
+      test_sstruct_system_destroy(&sys);
+   }
+}
+
+/* A small diagonal IJ matrix and right-hand side on the current memory location. */
+static void
+ij_system_create(HYPRE_IJMatrix *A, HYPRE_IJVector *b)
+{
+   int rank = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   HYPRE_BigInt lo = 4 * (HYPRE_BigInt)rank, hi = lo + 3;
+   ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_WORLD, lo, hi, lo, hi, A), 0);
+   ASSERT_EQ(HYPRE_IJMatrixSetObjectType(*A, HYPRE_PARCSR), 0);
+   ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_WORLD, lo, hi, b), 0);
+   ASSERT_EQ(HYPRE_IJVectorSetObjectType(*b, HYPRE_PARCSR), 0);
+#if defined(HYPRE_USING_GPU)
+   ASSERT_EQ(HYPRE_IJMatrixInitialize_v2(*A, HYPRE_MEMORY_HOST), 0);
+   ASSERT_EQ(HYPRE_IJVectorInitialize_v2(*b, HYPRE_MEMORY_HOST), 0);
+#else
+   ASSERT_EQ(HYPRE_IJMatrixInitialize(*A), 0);
+   ASSERT_EQ(HYPRE_IJVectorInitialize(*b), 0);
+#endif
+   for (HYPRE_BigInt i = lo; i <= hi; i++)
+   {
+      HYPRE_Int     one   = 1;
+      HYPRE_Complex value = 2.0;
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(*A, 1, &one, &i, &i, &value), 0);
+      ASSERT_EQ(HYPRE_IJVectorSetValues(*b, 1, &i, &value), 0);
+   }
+   ASSERT_EQ(HYPRE_IJMatrixAssemble(*A), 0);
+   ASSERT_EQ(HYPRE_IJVectorAssemble(*b), 0);
+}
+
+/* An ij object that runs on the host moves hypre's global memory location, in between
+ * the calls on a Struct object that lives elsewhere on GPU builds. */
+static void
+test_struct_after_ij_host(void)
+{
+   HYPRE_MemoryLocation  location = HYPRE_MEMORY_HOST;
+   HYPRE_ExecutionPolicy policy   = HYPRE_EXEC_HOST;
+   HYPRE_GetMemoryLocation(&location);
+   HYPRE_GetExecutionPolicy(&policy);
+   const char *yamls[] = {
+      YAML_STRUCT("solver: pfmg\n"),
+      YAML_STRUCT("solver:\n  pcg:\n    print_level: 0\n"),
+      YAML_STRUCT("solver:\n  gmres:\n    print_level: 0\npreconditioner: smg\n"),
+   };
+   for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
+   {
+      TestStructSystem sys;
+      test_struct_system_create(16, &sys);
+      HYPREDRV_t obj = structured_create(yamls[i]);
+      HYPREDRV_t ij =
+         structured_create("general:\n  statistics: off\n  exec_policy: host\n"
+                           "solver:\n  pcg:\n    print_level: 0\npreconditioner: none\n");
+      HYPRE_IJMatrix ij_A = NULL;
+      HYPRE_IJVector ij_b = NULL;
+      ij_system_create(&ij_A, &ij_b);
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(ij, (HYPRE_Matrix)ij_A));
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetRHS(ij, (HYPRE_Vector)ij_b));
+      struct_attach(obj, &sys, 0);
+
+      structured_solve(ij);
+      structured_solve(obj);
+      ASSERT_TRUE(structured_query(obj).converged);
+      int iters = structured_query(obj).iters;
+      structured_solve(ij);
+      STRUCTURED_OK(HYPREDRV_LinearSystemResetInitialGuess(obj));
+      structured_solve(ij);
+      STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+      ASSERT_EQ(structured_query(obj).iters, iters);
+      structured_solve(ij);
+      double norm = 0.0;
+      STRUCTURED_OK(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L2", &norm));
+      ASSERT_TRUE(fabs(norm - 16.0) < 1.0e-3); /* the solution is one everywhere */
+
+      structured_destroy(&obj);
+      structured_destroy(&ij);
+      ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_A), 0);
+      ASSERT_EQ(HYPRE_IJVectorDestroy(ij_b), 0);
+      HYPRE_SetMemoryLocation(location);
+      HYPRE_SetExecutionPolicy(policy);
+      test_struct_system_destroy(&sys);
+   }
+}
+
+/* IJ null-space modes do not outlive a change to a Struct interface. */
+static void
+test_struct_drops_null_space(void)
+{
+   HYPRE_IJMatrix ij_A = NULL;
+   HYPRE_IJVector ij_b = NULL;
+   ij_system_create(&ij_A, &ij_b);
+   HYPREDRV_t    obj     = structured_create("general:\n  statistics: off\n"
+                                                    "solver: pcg\npreconditioner: amg\n");
+   HYPRE_Complex mode[4] = {1.0, 1.0, 1.0, 1.0};
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)ij_A));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetNullSpace(obj, 4, 1, mode));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetNearNullSpace(obj, 4, 1, mode));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, NULL));
+   ASSERT_NOT_NULL(obj->vec_ns);
+   char *argv[1] = {YAML_STRUCT("solver: pcg\npreconditioner: pfmg\n")};
+   STRUCTURED_OK(HYPREDRV_InputArgsParse(1, argv, obj));
+   ASSERT_NULL(obj->vec_ns);
+   ASSERT_NULL(obj->vec_nn);
+   ASSERT_EQ(obj->num_ns, 0);
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_A), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(ij_b), 0);
+}
+
 /* Standalone SStruct PreconCreate/Setup/Apply equals one zero-guess cycle. */
 static void
 test_sstruct_precon_standalone(void)
@@ -1676,6 +1887,8 @@ main(int argc, char **argv)
    RUN_TEST(test_struct_incompatible_layouts);
    RUN_TEST(test_sstruct_layout_checks);
    RUN_TEST(test_sstruct_admission);
+   RUN_TEST(test_sstruct_unsupported_operators);
+   RUN_TEST(test_struct_drops_null_space);
 #ifdef HYPRE_USING_GPU
    RUN_TEST(test_struct_residency);
    RUN_TEST(test_sstruct_preset_device_check);
@@ -1694,6 +1907,7 @@ main(int argc, char **argv)
    RUN_TEST(test_struct_krylov_new_stencil);
    RUN_TEST(test_struct_apply_needs_setup);
    RUN_TEST(test_struct_new_grid);
+   RUN_TEST(test_struct_after_ij_host);
    RUN_TEST(test_struct_distinct_precmat);
    RUN_TEST(test_struct_precon_standalone);
    RUN_TEST(test_struct_precon_reuse);
