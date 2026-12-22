@@ -139,11 +139,11 @@ bool      hypredrv_SolverValidateAvailable(solver_t);
 bool      hypredrv_SolverOptionsAgree(MPI_Comm, const solver_args *);
 void      hypredrv_SolverInvalidate(hypredrv_Solver *);
 /* Whether a setup succeeded since creation or the last invalidation. */
-bool      hypredrv_SolverIsSetup(const hypredrv_Solver *);
-void      hypredrv_SolverRelease(hypredrv_Solver **, hypredrv_Solver **);
-bool      hypredrv_SolverValidateDirectSystem(hypredrv_Solver *, HYPRE_IJMatrix,
-                                              HYPRE_IJVector, HYPRE_IJVector, bool);
-void      hypredrv_SolverSetRelativeTol(hypredrv_Solver *, HYPRE_Real);
+bool hypredrv_SolverIsSetup(const hypredrv_Solver *);
+void hypredrv_SolverRelease(hypredrv_Solver **, hypredrv_Solver **);
+bool hypredrv_SolverValidateDirectSystem(hypredrv_Solver *, HYPRE_IJMatrix,
+                                         HYPRE_IJVector, HYPRE_IJVector, bool);
+void hypredrv_SolverSetRelativeTol(hypredrv_Solver *, HYPRE_Real);
 
 typedef struct
 {

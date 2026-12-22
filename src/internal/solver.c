@@ -65,13 +65,13 @@ struct hypredrv_Solver_struct
    HYPRE_Solver     native;
    MPI_Comm         comm;
    /* setup_tol: relative tolerance of the last native setup, < 0 before one */
-   HYPRE_Real              convergence_tol, verified_rel_norm, setup_tol;
-   solver_t                method;
-   hypredrv_Interface      kind;
-   bool                    converged_by_residual;
-   bool                    is_setup; /* a setup succeeded for the current matrices */
-   solver_args             args;     /* recreates a Struct/SStruct solver */
-   HYPRE_Precon           *borrowed; /* SOLVER_PRECON: the object's preconditioner slot */
+   HYPRE_Real         convergence_tol, verified_rel_norm, setup_tol;
+   solver_t           method;
+   hypredrv_Interface kind;
+   bool               converged_by_residual;
+   bool               is_setup; /* a setup succeeded for the current matrices */
+   solver_args        args;     /* recreates a Struct/SStruct solver */
+   HYPRE_Precon      *borrowed; /* SOLVER_PRECON: the object's preconditioner slot */
 };
 
 typedef struct NestedKrylovRuntime_struct

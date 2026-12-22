@@ -27,6 +27,7 @@
 #include "internal/compatibility.h"
 #include "internal/error.h"
 #include "internal/linsys.h"
+#include "logging.h"
 #include "object.h"
 #include "test_helpers.h"
 
@@ -906,6 +907,8 @@ test_rejected_inputs_at_setup(void)
    /* Methods that need extra inputs say so instead of crashing. */
    const char *needs[] = {YAML_HEAD "solver: ams\n", YAML_HEAD "solver: ads\n",
                           YAML_HEAD "solver: mgr\n"};
+   /* Verbose logging (coverage builds) prints a failure banner that CTest rejects. */
+   hypredrv_LogReset();
    for (size_t i = 0; i < sizeof(needs) / sizeof(needs[0]); i++)
    {
       obj = object_create(needs[i]);
@@ -917,6 +920,7 @@ test_rejected_inputs_at_setup(void)
       HYPREDRV_LinearSolverDestroy(obj);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
+   hypredrv_LogInitializeFromEnv();
    system_destroy(&sys);
 }
 

@@ -68,6 +68,14 @@ structured_solve(HYPREDRV_t obj)
 #define YAML_STRUCT(_rest) YAML_HEAD("struct") _rest
 #define YAML_SSTRUCT(_rest) YAML_HEAD("sstruct") _rest
 
+/* hypre's unstructured interpolation setup crashes on device objects. Kept out of the
+ * YAML_* arguments: MSVC rejects preprocessor directives there. */
+#ifdef HYPRE_USING_GPU
+#define HOST_INTERP
+#else
+#define HOST_INTERP "    interp_type: unstructured\n"
+#endif
+
 typedef struct
 {
    int    iters;
@@ -1396,13 +1404,8 @@ test_sstruct_scalar_and_options(void)
       YAML_SSTRUCT("solver: ssamg\n"),
       YAML_SSTRUCT("solver: split\n"),
       YAML_SSTRUCT("solver:\n  split:\n    struct_solver: pfmg\n    max_iter: 500\n"),
-      /* hypre's unstructured interpolation setup crashes on device objects. */
       YAML_SSTRUCT("solver:\n  ssamg:\n    relax_type: l1-jacobi\n    num_pre_relax: 2\n"
-                   "    skip_relax: off\n"
-#ifndef HYPRE_USING_GPU
-                   "    interp_type: unstructured\n"
-#endif
-                   ),
+                   "    skip_relax: off\n" HOST_INTERP),
    };
    for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
    {
