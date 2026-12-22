@@ -264,12 +264,13 @@ ScalingComputeDofmapCustom(MPI_Comm comm, const Scaling_args *args, Scaling_cont
       hypre_TMemcpy(d_vals, h_vals, HYPRE_Complex, nrows, HYPRE_MEMORY_DEVICE,
                     HYPRE_MEMORY_HOST);
 #endif
-   HYPRE_SAFE_CALL(HYPRE_IJVectorSetValues(ctx->factor.dof.ijvec, nrows, NULL, vals));
-   HYPRE_SAFE_CALL(HYPRE_IJVectorAssemble(ctx->factor.dof.ijvec));
+   HYPRE_Int ierr = HYPRE_IJVectorSetValues(ctx->factor.dof.ijvec, nrows, NULL, vals);
+   if (!ierr) ierr = HYPRE_IJVectorAssemble(ctx->factor.dof.ijvec);
    hypre_TFree(h_vals, HYPRE_MEMORY_HOST);
 #ifdef HYPRE_USING_GPU
    if (d_vals) hypre_TFree(d_vals, HYPRE_MEMORY_DEVICE);
 #endif
+   HYPRE_SAFE_CALL(ierr);
    ctx->factor.dof.vec = hypredrv_IJVectorParVector(ctx->factor.dof.ijvec);
 }
 

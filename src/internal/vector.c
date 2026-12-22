@@ -9,6 +9,7 @@
 #include "HYPRE.h"
 #include "HYPRE_IJ_mv.h"
 #include "HYPRE_parcsr_mv.h"
+#include "_hypre_IJ_mv.h"
 #include "_hypre_parcsr_mv.h"
 #include "_hypre_utilities.h"
 #include "internal/linsys.h"
@@ -105,14 +106,25 @@ hypredrv_IJVectorRequireLocal(HYPRE_IJVector vec, const char *err_msg)
    return (HYPRE_ParVector)par;
 }
 
+/* hypre frees only IJ objects that have an object type. The type is stored here even when
+ * Create or SetObjectType reports a failure (e.g. a pending hypre error), so the caller
+ * can always destroy the handle. */
+HYPRE_Int
+hypredrv_IJVectorCreateTyped(MPI_Comm comm, HYPRE_BigInt ilower, HYPRE_BigInt iupper,
+                             HYPRE_IJVector *vec_ptr)
+{
+   HYPRE_Int code = HYPRE_IJVectorCreate(comm, ilower, iupper, vec_ptr);
+   if (!*vec_ptr) return code;
+   code |= HYPRE_IJVectorSetObjectType(*vec_ptr, HYPRE_PARCSR);
+   hypre_IJVectorObjectType((hypre_IJVector *)*vec_ptr) = HYPRE_PARCSR;
+   return code;
+}
+
 HYPRE_Int
 hypredrv_IJVectorCreateParCSR(MPI_Comm comm, HYPRE_BigInt ilower, HYPRE_BigInt iupper,
                               HYPRE_MemoryLocation location, HYPRE_IJVector *vec_ptr)
 {
-   HYPRE_Int code = HYPRE_IJVectorCreate(comm, ilower, iupper, vec_ptr);
-   /* A pending error makes Create report failure for a vector it did create, and hypre
-    * frees only vectors with an object type. */
-   if (*vec_ptr) code |= HYPRE_IJVectorSetObjectType(*vec_ptr, HYPRE_PARCSR);
+   HYPRE_Int code = hypredrv_IJVectorCreateTyped(comm, ilower, iupper, vec_ptr);
    if (!code) code = HYPRE_IJVectorInitialize_v2(*vec_ptr, location);
    return code;
 }

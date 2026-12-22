@@ -499,8 +499,7 @@ NullSpaceBuildVector(MPI_Comm comm, HYPRE_BigInt jlower, HYPRE_BigInt jupper,
                      HYPRE_IJVector *out)
 {
    uint32_t status = ERROR_NONE;
-   LINSYS_HYPRE_CALL(label, HYPRE_IJVectorCreate(comm, jlower, jupper, out));
-   LINSYS_HYPRE_CALL(label, HYPRE_IJVectorSetObjectType(*out, HYPRE_PARCSR));
+   LINSYS_HYPRE_CALL(label, hypredrv_IJVectorCreateTyped(comm, jlower, jupper, out));
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
    LINSYS_HYPRE_CALL(label, HYPRE_IJVectorSetNumComponents(*out, num_components));
 #endif
@@ -786,10 +785,9 @@ CSRAssembleIJMatrix(MPI_Comm comm, int mypid, HYPRE_BigInt row_start,
    uint32_t status = CSRPrepareAssemblyRows(comm, mypid, row_start, row_end, indptr,
                                             col_indices, values, host, label, &rows);
    if ((status = LS_SYNC(comm, status)) != ERROR_NONE) goto cleanup;
-   LINSYS_HYPRE_CALL(
-      label, HYPRE_IJMatrixCreate(comm, row_start, row_end, row_start, row_end, &matrix));
+   LINSYS_HYPRE_CALL(label,
+                     hypredrv_IJMatrixCreateTyped(comm, row_start, row_end, &matrix));
    if ((status = LS_SYNC(comm, status)) != ERROR_NONE) goto cleanup;
-   LINSYS_HYPRE_CALL(label, HYPRE_IJMatrixSetObjectType(matrix, HYPRE_PARCSR));
    if (host)
       LINSYS_HYPRE_CALL(label,
                         HYPRE_IJMatrixSetDiagOffdSizes(matrix, rows.diag, rows.offd));

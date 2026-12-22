@@ -269,7 +269,11 @@ test_library_faults(void)
       "general:\n  statistics: 1\n"
       "solver:\n  fgmres:\n    max_iter: 50\n    relative_tol: 1.0e-10\n"
       "  scaling:\n    enabled: on\n    type: dofmap_mag\n"
-      "preconditioner:\n  ilu:\n    type: bj-iluk\n"};
+      "preconditioner:\n  ilu:\n    type: bj-iluk\n",
+      "solver:\n  pcg:\n    max_iter: 50\n    relative_tol: 1.0e-10\n"
+      "  scaling:\n    enabled: on\n    type: dofmap_custom\n"
+      "    custom_values: [2.0, 0.5]\n"
+      "preconditioner: jacobi\n"};
    for (size_t i = 0; i < sizeof(configs) / sizeof(configs[0]); i++)
    {
       replay_with_faults(FAULT_ALLOC, solve_library_system, configs[i]);
