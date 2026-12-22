@@ -115,6 +115,9 @@ typedef struct hypre_Precon_struct
     * solver hands its own operator to the callbacks, and a Struct/SStruct multigrid
     * apply would rebind its finest level to it, so both use this one. Borrowed. */
    HYPRE_Matrix bound;
+   /* AMS and ADS: the operators of creation, to recreate the object. Borrowed: replacing
+    * one destroys the preconditioner. */
+   PreconOperators operators;
 } hypre_Precon;
 
 typedef hypre_Precon *HYPRE_Precon;

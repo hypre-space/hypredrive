@@ -592,6 +592,7 @@ hypredrv_PreconCreate(MPI_Comm comm, precon_args *args, IntArray *dofmap,
    HYPRE_Precon precon = (HYPRE_Precon)hypredrv_Malloc(sizeof(*precon), "preconditioner");
    if (!precon) return;
    *precon = (hypre_Precon){.comm = comm, .ops = mops, .operators_ok = 1, .args = args};
+   if (ops) precon->operators = *ops;
    PreconCreateMain(precon, dofmap, vec_nn, stats, next_ls_id, ops);
    if (args->method != PRECON_NONE && !precon->main)
    {
@@ -698,6 +699,16 @@ hypredrv_PreconKrylovSetup(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
       if (!precon->main || hypredrv_ErrorCodeActive()) return HYPRE_ERROR_GENERIC;
    }
 #endif
+   if (precon->setup_called &&
+       (precon->args->method == PRECON_AMS || precon->args->method == PRECON_ADS))
+   {
+      /* hypre's AMS and ADS setups do not release the hierarchy of an earlier one. */
+      precon->ops->destroy(precon->main);
+      precon->main         = NULL;
+      precon->setup_called = 0;
+      PreconCreateMain(precon, NULL, NULL, NULL, 0, &precon->operators);
+      if (!precon->main) return HYPRE_ERROR_GENERIC;
+   }
    if (precon->stats)
       hypredrv_StatsAnnotate(precon->stats, HYPREDRV_ANNOTATE_BEGIN, "prec");
    HYPRE_Int ierr = precon->ops->setup(precon->main, (HYPRE_ParCSRMatrix)A,
