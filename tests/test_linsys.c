@@ -23,6 +23,7 @@
 #include "object.h"
 #include "test_helpers.h"
 #include "test_ij_helpers.h"
+#include "test_lsseq_helpers.h"
 
 static void
 build_test_rhs(MPI_Comm comm, const LS_args *args, HYPRE_IJMatrix matrix,
@@ -74,19 +75,6 @@ read_test_dofmap(MPI_Comm comm, const LS_args *args, IntArray **dofmap, Stats *s
    hypredrv_LinearSystemSetDofmap(&fixture, DOFMAP_FROM_INPUT, 0, 0, NULL);
    *dofmap = fixture.dofmap;
    free(inputs);
-}
-
-static uint64_t
-test_fnv1a64(const void *data, size_t nbytes)
-{
-   const unsigned char *bytes = (const unsigned char *)data;
-   uint64_t             hash  = UINT64_C(1469598103934665603);
-   for (size_t i = 0; i < nbytes; i++)
-   {
-      hash ^= (uint64_t)bytes[i];
-      hash *= UINT64_C(1099511628211);
-   }
-   return hash;
 }
 
 static void
@@ -240,121 +228,6 @@ create_test_ijvector(MPI_Comm comm, HYPRE_BigInt ilower, HYPRE_BigInt iupper,
    ASSERT_EQ(HYPRE_IJVectorAssemble(v), 0);
    free(idx);
    return v;
-}
-
-static void
-write_lsseq_two_systems_fixture(const char *filename)
-{
-   const char          payload[]       = "foo=bar\nhello=world\n";
-   LSSeqHeader         header          = {0};
-   LSSeqInfoHeader     info            = {0};
-   LSSeqPartMeta       part_meta[1]    = {0};
-   LSSeqPatternMeta    pattern_meta[2] = {0};
-   LSSeqSystemPartMeta sys_meta[2]     = {0};
-   LSSeqTimestepEntry  timesteps[2]    = {0};
-   HYPRE_BigInt        rows0[2] = {0, 1}, cols0[2] = {0, 1};
-   HYPRE_BigInt        rows1[3] = {0, 0, 1}, cols1[3] = {0, 1, 1};
-   double              vals0[2] = {10.0, 20.0}, vals1[3] = {5.0, 1.0, 3.0};
-   double              rhs0[2] = {1.0, 2.0}, rhs1[2] = {3.0, 4.0};
-   int32_t             dof0[2] = {0, 1}, dof1[2] = {1, 1};
-   uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES];
-   FILE               *fp = fopen(filename, "wb");
-   ASSERT_NOT_NULL(fp);
-
-   header.magic   = LSSEQ_MAGIC;
-   header.version = LSSEQ_VERSION;
-   header.flags = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_DOFMAP | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec = (uint32_t)COMP_NONE;
-   header.num_systems   = 2;
-   header.num_parts     = 1;
-   header.num_patterns  = 2;
-   header.num_timesteps = 2;
-   header.offset_part_meta =
-      sizeof(LSSeqHeader) + sizeof(LSSeqInfoHeader) + (uint64_t)(sizeof(payload) - 1u);
-   header.offset_pattern_meta    = header.offset_part_meta + sizeof(part_meta);
-   header.offset_sys_part_meta   = header.offset_pattern_meta + sizeof(pattern_meta);
-   header.offset_part_blob_table = header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta = header.offset_part_blob_table + sizeof(part_blob_table);
-   header.offset_blob_data     = header.offset_timestep_meta + sizeof(timesteps);
-
-   info.magic                = LSSEQ_INFO_MAGIC;
-   info.version              = LSSEQ_INFO_VERSION;
-   info.flags                = LSSEQ_INFO_FLAG_PAYLOAD_KV;
-   info.endian_tag           = UINT32_C(0x01020304);
-   info.payload_size         = (uint64_t)(sizeof(payload) - 1u);
-   info.payload_hash_fnv1a64 = test_fnv1a64(payload, sizeof(payload) - 1u);
-
-   part_meta[0].row_upper      = 1;
-   part_meta[0].nrows          = 2;
-   part_meta[0].row_index_size = sizeof(HYPRE_BigInt);
-   part_meta[0].value_size     = sizeof(double);
-
-   uint64_t blob_offset             = header.offset_blob_data;
-   pattern_meta[0].nnz              = 2;
-   pattern_meta[0].rows_blob_offset = blob_offset;
-   pattern_meta[0].rows_blob_size   = sizeof(rows0);
-   blob_offset += sizeof(rows0);
-   pattern_meta[0].cols_blob_offset = blob_offset;
-   pattern_meta[0].cols_blob_size   = sizeof(cols0);
-   blob_offset += sizeof(cols0);
-
-   pattern_meta[1].nnz              = 3;
-   pattern_meta[1].rows_blob_offset = blob_offset;
-   pattern_meta[1].rows_blob_size   = sizeof(rows1);
-   blob_offset += sizeof(rows1);
-   pattern_meta[1].cols_blob_offset = blob_offset;
-   pattern_meta[1].cols_blob_size   = sizeof(cols1);
-   blob_offset += sizeof(cols1);
-
-   uint64_t pattern_size = blob_offset - header.offset_blob_data;
-   part_blob_table[0]    = pattern_size;
-   part_blob_table[1]    = sizeof(vals0) + sizeof(vals1);
-   part_blob_table[2]    = pattern_size + part_blob_table[1];
-   part_blob_table[3]    = sizeof(rhs0) + sizeof(rhs1);
-   part_blob_table[4]    = part_blob_table[2] + part_blob_table[3];
-   part_blob_table[5]    = sizeof(dof0) + sizeof(dof1);
-
-   sys_meta[0].pattern_id       = 0;
-   sys_meta[0].nnz              = 2;
-   sys_meta[0].values_blob_size = sizeof(vals0);
-   sys_meta[0].rhs_blob_size    = sizeof(rhs0);
-   sys_meta[0].dof_blob_size    = sizeof(dof0);
-   sys_meta[0].dof_num_entries  = 2;
-
-   sys_meta[1].pattern_id         = 1;
-   sys_meta[1].nnz                = 3;
-   sys_meta[1].values_blob_offset = sizeof(vals0);
-   sys_meta[1].values_blob_size   = sizeof(vals1);
-   sys_meta[1].rhs_blob_offset    = sizeof(rhs0);
-   sys_meta[1].rhs_blob_size      = sizeof(rhs1);
-   sys_meta[1].dof_blob_offset    = sizeof(dof0);
-   sys_meta[1].dof_blob_size      = sizeof(dof1);
-   sys_meta[1].dof_num_entries    = 2;
-
-   timesteps[1].timestep = 1;
-   timesteps[1].ls_start = 1;
-   info.blob_bytes =
-      pattern_size + part_blob_table[1] + part_blob_table[3] + part_blob_table[5];
-
-   ASSERT_EQ_SIZE(fwrite(&header, sizeof(header), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(&info, sizeof(info), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(payload, sizeof(payload) - 1u, 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_meta, sizeof(part_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(pattern_meta, sizeof(pattern_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(sys_meta, sizeof(sys_meta), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(part_blob_table, sizeof(part_blob_table), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(timesteps, sizeof(timesteps), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rows0, sizeof(rows0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols0, sizeof(cols0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rows1, sizeof(rows1), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(cols1, sizeof(cols1), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals0, sizeof(vals0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(vals1, sizeof(vals1), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rhs0, sizeof(rhs0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(rhs1, sizeof(rhs1), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(dof0, sizeof(dof0), 1, fp), 1);
-   ASSERT_EQ_SIZE(fwrite(dof1, sizeof(dof1), 1, fp), 1);
-   fclose(fp);
 }
 
 static void
@@ -773,6 +646,35 @@ test_print_system_yaml_parsing_and_thresholds(void)
    }
 }
 
+/* dof_labels written as one flow string, as the command line delivers it. */
+static void
+test_dof_labels_flow_strings(void)
+{
+   static const struct
+   {
+      const char *text;
+      int         labels; /* -1: rejected */
+   } cases[] = {{"{u: 0, junk, P : 1}", 2}, {"{u: 0", 1}, {"{}", 0}, {"{u: x}", -1},
+                {"{u: 0, p: }", -1},        {"plain", 0}};
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      LS_args args;
+      hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
+      YAMLnode *parent = hypredrv_YAMLnodeCreate("linear_system", "", 0);
+      add_child(parent, "dof_labels", cases[i].text, 1);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemSetArgsFromYAML(&args, parent);
+      ASSERT_EQ(hypredrv_ErrorCodeActive(), cases[i].labels < 0);
+      if (cases[i].labels >= 0)
+         ASSERT_EQ(args.dof_labels ? args.dof_labels->size : 0, cases[i].labels);
+      if (cases[i].labels == 2)
+         ASSERT_EQ(hypredrv_DofLabelMapLookup(args.dof_labels, "p"), 1);
+      hypredrv_DofLabelMapDestroy(&args.dof_labels);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+   hypredrv_ErrorCodeResetAll();
+}
+
 static void
 test_print_system_yaml_validation_errors(void)
 {
@@ -816,6 +718,46 @@ test_print_system_yaml_validation_errors(void)
       const char *body;
       uint32_t    err;
    } err_cases[] = {
+      {"    enabled: 2\n", ERROR_INVALID_VAL},
+      {"    enabled: 1x\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    ranges: 5\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    ranges: 1;2\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    ranges: 1-\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    ranges: 1-2x\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    ranges: 1-99999999999\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    ranges: 99999999999-1\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    ranges: -99999999999-1\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ranges\n    ranges: 1--99999999999\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    artifacts: a_name_longer_than_any_artifact_name\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    artifacts: [,]\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    artifacts:\n      - matrix\n      - bogus\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: iterations_over\n    stage: apply\n"
+       "    threshold: -1\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: ids\n    ids: junk\n", ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    selectors:\n      - scalar\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    selectors:\n      - basis: level\n"
+       "        level: -1\n        every: 1\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    selectors:\n      - basis: level\n"
+       "        level: x\n        every: 1\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    selectors:\n"
+       "      - basis: timestep\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    selectors:\n"
+       "      - basis: timestep\n        threshold: 1.0\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: selectors\n    selectors:\n"
+       "      - basis: iterations\n        every: 1\n",
+       ERROR_INVALID_VAL},
       {"    enabled: on\n    type: bad_type\n", ERROR_INVALID_VAL},
       {"    enabled: on\n    type: all\n    stage: bad_stage\n", ERROR_INVALID_VAL},
       {"    enabled: bogus\n    type: all\n", ERROR_INVALID_VAL},
@@ -1933,6 +1875,114 @@ run_block_residual_log_capture(void *opaque)
                                               ctx->dofmap, NULL, "test", 1);
 }
 
+/* Missing handles, unusable dofmaps, and suffix/schedule bounds. */
+static void
+test_linsys_argument_guards(void)
+{
+   HYPRE_IJMatrix A = create_test_ijmatrix_1x1(2.0);
+   HYPRE_IJVector b = create_test_ijvector_1x1(1.0);
+   HYPRE_IJVector x = create_test_ijvector_1x1(0.0);
+   ASSERT_EQ(hypredrv_ParCSRMatrixMigrate(NULL, HYPRE_MEMORY_HOST), 0);
+   hypredrv_LinearSystemProjectOutNullSpace(NULL, 1, x);
+   hypredrv_LinearSystemProjectOutNullSpace(b, 0, x);
+   hypredrv_LinearSystemProjectOutNullSpace(b, 1, NULL);
+
+   for (int missing = 0; missing < 2; missing++)
+   {
+      HYPRE_IJVector work = NULL;
+      double         norm = 0.0;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_LinearSystemComputeResidualNormWork(
+         missing == 0 ? NULL : A, b, missing == 1 ? NULL : x, "L2", &work, &norm);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ_DOUBLE(norm, -1.0, 0.0);
+      ASSERT_NULL(work);
+   }
+
+   setenv("HYPREDRV_LOG_LEVEL", "3", 1);
+   hypredrv_LogInitializeFromEnv();
+   int      labels[2] = {0, 0}, many[256] = {0};
+   IntArray duplicate = {
+      .data = labels, .size = 1, .g_unique_data = labels, .g_unique_size = 2};
+   IntArray too_many = {
+      .data = labels, .size = 1, .g_unique_data = many, .g_unique_size = 256};
+   IntArray no_labels = {.data = labels, .size = 1};
+   IntArray no_count  = {.data = labels, .size = 1, .g_unique_data = labels};
+   IntArray good      = {
+           .data = labels, .size = 1, .g_unique_data = labels, .g_unique_size = 1};
+   struct BlockResidualLogContext cases[] = {{A, b, x, &duplicate}, {A, b, x, &too_many},
+                                             {A, b, x, &no_labels}, {A, b, x, &no_count},
+                                             {A, b, x, NULL},       {NULL, b, x, &good},
+                                             {A, NULL, x, &good},   {A, b, NULL, &good}};
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      char output[16384];
+      hypredrv_ErrorCodeResetAll();
+      capture_stderr_output(run_block_residual_log_capture, &cases[i], output,
+                            sizeof(output));
+      ASSERT_NOT_NULL(strstr(output, "invalid dofmap labels"));
+   }
+   hypredrv_LogReset();
+   unsetenv("HYPREDRV_LOG_LEVEL");
+   HYPRE_IJVectorDestroy(x);
+   HYPRE_IJVectorDestroy(b);
+   HYPRE_IJMatrixDestroy(A);
+
+   LS_args args;
+   hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
+   args.init_suffix = 3;
+   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(NULL, 5), 5);
+   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 2), 5);
+   hypredrv_StrToIntArray("[7, 9]", &args.set_suffix);
+   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 0), 3);
+   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 2), 9);
+   ASSERT_EQ(hypredrv_LinearSystemGetSuffix(&args, 3), 6);
+   hypredrv_LinearSystemSetNumSystems(&args);
+   ASSERT_EQ(args.num_systems, 2);
+   snprintf(args.sequence_filename, sizeof(args.sequence_filename), "no-such.lsseq");
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_LinearSystemSetNumSystems(&args);
+   ASSERT_TRUE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(args.num_systems, 2);
+   hypredrv_IntArrayDestroy(&args.set_suffix);
+
+   static const char *bad_yaml[] = {
+      "linear_system:\n  set_suffix: [0, 1]\n  last_suffix: 1\n",
+      "linear_system:\n  precmat_sequence_filename: s\n  precmat_basename: p\n"};
+   for (size_t i = 0; i < sizeof(bad_yaml) / sizeof(bad_yaml[0]); i++)
+   {
+      parse_linsys_yaml(bad_yaml[i], &args);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+      hypredrv_IntArrayDestroy(&args.set_suffix);
+   }
+
+   char      path[PATH_MAX];
+   IntArray *starts = NULL;
+   test_scratch_path(path, sizeof(path), "schedule.txt");
+   static const struct
+   {
+      const char *text;
+      bool        ok;
+   } schedules[] = {{"2\n0 0\n1 3\n", true}, {"", false},         {"x\n", false},
+                    {"0\n", false},          {"-1\n", false},     {"99999999\n", false},
+                    {"2\n0 0\n", false},     {"1\n0 -1\n", false}};
+   hypredrv_ErrorCodeResetAll();
+   ASSERT_NE(hypredrv_LinearSystemLoadTimestepSchedule(path, NULL, NULL), ERROR_NONE);
+   ASSERT_NE(hypredrv_LinearSystemLoadTimestepSchedule(NULL, NULL, &starts), ERROR_NONE);
+   ASSERT_NE(hypredrv_LinearSystemLoadTimestepSchedule("", NULL, &starts), ERROR_NONE);
+   for (size_t i = 0; i < sizeof(schedules) / sizeof(schedules[0]); i++)
+   {
+      write_text_file(path, schedules[i].text);
+      hypredrv_ErrorCodeResetAll();
+      uint32_t code = hypredrv_LinearSystemLoadTimestepSchedule(path, NULL, &starts);
+      ASSERT_EQ(code == ERROR_NONE, schedules[i].ok);
+      ASSERT_EQ(starts != NULL, schedules[i].ok);
+      if (starts) ASSERT_EQ(starts->data[1], 3);
+      hypredrv_IntArrayDestroy(&starts);
+   }
+   hypredrv_ErrorCodeResetAll();
+}
+
 static void
 test_linsys_norms_residuals_migrate_and_logs(void)
 {
@@ -2394,6 +2444,7 @@ main(int argc, char **argv)
 
    RUN_TEST(test_linsys_args_yaml_and_schema);
    RUN_TEST(test_print_system_yaml_parsing_and_thresholds);
+   RUN_TEST(test_dof_labels_flow_strings);
    RUN_TEST(test_print_system_yaml_validation_errors);
 
    RUN_TEST(test_linsys_read_matrix_and_sequence_errors);
@@ -2402,6 +2453,7 @@ main(int argc, char **argv)
 
    RUN_TEST(test_linsys_dump_scheduled_selectors_and_thresholds);
    RUN_TEST(test_linsys_print_data_and_dump_fs_branches);
+   RUN_TEST(test_linsys_argument_guards);
    RUN_TEST(test_linsys_norms_residuals_migrate_and_logs);
 
 #if HYPRE_CHECK_MIN_VERSION(30000, 0)

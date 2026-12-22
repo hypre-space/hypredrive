@@ -1645,6 +1645,24 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
             REQUIRE_CONTAINS "max_iter: 5"
         )
 
+        # Preconditioner presets, several configurations, and rejected options.
+        add_executable_test(hypredrive_cli_extra_preset hypredrive-cli 1
+            ARGS "-p" "poisson" "${_cli_config}" "--prec-preset" "elasticity_2d"
+            REQUIRE_CONTAINS "HYPRE execution policy:"
+        )
+        add_executable_test(hypredrive_cli_extra_cases hypredrive-cli 1
+            ARGS "${_cli_config}" "-a" "--solver:pcg:max_iter" "5" "${_cli_config}" "-i"
+            REQUIRE_CONTAINS "hypredrive case 1/2" "hypredrive case 2/2"
+        )
+        foreach(_case "preset_value;${_cli_config};-p" "unknown;${_cli_config};--bogus;--bogus2"
+                "no_config;--info")
+            list(POP_FRONT _case _name)
+            add_executable_test(hypredrive_cli_rejects_${_name} hypredrive-cli 1
+                ARGS ${_case} FAIL_REGULAR_EXPRESSION "^$")
+            set_tests_properties(hypredrive_cli_rejects_${_name} PROPERTIES
+                PASS_REGULAR_EXPRESSION "unknown or incomplete option|[Uu]sage")
+        endforeach()
+
         # Library calls return errors; the CLI turns them into an error report
         # and a failing exit through HYPREDRV_SAFE_CALL.
         add_executable_test(hypredrive_cli_error_aborts hypredrive-cli 1

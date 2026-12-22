@@ -210,9 +210,90 @@ test_partition_and_binary_data_helpers(void)
    ASSERT_EQ(hypredrv_CountNumberOfPartitions(overlong), 0);
 }
 
+static void
+test_argument_guards(void)
+{
+   int value = 7;
+   ASSERT_FALSE(hypredrv_ParseInt(NULL, &value));
+   ASSERT_FALSE(hypredrv_ParseInt("1", NULL));
+   ASSERT_EQ(value, 7);
+
+   float       f  = 0.0f;
+   double      d  = 0.0;
+   long double ld = 0.0L;
+   ASSERT_TRUE(hypredrv_ParseReal("0.5", sizeof(f), &f));
+   ASSERT_TRUE(hypredrv_ParseReal("0.5", sizeof(d), &d));
+   ASSERT_TRUE(hypredrv_ParseReal("0.5", sizeof(ld), &ld));
+   ASSERT_TRUE(f == 0.5f && d == 0.5 && ld == 0.5L);
+   ASSERT_FALSE(hypredrv_ParseReal(NULL, sizeof(d), &d));
+   ASSERT_FALSE(hypredrv_ParseReal("0.5", sizeof(d), NULL));
+   ASSERT_FALSE(hypredrv_ParseReal("0.5", 1, &d));
+
+   ASSERT_NULL(hypredrv_StrToLowerCase(NULL));
+   char blank[] = " \t ";
+   hypredrv_TrimTrailingWhitespace(blank);
+   ASSERT_STREQ(blank, "");
+
+   ASSERT_FALSE(hypredrv_BinaryPathPrefixIsSafe(NULL));
+   ASSERT_FALSE(hypredrv_BinaryPathPrefixIsSafe(""));
+   ASSERT_FALSE(hypredrv_CheckBinaryDataExists("../escape"));
+   ASSERT_NULL(hypredrv_Realpath(NULL));
+   ASSERT_NULL(hypredrv_Mkdtemp(NULL));
+   ASSERT_FALSE(hypredrv_IsYAMLFilename(NULL));
+   ASSERT_FALSE(hypredrv_IsYAMLFilename(""));
+
+   ASSERT_FALSE(hypredrv_PathIsUnderRoot(NULL, "/a"));
+   ASSERT_FALSE(hypredrv_PathIsUnderRoot("/a", NULL));
+   ASSERT_FALSE(hypredrv_PathIsUnderRoot("/a", ""));
+   ASSERT_TRUE(hypredrv_PathIsUnderRoot("/a", "/"));
+   ASSERT_TRUE(hypredrv_PathIsUnderRoot("/a", "/a"));
+   ASSERT_TRUE(hypredrv_PathIsUnderRoot("/a/b", "/a"));
+   ASSERT_FALSE(hypredrv_PathIsUnderRoot("/ab", "/a"));
+
+   char reason[8] = "keep";
+   hypredrv_FormatReason(NULL, sizeof(reason), "%s", "x");
+   hypredrv_FormatReason(reason, 0, "%s", "x");
+   ASSERT_STREQ(reason, "keep");
+
+   ASSERT_NULL(hypredrv_FopenCreateRestricted(NULL, 0, 0));
+   ASSERT_NULL(hypredrv_FopenCreateRestricted("", 0, 0));
+   char path[PATH_MAX];
+   test_scratch_path(path, sizeof(path), "no-such-dir/file");
+   ASSERT_NULL(hypredrv_FopenCreateRestricted(path, 0, 0));
+}
+
+static void
+test_part_file_sizes(void)
+{
+   char path[PATH_MAX];
+   test_scratch_path(path, sizeof(path), "part-sizes.bin");
+   FILE *fp  = fopen(path, "w+b");
+   void *out = NULL;
+   ASSERT_NOT_NULL(fp);
+   ASSERT_EQ(fwrite("abcd", 1, 4, fp), 4);
+   rewind(fp);
+   ASSERT_TRUE(hypredrv_PartFileRead(fp, 0, 0, &out, "data", "part"));
+   ASSERT_NULL(out);
+
+   /* A zero width, a byte count that overflows, and a truncated file. */
+   const uint64_t sizes[][2] = {{1, 0}, {UINT64_MAX, 8}, {5, 1}};
+   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+   {
+      hypredrv_ErrorStateReset();
+      ASSERT_FALSE(
+         hypredrv_PartFileRead(fp, sizes[i][0], sizes[i][1], &out, "data", "part"));
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+      ASSERT_NULL(out);
+   }
+   fclose(fp);
+   hypredrv_ErrorStateReset();
+}
+
 int
 main(void)
 {
+   RUN_TEST(test_argument_guards);
+   RUN_TEST(test_part_file_sizes);
    RUN_TEST(test_string_transforms);
    RUN_TEST(test_numeric_and_range_helpers);
    RUN_TEST(test_filename_and_path_helpers);

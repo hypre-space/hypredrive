@@ -238,3 +238,36 @@ if(HYPREDRV_ENABLE_DSUPERLU OR HYPREDRV_ENABLE_MUMPS)
         endif()
     endforeach()
 endif()
+
+# Single-fault injection redirects the calls named by the WRAP macros in
+# test_faults.c. It needs GNU --wrap, and a shared hypre: a static one would have its
+# own allocations redirected too.
+include(CheckCSourceCompiles)
+include(CMakePushCheckState)
+cmake_push_check_state()
+list(APPEND CMAKE_REQUIRED_LINK_OPTIONS "LINKER:--wrap=malloc")
+check_c_source_compiles("
+    #include <stdlib.h>
+    void *__real_malloc(size_t size);
+    void *__wrap_malloc(size_t size);
+    void *__wrap_malloc(size_t size) { return __real_malloc(size); }
+    int main(void) { free(malloc(1)); return 0; }
+" HYPREDRV_HAVE_LINKER_WRAP)
+cmake_pop_check_state()
+get_property(_hypredrv_sanitized GLOBAL PROPERTY HYPREDRV_SANITIZER_ENABLED)
+hypredrv_check_hypre_version(30000 0)
+if(HYPREDRV_HAVE_LINKER_WRAP AND _hypredrv_hypre_type STREQUAL "SHARED_LIBRARY" AND
+   HYPREDRV_HAVE_HYPRE_30000_DEV0 AND NOT _hypredrv_gpu_enabled AND NOT _hypredrv_sanitized)
+    setup_test_executable(test_faults test_faults.c)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_faults.c")
+    file(STRINGS test_faults.c _wrap_lines REGEX "^WRAP_(ALLOC|HYPRE)\\(")
+    foreach(_line IN LISTS _wrap_lines)
+        string(REGEX REPLACE "^WRAP_(ALLOC\\([^,]+, |HYPRE\\()([A-Za-z0-9_]+).*" "\\2"
+            _symbol "${_line}")
+        target_link_options(test_faults PRIVATE "LINKER:--wrap=${_symbol}")
+    endforeach()
+    add_unit_test(unit_test_faults test_faults)
+    # Library diagnostics are expected here; only the test's own report counts.
+    set_tests_properties(unit_test_faults PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL: ")
+endif()
