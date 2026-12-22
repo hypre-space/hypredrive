@@ -7,6 +7,7 @@ Grid dimensions:      10 x 10 x 10
 Processor topology:   1 x 1 x 1
 Diffusion coeffs:     (1.00e+00, 1.00e+00, 1.00e+00)
 Discretization:       7-point stencil
+Matrix/vector type:   ij
 Visualization:        false
 Verbosity level:      0x3
 Number of solves:     5

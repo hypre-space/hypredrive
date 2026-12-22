@@ -54,13 +54,14 @@ typedef struct AMGint_args_struct
 
 typedef struct AMG_args_struct
 {
+   HYPRE_Int       max_iter; /* max_iter and tolerance lead every method's arguments */
+   HYPRE_Real      tolerance;
    AMGint_args     interpolation;
    AMGagg_args     aggressive;
    AMGcsn_args     coarsening;
    AMGrlx_args     relaxation;
    AMGsmt_args     smoother;
-   HYPRE_Int       max_iter, print_level, interp_vec_variant, num_rbms;
-   HYPRE_Real      tolerance;
+   HYPRE_Int       print_level, interp_vec_variant, num_rbms;
    HYPRE_ParVector rbms[3];
    uint64_t        rbm_source_generation, rbm_source_labels_hash;
    size_t          rbm_source_labels_size;

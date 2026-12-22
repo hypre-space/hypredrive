@@ -31,10 +31,8 @@ static void
 yaml_write_file(const char *dir, const char *name, const char *content)
 {
    char path[512];
-   if (dir)
-      snprintf(path, sizeof(path), "%s/%s", dir, name);
-   else
-      test_scratch_path(path, sizeof(path), name);
+   if (dir) snprintf(path, sizeof(path), "%s/%s", dir, name);
+   else test_scratch_path(path, sizeof(path), name);
    FILE *fp = fopen(path, "w");
    ASSERT_NOT_NULL(fp);
    fputs(content, fp);
@@ -117,11 +115,11 @@ static void
 test_YAMLtreeBuild_structures_and_indents(void)
 {
    /* Preserves caller buffer, handles deep nesting, siblings, and key/val distinction */
-   const char *src       = "solver:\n  gmres:\n    max_iter: 10\n"
-                           "coarsest_level:\n  ilu:\n    type: bj-ilut\n    droptol: 1e-4\n"
-                           "key1: val1\nkey2: val2\nkey3: val3\n";
-   char       *buf       = strdup(src);
-   YAMLtree   *tree      = NULL;
+   const char *src  = "solver:\n  gmres:\n    max_iter: 10\n"
+                      "coarsest_level:\n  ilu:\n    type: bj-ilut\n    droptol: 1e-4\n"
+                      "key1: val1\nkey2: val2\nkey3: val3\n";
+   char       *buf  = strdup(src);
+   YAMLtree   *tree = NULL;
    hypredrv_ErrorStateReset();
    hypredrv_YAMLtreeBuild(2, buf, &tree);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -195,10 +193,10 @@ test_YAMLtreeBuild_structures_and_indents(void)
    ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(amg->children, "coarsening"), "type"),
                 "hmis");
-   ASSERT_STREQ(yaml_child_val(
-                   hypredrv_YAMLnodeFindChildByKey(amg->children->next, "coarsening"),
-                   "type"),
-                "pmis");
+   ASSERT_STREQ(
+      yaml_child_val(hypredrv_YAMLnodeFindChildByKey(amg->children->next, "coarsening"),
+                     "type"),
+      "pmis");
    hypredrv_YAMLtreeDestroy(&tree);
 
    /* Flow mappings (valid + malformed) */
@@ -216,16 +214,14 @@ test_YAMLtreeBuild_structures_and_indents(void)
    ASSERT_STREQ(yaml_child_val(root, "values"), "[1, 2]");
    ASSERT_STREQ(yaml_child_val(root, "quoted"), "comma,colon:value");
    ASSERT_STREQ(yaml_child_val(root, "display_name"), "MixedCase");
-   ASSERT_STREQ(yaml_child_val(
-                   hypredrv_YAMLnodeFindChildByKey(root, "nested"), "second"),
+   ASSERT_STREQ(yaml_child_val(hypredrv_YAMLnodeFindChildByKey(root, "nested"), "second"),
                 "two");
    YAMLnode *dash = hypredrv_YAMLnodeFindChildByKey(tree->root, "list")->children;
-   ASSERT_STREQ(yaml_child_val(
-                   hypredrv_YAMLnodeFindChildByKey(dash, "options"), "mode"),
+   ASSERT_STREQ(yaml_child_val(hypredrv_YAMLnodeFindChildByKey(dash, "options"), "mode"),
                 "fast");
-   ASSERT_STREQ(yaml_child_val(
-                   hypredrv_YAMLnodeFindChildByKey(dash->next, "wrapper"), "inner"),
-                "yes");
+   ASSERT_STREQ(
+      yaml_child_val(hypredrv_YAMLnodeFindChildByKey(dash->next, "wrapper"), "inner"),
+      "yes");
    hypredrv_YAMLtreeDestroy(&tree);
 
    const char *bad_flow[] = {
@@ -277,14 +273,14 @@ test_YAMLtreeBuild_structures_and_indents(void)
 static void
 test_YAMLtreePrint_and_validate_modes(void)
 {
-   YAMLtree *tree = hypredrv_YAMLtreeCreate(2);
+   YAMLtree *tree    = hypredrv_YAMLtreeCreate(2);
    tree->root->valid = YAML_NODE_VALID;
    static const struct
    {
       const char  *key;
       YAMLvalidity v;
    } states[] = {
-      {"v1", YAML_NODE_VALID},       {"i1", YAML_NODE_INVALID_INDENT},
+      {"v1", YAML_NODE_VALID},           {"i1", YAML_NODE_INVALID_INDENT},
       {"d1", YAML_NODE_INVALID_DIVISOR}, {"k1", YAML_NODE_INVALID_KEY},
       {"val1", YAML_NODE_INVALID_VAL},   {"u1", YAML_NODE_UNEXPECTED_VAL},
       {"def1", YAML_NODE_UNKNOWN},
@@ -303,13 +299,14 @@ test_YAMLtreePrint_and_validate_modes(void)
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
    hypredrv_YAMLtreeDestroy(&tree);
 
-   /* Sequence print variants: scalar-only dash + inline child with nested child & sibling */
-   tree               = hypredrv_YAMLtreeCreate(2);
-   YAMLnode *dash_s   = hypredrv_YAMLnodeCreate("-", "hello", 1);
-   YAMLnode *dash_m   = hypredrv_YAMLnodeCreate("-", "", 1);
-   YAMLnode *kid      = hypredrv_YAMLnodeCreate("tag", "value", 2);
-   YAMLnode *grand    = hypredrv_YAMLnodeCreate("g", "1", 3);
-   YAMLnode *sib      = hypredrv_YAMLnodeCreate("sib", "2", 2);
+   /* Sequence print variants: scalar-only dash + inline child with nested child & sibling
+    */
+   tree             = hypredrv_YAMLtreeCreate(2);
+   YAMLnode *dash_s = hypredrv_YAMLnodeCreate("-", "hello", 1);
+   YAMLnode *dash_m = hypredrv_YAMLnodeCreate("-", "", 1);
+   YAMLnode *kid    = hypredrv_YAMLnodeCreate("tag", "value", 2);
+   YAMLnode *grand  = hypredrv_YAMLnodeCreate("g", "1", 3);
+   YAMLnode *sib    = hypredrv_YAMLnodeCreate("sib", "2", 2);
    hypredrv_YAMLnodeAddChild(kid, grand);
    hypredrv_YAMLnodeAddChild(dash_m, kid);
    kid->next = sib;
@@ -328,11 +325,13 @@ test_YAMLtextRead_parsing_and_error_guards(void)
    size_t len         = 0;
    char  *text        = NULL;
 
-   /* Valid scalar include, comments, blanks, inline hash, orphan line, append to prebuf */
+   /* Valid scalar include, comments, blanks, inline hash, orphan line, append to prebuf
+    */
    yaml_test_dir(tmpdir, sizeof(tmpdir), "hypredrv_test_yaml_read");
    yaml_write_file(tmpdir, "child.yml", "solver: pcg\n");
-   yaml_write_file(tmpdir, "main.yml",
-                   "# top comment\n\norphan_without_colon\nkey: val # inline\ninclude: child.yml\n");
+   yaml_write_file(
+      tmpdir, "main.yml",
+      "# top comment\n\norphan_without_colon\nkey: val # inline\ninclude: child.yml\n");
    hypredrv_ErrorStateReset();
    hypredrv_YAMLtextRead(tmpdir, "main.yml", 0, &base_indent, &len, &text);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -342,11 +341,11 @@ test_YAMLtextRead_parsing_and_error_guards(void)
    free(text);
 
    yaml_write_file(tmpdir, "more.yml", "  child: 2\n");
-   char  *prebuf  = (char *)malloc(4096);
-   size_t prelen  = (size_t)snprintf(prebuf, 4096, "root: 1\n");
-   base_indent    = -1;
-   len            = prelen;
-   text           = prebuf;
+   char  *prebuf = (char *)malloc(4096);
+   size_t prelen = (size_t)snprintf(prebuf, 4096, "root: 1\n");
+   base_indent   = -1;
+   len           = prelen;
+   text          = prebuf;
    hypredrv_ErrorStateReset();
    hypredrv_YAMLtextRead(tmpdir, "more.yml", 0, &base_indent, &len, &text);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -420,7 +419,8 @@ test_YAMLtextRead_parsing_and_error_guards(void)
    }
 #endif
 
-   /* Security & limits: absolute include, traversal outside root, cycle, depth, huge size */
+   /* Security & limits: absolute include, traversal outside root, cycle, depth, huge size
+    */
    yaml_write_file(NULL, "hypredrv_test_escape.yml", "solver: pcg\n");
    const char *sec_contents[] = {
       "include: /etc/passwd\n",
@@ -452,10 +452,8 @@ test_YAMLtextRead_parsing_and_error_guards(void)
    {
       char name[16], line[32];
       snprintf(name, sizeof(name), "f%02d.yml", i);
-      if (i < 19)
-         snprintf(line, sizeof(line), "include: f%02d.yml\n", i + 1);
-      else
-         snprintf(line, sizeof(line), "solver: pcg\n");
+      if (i < 19) snprintf(line, sizeof(line), "include: f%02d.yml\n", i + 1);
+      else snprintf(line, sizeof(line), "solver: pcg\n");
       yaml_write_file(tmpdir, name, line);
    }
    base_indent = -1;
@@ -497,14 +495,16 @@ test_YAMLtreeExpandIncludes(void)
    yaml_write_file(tmpdir, "v2.yml", "coarsening:\n  type: PMIS\n");
    yaml_write_file(tmpdir, "amg.yml", "amg:\n  print_level: 0\n");
    yaml_write_file(tmpdir, "ilu.yml", "ilu:\n  type: bj-iluk\n");
-   yaml_write_file(tmpdir, "bad.yml", "f_relaxation: amg\n  coarsening:\n    type: pmis\n");
+   yaml_write_file(tmpdir, "bad.yml",
+                   "f_relaxation: amg\n  coarsening:\n    type: pmis\n");
    yaml_write_file(tmpdir, "inc_bad.yml", "include: bad.yml\n");
    yaml_write_file(NULL, "hypredrv_expand_outside.yml", "amg:\n  print_level: 0\n");
 
    /* List under type and list under preconditioner */
    YAMLtree *tree = NULL;
-   hypredrv_YAMLtreeBuild(2, "preconditioner:\n  amg:\n    include:\n      - v1.yml\n      - v2.yml\n",
-                          &tree);
+   hypredrv_YAMLtreeBuild(
+      2, "preconditioner:\n  amg:\n    include:\n      - v1.yml\n      - v2.yml\n",
+      &tree);
    hypredrv_YAMLtreeExpandIncludes(tree, tmpdir);
    YAMLnode *amg = hypredrv_YAMLnodeFindChildByKey(
       hypredrv_YAMLnodeFindChildByKey(tree->root, "preconditioner"), "amg");
@@ -512,14 +512,14 @@ test_YAMLtreeExpandIncludes(void)
    ASSERT_STREQ(yaml_child_val(
                    hypredrv_YAMLnodeFindChildByKey(amg->children, "coarsening"), "type"),
                 "hmis");
-   ASSERT_STREQ(yaml_child_val(
-                   hypredrv_YAMLnodeFindChildByKey(amg->children->next, "coarsening"),
-                   "type"),
-                "pmis");
+   ASSERT_STREQ(
+      yaml_child_val(hypredrv_YAMLnodeFindChildByKey(amg->children->next, "coarsening"),
+                     "type"),
+      "pmis");
    hypredrv_YAMLtreeDestroy(&tree);
 
-   hypredrv_YAMLtreeBuild(2, "preconditioner:\n  include:\n    - amg.yml\n    - ilu.yml\n",
-                          &tree);
+   hypredrv_YAMLtreeBuild(
+      2, "preconditioner:\n  include:\n    - amg.yml\n    - ilu.yml\n", &tree);
    hypredrv_YAMLtreeExpandIncludes(tree, tmpdir);
    YAMLnode *pre = hypredrv_YAMLnodeFindChildByKey(tree->root, "preconditioner");
    ASSERT_STREQ(pre->children->children->key, "amg");
@@ -548,8 +548,8 @@ test_YAMLtreeExpandIncludes(void)
 
    /* List traversal escape, nested bad include, NULL tree, lazy root dir resolution */
    hypredrv_ErrorStateReset();
-   hypredrv_YAMLtreeBuild(2, "preconditioner:\n  include:\n    - ../hypredrv_expand_outside.yml\n",
-                          &tree);
+   hypredrv_YAMLtreeBuild(
+      2, "preconditioner:\n  include:\n    - ../hypredrv_expand_outside.yml\n", &tree);
    hypredrv_YAMLtreeExpandIncludes(tree, tmpdir);
    ASSERT_TRUE((hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL) != 0);
    hypredrv_YAMLtreeDestroy(&tree);
@@ -583,9 +583,9 @@ test_YAMLtreeUpdate_overrides_and_errors(void)
    hypredrv_YAMLtreeUpdate(2, pair, NULL);
    ASSERT_EQ_U32(hypredrv_ErrorCodeGet() & ERROR_YAML_TREE_NULL, ERROR_YAML_TREE_NULL);
 
-   YAMLtree *tree = hypredrv_YAMLtreeCreate(2);
-   char     *odd[] = {"-a", "--a:b", "1", "extra"};
-   char     *miss[] = {"-a", "--a:b:c"};
+   YAMLtree *tree    = hypredrv_YAMLtreeCreate(2);
+   char     *odd[]   = {"-a", "--a:b", "1", "extra"};
+   char     *miss[]  = {"-a", "--a:b:c"};
    char     *empty[] = {"--", "v"};
    char     *flagv[] = {"--a:b", "--bad"};
    hypredrv_ErrorStateReset();
@@ -620,28 +620,28 @@ test_YAMLtreeUpdate_overrides_and_errors(void)
    hypredrv_YAMLtreeUpdate(3, full2, tree);
    hypredrv_YAMLtreeUpdate(3, full3, tree);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   ASSERT_STREQ(yaml_child_val(
-                   hypredrv_YAMLnodeFindChildByKey(tree->root, "foo"), "bar"),
+   ASSERT_STREQ(yaml_child_val(hypredrv_YAMLnodeFindChildByKey(tree->root, "foo"), "bar"),
                 "baz");
-   ASSERT_STREQ(yaml_child_val(
-                   hypredrv_YAMLnodeFindChildByKey(tree->root, "x"), "y"),
+   ASSERT_STREQ(yaml_child_val(hypredrv_YAMLnodeFindChildByKey(tree->root, "x"), "y"),
                 "1");
-   ASSERT_STREQ(yaml_child_val(
-                   hypredrv_YAMLnodeFindChildByKey(
-                      hypredrv_YAMLnodeFindChildByKey(tree->root, "block"), "inner"),
-                   "leaf"),
-                "42");
+   ASSERT_STREQ(
+      yaml_child_val(hypredrv_YAMLnodeFindChildByKey(
+                        hypredrv_YAMLnodeFindChildByKey(tree->root, "block"), "inner"),
+                     "leaf"),
+      "42");
    hypredrv_YAMLtreeDestroy(&tree);
 
-   /* Leaf replace (drops children & mapped_val) + intermediate scalar->mapping promotion */
-   tree           = hypredrv_YAMLtreeCreate(2);
-   YAMLnode *blk  = hypredrv_YAMLnodeCreate("block", "", 0);
-   YAMLnode *leaf = hypredrv_YAMLnodeCreate("leaf", "old", 1);
+   /* Leaf replace (drops children & mapped_val) + intermediate scalar->mapping promotion
+    */
+   tree             = hypredrv_YAMLtreeCreate(2);
+   YAMLnode *blk    = hypredrv_YAMLnodeCreate("block", "", 0);
+   YAMLnode *leaf   = hypredrv_YAMLnodeCreate("leaf", "old", 1);
    leaf->mapped_val = strdup("0");
    hypredrv_YAMLnodeAddChild(leaf, hypredrv_YAMLnodeCreate("junk", "x", 2));
    hypredrv_YAMLnodeAddChild(blk, leaf);
    hypredrv_YAMLnodeAddChild(tree->root, blk);
-   hypredrv_YAMLnodeAddChild(tree->root, hypredrv_YAMLnodeCreate("foo", "scalar_leaf", 0));
+   hypredrv_YAMLnodeAddChild(tree->root,
+                             hypredrv_YAMLnodeCreate("foo", "scalar_leaf", 0));
 
    char *rep[] = {"--block:leaf", "new", "--foo:child", "99"};
    hypredrv_YAMLtreeUpdate(4, rep, tree);
@@ -655,10 +655,10 @@ test_YAMLtreeUpdate_overrides_and_errors(void)
    hypredrv_YAMLtreeDestroy(&tree);
 
    /* Duplicate leaves, duplicate intermediate sections, and sequence broadcasts */
-   tree           = hypredrv_YAMLtreeCreate(2);
-   YAMLnode *ls   = hypredrv_YAMLnodeCreate("linear_system", "", 0);
-   YAMLnode *lf1  = hypredrv_YAMLnodeCreate("matrix_filename", "bad1", 1);
-   YAMLnode *lf2  = hypredrv_YAMLnodeCreate("matrix_filename", "bad2", 1);
+   tree          = hypredrv_YAMLtreeCreate(2);
+   YAMLnode *ls  = hypredrv_YAMLnodeCreate("linear_system", "", 0);
+   YAMLnode *lf1 = hypredrv_YAMLnodeCreate("matrix_filename", "bad1", 1);
+   YAMLnode *lf2 = hypredrv_YAMLnodeCreate("matrix_filename", "bad2", 1);
    hypredrv_YAMLnodeAddChild(ls, lf1);
    hypredrv_YAMLnodeAddChild(ls, lf2);
    hypredrv_YAMLnodeAddChild(tree->root, ls);
@@ -674,11 +674,11 @@ test_YAMLtreeUpdate_overrides_and_errors(void)
    hypredrv_YAMLnodeAddChild(pre, amg2);
    hypredrv_YAMLnodeAddChild(tree->root, pre);
 
-   YAMLnode *sp   = hypredrv_YAMLnodeCreate("seqp", "", 0);
-   YAMLnode *d1   = hypredrv_YAMLnodeCreate("-", "", 1);
-   YAMLnode *d2   = hypredrv_YAMLnodeCreate("-", "", 1);
-   YAMLnode *tk1  = hypredrv_YAMLnodeCreate("type", "old1", 2);
-   YAMLnode *tk2  = hypredrv_YAMLnodeCreate("type", "old2", 2);
+   YAMLnode *sp  = hypredrv_YAMLnodeCreate("seqp", "", 0);
+   YAMLnode *d1  = hypredrv_YAMLnodeCreate("-", "", 1);
+   YAMLnode *d2  = hypredrv_YAMLnodeCreate("-", "", 1);
+   YAMLnode *tk1 = hypredrv_YAMLnodeCreate("type", "old1", 2);
+   YAMLnode *tk2 = hypredrv_YAMLnodeCreate("type", "old2", 2);
    hypredrv_YAMLnodeAddChild(d1, tk1);
    hypredrv_YAMLnodeAddChild(d1, tk2);
    hypredrv_YAMLnodeAddChild(sp, d1);
@@ -686,12 +686,18 @@ test_YAMLtreeUpdate_overrides_and_errors(void)
    hypredrv_YAMLnodeAddChild(tree->root, sp);
 
    char *upd[] = {
-      "--linear_system:matrix_filename", "fixed",
-      "--pre:amg:max_iter", "9",
-      "--seqp:type", "new",
-      "--seqp:foo:bar", "99",
-      "--seqp:print_level", "7",
-      "--seqp:print_level", "8",
+      "--linear_system:matrix_filename",
+      "fixed",
+      "--pre:amg:max_iter",
+      "9",
+      "--seqp:type",
+      "new",
+      "--seqp:foo:bar",
+      "99",
+      "--seqp:print_level",
+      "7",
+      "--seqp:print_level",
+      "8",
    };
    hypredrv_YAMLtreeUpdate(12, upd, tree);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -701,9 +707,7 @@ test_YAMLtreeUpdate_overrides_and_errors(void)
    ASSERT_STREQ(it2->val, "9");
    ASSERT_STREQ(tk1->val, "new");
    ASSERT_STREQ(tk2->val, "new");
-   ASSERT_STREQ(yaml_child_val(
-                   hypredrv_YAMLnodeFindChildByKey(d2, "foo"), "bar"),
-                "99");
+   ASSERT_STREQ(yaml_child_val(hypredrv_YAMLnodeFindChildByKey(d2, "foo"), "bar"), "99");
    ASSERT_STREQ(yaml_child_val(d1, "print_level"), "8");
    ASSERT_STREQ(yaml_child_val(d2, "print_level"), "8");
    hypredrv_YAMLtreeDestroy(&tree);

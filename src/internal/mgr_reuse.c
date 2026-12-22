@@ -151,22 +151,26 @@ hypredrv_MGRProjectNestedRemainingRBMs(NestedKrylov_args *krylov, MGR_args *mgr_
    return ok;
 }
 
+bool
+hypredrv_MGRSolveBypassesHypre(const MGR_args *args)
+{
+   return (bool)(!args->num_active_levels &&
+                 (args->csolver ? args->csolver_type != 0
+                                : args->coarsest_level.krylov &&
+                                     args->coarsest_level.krylov->runtime));
+}
+
 HYPRE_Int
 hypredrv_MGRSolve(MGR_args *args, HYPRE_Solver parent, HYPRE_ParCSRMatrix A,
                   HYPRE_ParVector b, HYPRE_ParVector x)
 {
-   if (!args->num_active_levels)
-   {
-      if (args->csolver && args->csolver_type != 0)
-         return hypredrv_MGRMethodSpecGet(
-                   hypredrv_MGRResolveMethod(MGR_COMPONENT_COARSE, args->csolver_type))
-            ->solve(args->csolver, A, b, x);
-      if (!args->csolver && args->coarsest_level.krylov &&
-          args->coarsest_level.krylov->runtime)
-         return hypredrv_MGRBaseParSolverSolve((HYPRE_Solver)args->coarsest_level.krylov,
-                                               A, b, x);
-   }
-   return HYPRE_MGRSolve(parent, A, b, x);
+   if (!hypredrv_MGRSolveBypassesHypre(args)) return HYPRE_MGRSolve(parent, A, b, x);
+   if (args->csolver)
+      return hypredrv_MGRMethodSpecGet(
+                hypredrv_MGRResolveMethod(MGR_COMPONENT_COARSE, args->csolver_type))
+         ->solve(args->csolver, A, b, x);
+   return hypredrv_MGRBaseParSolverSolve((HYPRE_Solver)args->coarsest_level.krylov, A, b,
+                                         x);
 }
 
 static void

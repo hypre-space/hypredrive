@@ -10,12 +10,16 @@
 Unreleased
 
 - Add the Rust interface (#268)
-- Add HYPREDRV_LinearSolverSetRelativeTol to update the Krylov tolerance between solves (#269)
+- Add public API to update the Krylov tolerance between solves (#269)
 - Expose every public HYPREDRV_ API in all language interfaces (#270)
 - Fix MGR issues (#267)
 - Fix umpire linking issues (#276, #277)
 - Code refactoring (#275, #280, #281)
 - Improve CI caching and cache cleanup (#271, #273)
+- Add Struct and SStruct interfaces with PFMG, SMG, SysPFMG, Split, and SSAMG (#284)
+- Allow ParCSR preconditioner methods as standalone solvers (#284)
+- Fix the jacobi preconditioner crash on GPUs (#284)
+- Reject option lists under a solver method instead of ignoring them (#284)
 
 #====================================
 

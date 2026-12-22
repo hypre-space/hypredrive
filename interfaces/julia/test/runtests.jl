@@ -275,3 +275,100 @@ end
         print_exit_info("julia-test", :self)
     end
 end
+
+# A 5-point Laplacian on an n x n Struct grid, built with ccall against the libHYPRE that
+# the bridge loaded. Skipped when hypre is linked statically or HYPRE_Int may be 64-bit.
+@testset "struct handles" begin
+    hypredrive_initialize()
+    paths = filter(p -> occursin("libHYPRE.", basename(p)) &&
+                        !occursin("DRV", basename(p)), HypreDrive.Libdl.dllist())
+    lib = isempty(paths) ? C_NULL : HypreDrive.Libdl.dlopen(first(paths))
+    sym(name) = HypreDrive.Libdl.dlsym(lib, name)
+    if lib == C_NULL || HypreDrive.Libdl.dlsym_e(lib, :HYPRE_StructVectorClone) == C_NULL ||
+       HypreDrive._index_type() != Int32
+        @test_skip "needs a shared hypre >= 3.0 with a 32-bit HYPRE_Int"
+    else
+        n = 16
+        lo, hi = Cint[0, 0], Cint[n - 1, n - 1]
+        ok(code) = (@test code == 0)
+        ompi = HypreDrive.Libdl.dlsym_e(lib, :ompi_mpi_comm_self)
+        comm = ompi == C_NULL ? Ptr{Cvoid}(UInt(0x44000001)) : ompi  # MPICH's constant
+        grid, stencil, A = Ref{Ptr{Cvoid}}(), Ref{Ptr{Cvoid}}(), Ref{Ptr{Cvoid}}()
+        location, policy = Ref{Cint}(0), Ref{Cint}(0)
+        ok(ccall(sym(:HYPRE_GetMemoryLocation), Cint, (Ref{Cint},), location))
+        ok(ccall(sym(:HYPRE_GetExecutionPolicy), Cint, (Ref{Cint},), policy))
+        ok(ccall(sym(:HYPRE_SetMemoryLocation), Cint, (Cint,), 0))  # host arrays below
+        ok(ccall(sym(:HYPRE_SetExecutionPolicy), Cint, (Cint,), 0))
+        ok(ccall(sym(:HYPRE_StructGridCreate), Cint, (Ptr{Cvoid}, Cint, Ref{Ptr{Cvoid}}),
+                 comm, 2, grid))
+        ok(ccall(sym(:HYPRE_StructGridSetExtents), Cint, (Ptr{Cvoid}, Ptr{Cint}, Ptr{Cint}),
+                 grid[], lo, hi))
+        ok(ccall(sym(:HYPRE_StructGridAssemble), Cint, (Ptr{Cvoid},), grid[]))
+        ok(ccall(sym(:HYPRE_StructStencilCreate), Cint, (Cint, Cint, Ref{Ptr{Cvoid}}),
+                 2, 5, stencil))
+        for (e, offset) in enumerate(([0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]))
+            ok(ccall(sym(:HYPRE_StructStencilSetElement), Cint, (Ptr{Cvoid}, Cint, Ptr{Cint}),
+                     stencil[], e - 1, Cint.(offset)))
+        end
+        ok(ccall(sym(:HYPRE_StructMatrixCreate), Cint,
+                 (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ref{Ptr{Cvoid}}),
+                 comm, grid[], stencil[], A))
+        ok(ccall(sym(:HYPRE_StructMatrixInitialize), Cint, (Ptr{Cvoid},), A[]))
+        ok(ccall(sym(:HYPRE_StructMatrixSetBoxValues), Cint,
+                 (Ptr{Cvoid}, Ptr{Cint}, Ptr{Cint}, Cint, Ptr{Cint}, Ptr{Cdouble}),
+                 A[], lo, hi, 5, Cint[0, 1, 2, 3, 4],
+                 repeat([4.0, -1.0, -1.0, -1.0, -1.0], n * n)))
+        ok(ccall(sym(:HYPRE_StructMatrixAssemble), Cint, (Ptr{Cvoid},), A[]))
+        function struct_vector(value)
+            v = Ref{Ptr{Cvoid}}()
+            ok(ccall(sym(:HYPRE_StructVectorCreate), Cint,
+                     (Ptr{Cvoid}, Ptr{Cvoid}, Ref{Ptr{Cvoid}}), comm, grid[], v))
+            ok(ccall(sym(:HYPRE_StructVectorInitialize), Cint, (Ptr{Cvoid},), v[]))
+            ok(ccall(sym(:HYPRE_StructVectorSetBoxValues), Cint,
+                     (Ptr{Cvoid}, Ptr{Cint}, Ptr{Cint}, Ptr{Cdouble}),
+                     v[], lo, hi, fill(value, n * n)))
+            ok(ccall(sym(:HYPRE_StructVectorAssemble), Cint, (Ptr{Cvoid},), v[]))
+            return v[]
+        end
+        b, x = struct_vector(1.0), struct_vector(0.0)
+        session = HypreDriveSession(options="""
+            general:
+              statistics: off
+              exec_policy: host
+            linear_system:
+              interface: struct
+            solver:
+              pcg:
+                relative_tol: 1.0e-8
+                print_level: 0
+            preconditioner: pfmg
+            """)
+        try
+            set_matrix_handle!(session, A[])
+            set_rhs_handle!(session, b)
+            set_solution_handle!(session, x)
+            result = solve!(session)
+            @test result.converged
+            @test result.iterations > 0
+            @test info(session) == result
+            @test get_solution_handle(session) == x
+            values = zeros(n * n)
+            ok(ccall(sym(:HYPRE_StructVectorGetBoxValues), Cint,
+                     (Ptr{Cvoid}, Ptr{Cint}, Ptr{Cint}, Ptr{Cdouble}), x, lo, hi, values))
+            @test norm(values) ≈ result.solution_norm
+            # There are no flat values to copy, but the solve is still reported.
+            @test_throws Exception solve!(zeros(n * n), session)
+            @test info(session).converged
+            hypredrive_error_clear()
+        finally
+            HypreDrive.close(session)
+            ccall(sym(:HYPRE_StructVectorDestroy), Cint, (Ptr{Cvoid},), x)
+            ccall(sym(:HYPRE_StructVectorDestroy), Cint, (Ptr{Cvoid},), b)
+            ccall(sym(:HYPRE_StructMatrixDestroy), Cint, (Ptr{Cvoid},), A[])
+            ccall(sym(:HYPRE_StructStencilDestroy), Cint, (Ptr{Cvoid},), stencil[])
+            ccall(sym(:HYPRE_StructGridDestroy), Cint, (Ptr{Cvoid},), grid[])
+            ccall(sym(:HYPRE_SetMemoryLocation), Cint, (Cint,), location[])
+            ccall(sym(:HYPRE_SetExecutionPolicy), Cint, (Cint,), policy[])
+        end
+    end
+end

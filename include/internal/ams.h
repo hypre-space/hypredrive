@@ -13,8 +13,9 @@
 
 typedef struct AMS_args_struct
 {
-   HYPRE_Int  dimension, max_iter, print_level, cycle_type;
+   HYPRE_Int  max_iter; /* max_iter and tolerance lead every method's arguments */
    HYPRE_Real tolerance;
+   HYPRE_Int  dimension, print_level, cycle_type;
    HYPRE_Int  relax_type, relax_times, proj_freq;
    HYPRE_Real relax_weight, omega;
    HYPRE_Int  alpha_coarsen_type, alpha_agg_levels, alpha_relax_type;

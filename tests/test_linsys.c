@@ -11,9 +11,9 @@
 #endif
 
 #include "HYPRE.h"
-#include "internal/gen_macros.h"
 #include "internal/containers.h"
 #include "internal/error.h"
+#include "internal/gen_macros.h"
 #include "internal/linsys.h"
 #include "internal/lsseq.h"
 #include "internal/scaling.h"
@@ -32,15 +32,16 @@ build_test_rhs(MPI_Comm comm, const LS_args *args, HYPRE_IJMatrix matrix,
    ASSERT_NOT_NULL(inputs);
    inputs->ls                     = *args;
    inputs->general.exec_policy    = args->exec_policy;
-   struct hypredrv_struct fixture = {.comm     = comm,
-                                     .iargs    = inputs,
-                                     .stats    = stats,
-                                     .mat_A    = {matrix, false},
-                                     .vec_b    = {*rhs, true},
-                                     .vec_xref = {*reference, true}};
+   struct hypredrv_struct fixture = {
+      .comm     = comm,
+      .iargs    = inputs,
+      .stats    = stats,
+      .mat_A    = {(HYPRE_Matrix)matrix, false, HYPREDRV_INTERFACE_IJ},
+      .vec_b    = {(HYPRE_Vector)*rhs, true, HYPREDRV_INTERFACE_IJ},
+      .vec_xref = {(HYPRE_Vector)*reference, true, HYPREDRV_INTERFACE_IJ}};
    hypredrv_LinearSystemSetRHS(&fixture, NULL);
-   *rhs       = fixture.vec_b.handle;
-   *reference = fixture.vec_xref.handle;
+   *rhs       = hypredrv_VectorSlotIJ(&fixture.vec_b);
+   *reference = hypredrv_VectorSlotIJ(&fixture.vec_xref);
    free(inputs);
 }
 
@@ -53,9 +54,12 @@ read_test_reference(MPI_Comm comm, const LS_args *args, HYPRE_IJVector *referenc
    inputs->ls                     = *args;
    inputs->general.exec_policy    = args->exec_policy;
    struct hypredrv_struct fixture = {
-      .comm = comm, .iargs = inputs, .stats = stats, .vec_xref = {*reference, true}};
+      .comm     = comm,
+      .iargs    = inputs,
+      .stats    = stats,
+      .vec_xref = {(HYPRE_Vector)*reference, true, HYPREDRV_INTERFACE_IJ}};
    hypredrv_LinearSystemSetReferenceSolution(&fixture, NULL);
-   *reference = fixture.vec_xref.handle;
+   *reference = hypredrv_VectorSlotIJ(&fixture.vec_xref);
    free(inputs);
 }
 
@@ -182,10 +186,10 @@ parse_print_system_into_ls(const char *ps_body, const char *outdir, LS_args *arg
 {
    char yaml[2048];
    if (outdir)
-      snprintf(yaml, sizeof(yaml), "linear_system:\n  print_system:\n    output_dir: %s\n%s",
-               outdir, ps_body);
-   else
-      snprintf(yaml, sizeof(yaml), "linear_system:\n  print_system:\n%s", ps_body);
+      snprintf(yaml, sizeof(yaml),
+               "linear_system:\n  print_system:\n    output_dir: %s\n%s", outdir,
+               ps_body);
+   else snprintf(yaml, sizeof(yaml), "linear_system:\n  print_system:\n%s", ps_body);
    parse_linsys_yaml(yaml, args);
 }
 
@@ -241,9 +245,9 @@ create_test_ijvector(MPI_Comm comm, HYPRE_BigInt ilower, HYPRE_BigInt iupper,
 static void
 write_lsseq_two_systems_fixture(const char *filename)
 {
-   const char          payload[] = "foo=bar\nhello=world\n";
-   LSSeqHeader         header    = {0};
-   LSSeqInfoHeader     info      = {0};
+   const char          payload[]       = "foo=bar\nhello=world\n";
+   LSSeqHeader         header          = {0};
+   LSSeqInfoHeader     info            = {0};
    LSSeqPartMeta       part_meta[1]    = {0};
    LSSeqPatternMeta    pattern_meta[2] = {0};
    LSSeqSystemPartMeta sys_meta[2]     = {0};
@@ -257,10 +261,10 @@ write_lsseq_two_systems_fixture(const char *filename)
    FILE               *fp = fopen(filename, "wb");
    ASSERT_NOT_NULL(fp);
 
-   header.magic         = LSSEQ_MAGIC;
-   header.version       = LSSEQ_VERSION;
+   header.magic   = LSSEQ_MAGIC;
+   header.version = LSSEQ_VERSION;
    header.flags = LSSEQ_FLAG_HAS_INFO | LSSEQ_FLAG_HAS_DOFMAP | LSSEQ_FLAG_HAS_TIMESTEPS;
-   header.codec         = (uint32_t)COMP_NONE;
+   header.codec = (uint32_t)COMP_NONE;
    header.num_systems   = 2;
    header.num_parts     = 1;
    header.num_patterns  = 2;
@@ -270,9 +274,8 @@ write_lsseq_two_systems_fixture(const char *filename)
    header.offset_pattern_meta    = header.offset_part_meta + sizeof(part_meta);
    header.offset_sys_part_meta   = header.offset_pattern_meta + sizeof(pattern_meta);
    header.offset_part_blob_table = header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta =
-      header.offset_part_blob_table + sizeof(part_blob_table);
-   header.offset_blob_data = header.offset_timestep_meta + sizeof(timesteps);
+   header.offset_timestep_meta = header.offset_part_blob_table + sizeof(part_blob_table);
+   header.offset_blob_data     = header.offset_timestep_meta + sizeof(timesteps);
 
    info.magic                = LSSEQ_INFO_MAGIC;
    info.version              = LSSEQ_INFO_VERSION;
@@ -357,12 +360,12 @@ write_lsseq_two_systems_fixture(const char *filename)
 static void
 write_lsseq_precmat_fixture(const char *filename)
 {
-   const char          payload[] = "fixture=precmat\n";
-   LSSeqHeader         header    = {0};
-   LSSeqInfoHeader     info      = {0};
-   LSSeqPartMeta       part_meta = {0};
-   LSSeqPatternMeta    pattern_meta = {0};
-   LSSeqSystemPartMeta sys_meta     = {0};
+   const char          payload[]                                = "fixture=precmat\n";
+   LSSeqHeader         header                                   = {0};
+   LSSeqInfoHeader     info                                     = {0};
+   LSSeqPartMeta       part_meta                                = {0};
+   LSSeqPatternMeta    pattern_meta                             = {0};
+   LSSeqSystemPartMeta sys_meta                                 = {0};
    uint64_t            part_blob_table[LSSEQ_PART_BLOB_ENTRIES] = {0};
    HYPRE_BigInt        row = 0, col = 0;
    double              value = 7.0, rhs = 1.0;
@@ -381,8 +384,8 @@ write_lsseq_precmat_fixture(const char *filename)
    header.offset_pattern_meta    = header.offset_part_meta + sizeof(part_meta);
    header.offset_sys_part_meta   = header.offset_pattern_meta + sizeof(pattern_meta);
    header.offset_part_blob_table = header.offset_sys_part_meta + sizeof(sys_meta);
-   header.offset_timestep_meta   = header.offset_part_blob_table + sizeof(part_blob_table);
-   header.offset_blob_data       = header.offset_timestep_meta;
+   header.offset_timestep_meta = header.offset_part_blob_table + sizeof(part_blob_table);
+   header.offset_blob_data     = header.offset_timestep_meta;
 
    info.magic                = LSSEQ_INFO_MAGIC;
    info.version              = LSSEQ_INFO_VERSION;
@@ -557,9 +560,9 @@ test_print_system_yaml_parsing_and_thresholds(void)
    ASSERT_EQ(args.print_system.enabled, 0);
    ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_ALL);
    ASSERT_EQ(args.print_system.stage_mask, PRINT_SYSTEM_STAGE_BUILD_BIT);
-   ASSERT_EQ(args.print_system.artifacts,
-             PRINT_SYSTEM_ARTIFACT_MATRIX | PRINT_SYSTEM_ARTIFACT_RHS |
-                PRINT_SYSTEM_ARTIFACT_DOFMAP);
+   ASSERT_EQ(args.print_system.artifacts, PRINT_SYSTEM_ARTIFACT_MATRIX |
+                                             PRINT_SYSTEM_ARTIFACT_RHS |
+                                             PRINT_SYSTEM_ARTIFACT_DOFMAP);
    ASSERT_STREQ(args.print_system.output_dir, "hypredrive-data");
    ASSERT_EQ(args.print_system.overwrite, 0);
 
@@ -616,15 +619,15 @@ test_print_system_yaml_parsing_and_thresholds(void)
 
    parse_print_system_into_ls("    enabled: on\n    type: all\n    stage: all\n", NULL,
                               &args);
-   ASSERT_EQ(args.print_system.stage_mask,
-             PRINT_SYSTEM_STAGE_BUILD_BIT | PRINT_SYSTEM_STAGE_SETUP_BIT |
-                PRINT_SYSTEM_STAGE_APPLY_BIT);
+   ASSERT_EQ(args.print_system.stage_mask, PRINT_SYSTEM_STAGE_BUILD_BIT |
+                                              PRINT_SYSTEM_STAGE_SETUP_BIT |
+                                              PRINT_SYSTEM_STAGE_APPLY_BIT);
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
    /* every_n_systems, every_n_timesteps, threshold types */
    parse_print_system_into_ls(
-      "    enabled: on\n    type: every_n_systems\n    every: 4\n    stage: build\n", NULL,
-      &args);
+      "    enabled: on\n    type: every_n_systems\n    every: 4\n    stage: build\n",
+      NULL, &args);
    ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_EVERY_N_SYSTEMS);
    ASSERT_EQ(args.print_system.selection.every, 4);
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
@@ -642,15 +645,15 @@ test_print_system_yaml_parsing_and_thresholds(void)
    ASSERT_EQ(args.print_system.selection.threshold, 12.0);
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
-   parse_print_system_into_ls(
-      "    enabled: on\n    type: setup_time_over\n    stage: setup\n    threshold: 0.25\n",
-      NULL, &args);
+   parse_print_system_into_ls("    enabled: on\n    type: setup_time_over\n    stage: "
+                              "setup\n    threshold: 0.25\n",
+                              NULL, &args);
    ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_SETUP_TIME_OVER);
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
-   parse_print_system_into_ls(
-      "    enabled: on\n    type: solve_time_over\n    stage: apply\n    threshold: 1.0\n",
-      NULL, &args);
+   parse_print_system_into_ls("    enabled: on\n    type: solve_time_over\n    stage: "
+                              "apply\n    threshold: 1.0\n",
+                              NULL, &args);
    ASSERT_EQ(args.print_system.type, PRINT_SYSTEM_TYPE_SOLVE_TIME_OVER);
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
@@ -681,14 +684,15 @@ test_print_system_yaml_parsing_and_thresholds(void)
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
    /* ids (block + inline), ranges (colon, block, reversed, inline) */
-   parse_print_system_into_ls(
-      "    enabled: on\n    type: ids\n    stage: build\n    ids:\n      - 0\n      - 2\n",
-      NULL, &args);
+   parse_print_system_into_ls("    enabled: on\n    type: ids\n    stage: build\n    "
+                              "ids:\n      - 0\n      - 2\n",
+                              NULL, &args);
    ASSERT_EQ((int)args.print_system.selection.ids->size, 2);
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
    parse_print_system_into_ls(
-      "    enabled: on\n    type: ids\n    stage: build\n    ids: 3, 7, 11\n", NULL, &args);
+      "    enabled: on\n    type: ids\n    stage: build\n    ids: 3, 7, 11\n", NULL,
+      &args);
    ASSERT_EQ((int)args.print_system.selection.ids->size, 3);
    ASSERT_EQ(args.print_system.selection.ids->data[0], 3);
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
@@ -720,9 +724,9 @@ test_print_system_yaml_parsing_and_thresholds(void)
    ASSERT_EQ(args.print_system.selection.ranges.data[1].end, 150);
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
-   parse_print_system_into_ls(
-      "    enabled: on\n    type: ranges\n    stage: build\n    ranges:\n      - [9, 1]\n",
-      NULL, &args);
+   parse_print_system_into_ls("    enabled: on\n    type: ranges\n    stage: build\n    "
+                              "ranges:\n      - [9, 1]\n",
+                              NULL, &args);
    ASSERT_EQ(args.print_system.selection.ranges.data[0].begin, 1);
    ASSERT_EQ(args.print_system.selection.ranges.data[0].end, 9);
    hypredrv_PrintSystemDestroyArgs(&args.print_system);
@@ -820,7 +824,8 @@ test_print_system_yaml_validation_errors(void)
        ERROR_INVALID_VAL},
       {"    enabled: on\n    type: every_n_systems\n    every: 0\n    stage: build\n",
        ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: solve_time_over\n    stage: apply\n    threshold: 1.0junk\n",
+      {"    enabled: on\n    type: solve_time_over\n    stage: apply\n    threshold: "
+       "1.0junk\n",
        ERROR_INVALID_VAL},
       {"    enabled: on\n    type: all\n    weird_key_xyz: 1\n", ERROR_INVALID_KEY},
       {"    enabled: on\n    type: all\n    artifacts: [matrix, not_an_artifact]\n",
@@ -828,12 +833,15 @@ test_print_system_yaml_validation_errors(void)
       {"    enabled: on\n    type: all\n    artifacts:\n      bad: matrix\n",
        ERROR_INVALID_VAL},
       {"    enabled: on\n    type: ids\n    stage: build\n", ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: ids\n    stage: build\n    ids:\n      - 0\n      - not_int\n",
+      {"    enabled: on\n    type: ids\n    stage: build\n    ids:\n      - 0\n      - "
+       "not_int\n",
        ERROR_INVALID_VAL},
       {"    enabled: on\n    type: ranges\n    stage: build\n", ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: ranges\n    stage: build\n    ranges:\n      - [1, 2, 3]\n",
+      {"    enabled: on\n    type: ranges\n    stage: build\n    ranges:\n      - [1, 2, "
+       "3]\n",
        ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: ranges\n    stage: build\n    ranges:\n      - [a, 2]\n",
+      {"    enabled: on\n    type: ranges\n    stage: build\n    ranges:\n      - [a, "
+       "2]\n",
        ERROR_INVALID_VAL},
       {"    enabled: on\n    type: all\n    ids: [0, 1]\n", ERROR_INVALID_VAL},
       {"    enabled: on\n    type: all\n    every: 2\n    stage: build\n",
@@ -842,19 +850,26 @@ test_print_system_yaml_validation_errors(void)
        ERROR_INVALID_VAL},
       {"    enabled: on\n    type: iterations_over\n    stage: build\n    threshold: 3\n",
        ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: iterations_over\n    stage: apply\n", ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: setup_time_over\n    stage: setup\n", ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: setup_time_over\n    stage: build\n    threshold: 0.5\n",
+      {"    enabled: on\n    type: iterations_over\n    stage: apply\n",
        ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: solve_time_over\n    stage: apply\n", ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: solve_time_over\n    stage: setup\n    threshold: 1.0\n",
+      {"    enabled: on\n    type: setup_time_over\n    stage: setup\n",
        ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: solve_time_over\n    stage: build\n    threshold: 0.1\n",
+      {"    enabled: on\n    type: setup_time_over\n    stage: build\n    threshold: "
+       "0.5\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: solve_time_over\n    stage: apply\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: solve_time_over\n    stage: setup\n    threshold: "
+       "1.0\n",
+       ERROR_INVALID_VAL},
+      {"    enabled: on\n    type: solve_time_over\n    stage: build\n    threshold: "
+       "0.1\n",
        ERROR_INVALID_VAL},
       {"    enabled: on\n    type: selectors\n    stage: setup\n", ERROR_INVALID_VAL},
       {"    enabled: on\n    type: selectors\n    stage: setup\n    selectors:\n",
        ERROR_INVALID_VAL},
-      {"    enabled: on\n    type: selectors\n    stage: build\n    selectors:\n      not_list: x\n",
+      {"    enabled: on\n    type: selectors\n    stage: build\n    selectors:\n      "
+       "not_list: x\n",
        ERROR_INVALID_VAL},
       {"    enabled: on\n    type: ids\n    stage: build\n    ids:\n      - 0\n"
        "    selectors:\n      - basis: timestep\n        every: 1\n",
@@ -1165,9 +1180,8 @@ test_linsys_read_rhs_refsol_and_mtx(void)
       char matfile[256], rhsfile[256];
       test_scratch_path(matfile, sizeof(matfile), "test_mat_local.mtx");
       test_scratch_path(rhsfile, sizeof(rhsfile), "test_rhs_local.mtx");
-      write_text_file(matfile,
-                      "%%MatrixMarket matrix coordinate real general\n"
-                      "% comment\n1 1 1\n1 1 1.0\n");
+      write_text_file(matfile, "%%MatrixMarket matrix coordinate real general\n"
+                               "% comment\n1 1 1\n1 1 1.0\n");
       LS_args args;
       hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
       args.type = 3;
@@ -1266,8 +1280,8 @@ test_linsys_read_dofmap_precmat_and_schedule(void)
       write_lsseq_precmat_fixture(path);
       LS_args args;
       hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
-      snprintf(args.precmat_sequence_filename, sizeof(args.precmat_sequence_filename), "%s",
-               path);
+      snprintf(args.precmat_sequence_filename, sizeof(args.precmat_sequence_filename),
+               "%s", path);
       args.precmat_sequence_system_id = -1;
       HYPRE_IJMatrix mat_A = create_test_ijmatrix_1x1(1.0), mat_M = NULL;
       hypredrv_ErrorCodeResetAll();
@@ -1379,8 +1393,8 @@ test_linsys_read_dofmap_precmat_and_schedule(void)
          HYPRE_IJMatrixDestroy(M);
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
          test_scratch_path(filename, sizeof(filename), "precmat-mtx.mtx");
-         write_text_file(filename,
-                         "%%MatrixMarket matrix coordinate real general\n1 1 1\n1 1 3.0\n");
+         write_text_file(
+            filename, "%%MatrixMarket matrix coordinate real general\n1 1 1\n1 1 3.0\n");
          args.type = 3;
          snprintf(args.precmat_filename, sizeof(args.precmat_filename), "%s", filename);
          M = NULL;
@@ -1409,26 +1423,26 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
       PrintSystemContext ctx;
       init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_BUILD);
       hypredrv_ErrorCodeResetAll();
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, NULL, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, &ctx, "o");
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, NULL, &ctx, "o");
       LS_args args;
       hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
       args.print_system.enabled = 1;
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, NULL, "o");
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, NULL, NULL, "o");
       args.print_system.enabled = 0;
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, &ctx, "o");
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, NULL, &ctx, "o");
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
       parse_print_system_into_ls("    enabled: on\n    type: all\n    stage: setup\n",
                                  outdir, &args);
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, &ctx, "o");
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, NULL, &ctx, "o");
       args.print_system.stage_mask = PRINT_SYSTEM_STAGE_BUILD_BIT;
       args.print_system.type       = (PrintSystemType)999;
-      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, &ctx, "o");
+      (void)hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL,
+                                               NULL, NULL, NULL, NULL, &ctx, "o");
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
    }
@@ -1499,7 +1513,8 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
       char stale[640], meta[640], idxfile[640];
       ASSERT_TRUE(path_join2(stale, sizeof(stale), outdir, "obj-ow/ls_00000/stale.txt"));
       ASSERT_TRUE(path_join2(meta, sizeof(meta), outdir, "obj-ow/ls_00000/metadata.txt"));
-      ASSERT_TRUE(path_join2(idxfile, sizeof(idxfile), outdir, "obj-ow/systems_index.txt"));
+      ASSERT_TRUE(
+         path_join2(idxfile, sizeof(idxfile), outdir, "obj-ow/systems_index.txt"));
       write_text_file(stale, "stale");
 
       LS_args args;
@@ -1509,8 +1524,8 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
          outdir, &args);
       ctx.system_index = ctx.stats_ls_id = 11;
       ctx.timestep_index                 = 7;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "obj-ow");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "obj-ow");
       ASSERT_EQ(access(meta, F_OK), 0);
       ASSERT_NE(access(stale, F_OK), 0);
       ASSERT_TRUE(file_contains_substr(meta, "system_index=11"));
@@ -1518,7 +1533,8 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
    }
 
-   /* 4. Threshold types (hit, boundary, below/negative) + every_n + ids + ranges misses */
+   /* 4. Threshold types (hit, boundary, below/negative) + every_n + ids + ranges misses
+    */
    {
       LS_args            args;
       PrintSystemContext ctx;
@@ -1531,14 +1547,14 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
       ctx.last_iter                      = 12;
       ctx.last_setup_time                = 0.5;
       ctx.last_solve_time                = 0.25;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "obj-th");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "obj-th");
       ctx.last_iter = 10;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "obj-th");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "obj-th");
       ctx.last_iter = 5;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "obj-th");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "obj-th");
       char meta[640];
       ASSERT_TRUE(path_join2(meta, sizeof(meta), outdir, "obj-th/ls_00001/metadata.txt"));
       ASSERT_TRUE(file_contains_substr(meta, "last_iter=10"));
@@ -1551,8 +1567,8 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
          outdir, &args);
       init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_SETUP);
       ctx.last_setup_time = -1.0;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "sto");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "sto");
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
       parse_print_system_into_ls(
@@ -1561,8 +1577,8 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
          outdir, &args);
       init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_APPLY);
       ctx.last_solve_time = -0.5;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "svo");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "svo");
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
       /* every_n_systems, every_n_timesteps, ids, ranges miss + match */
@@ -1572,11 +1588,11 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
          outdir, &args);
       init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_BUILD);
       ctx.system_index = 1;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "ens");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "ens");
       ctx.system_index = 3;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "ens");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "ens");
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
       parse_print_system_into_ls(
@@ -1584,11 +1600,11 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
          "    overwrite: on\n    artifacts: [metadata]\n",
          outdir, &args);
       ctx.timestep_index = 1;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "ent");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "ent");
       ctx.timestep_index = 2;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "ent");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "ent");
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
       parse_print_system_into_ls(
@@ -1596,48 +1612,57 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
          "    overwrite: on\n    artifacts: [metadata]\n",
          outdir, &args);
       ctx.system_index = 2;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "idm");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "idm");
       ctx.system_index = 10;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "idm");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "idm");
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
    }
 
    /* 5. All selector bases (linear_system, timestep, level, iterations, setup_time,
-    *    solve_time), two selectors, empty/invalid level/corrupted basis, sanitize token */
+    *    solve_time), two selectors, empty/invalid level/corrupted basis, sanitize token
+    */
    {
       static const struct
       {
-         const char      *body;
+         const char        *body;
          PrintSystemStageId stage;
-         int              sys_idx, ts_idx, lvl0, iter;
-         double           setup_t, solve_t;
-         const char      *obj;
+         int                sys_idx, ts_idx, lvl0, iter;
+         double             setup_t, solve_t;
+         const char        *obj;
       } sel_cases[] = {
          {"    enabled: on\n    type: selectors\n    stage: apply\n    overwrite: on\n"
-          "    artifacts: [metadata]\n    selectors:\n      - basis: linear_system\n        every: 1\n",
+          "    artifacts: [metadata]\n    selectors:\n      - basis: linear_system\n     "
+          "   every: 1\n",
           PRINT_SYSTEM_STAGE_APPLY, 2, 0, -1, 0, 0.0, 0.0, "sb-ls"},
          {"    enabled: on\n    type: selectors\n    stage: all\n    overwrite: on\n"
-          "    artifacts: [metadata]\n    selectors:\n      - basis: timestep\n        every: 3\n",
+          "    artifacts: [metadata]\n    selectors:\n      - basis: timestep\n        "
+          "every: 3\n",
           PRINT_SYSTEM_STAGE_BUILD, 0, 9, -1, 0, 0.0, 0.0, "sb-ts"},
          {"    enabled: on\n    type: selectors\n    stage: all\n    overwrite: on\n"
-          "    artifacts: [metadata]\n    selectors:\n      - basis: level\n        level: 0\n        every: 1\n",
+          "    artifacts: [metadata]\n    selectors:\n      - basis: level\n        "
+          "level: 0\n        every: 1\n",
           PRINT_SYSTEM_STAGE_BUILD, 0, 0, 4, 0, 0.0, 0.0, "sb-lvl"},
          {"    enabled: on\n    type: selectors\n    stage: apply\n    overwrite: on\n"
-          "    artifacts: [metadata]\n    selectors:\n      - basis: iterations\n        threshold: 3\n",
+          "    artifacts: [metadata]\n    selectors:\n      - basis: iterations\n        "
+          "threshold: 3\n",
           PRINT_SYSTEM_STAGE_APPLY, 0, 0, -1, 10, 0.0, 0.0, "sb-it"},
          {"    enabled: on\n    type: selectors\n    stage: apply\n    overwrite: on\n"
-          "    artifacts: [metadata]\n    selectors:\n      - basis: iterations\n        threshold: 1\n",
+          "    artifacts: [metadata]\n    selectors:\n      - basis: iterations\n        "
+          "threshold: 1\n",
           PRINT_SYSTEM_STAGE_APPLY, 0, 0, -1, -1, 0.0, 0.0, "met-it"},
          {"    enabled: on\n    type: selectors\n    stage: setup\n    overwrite: on\n"
-          "    artifacts: [metadata]\n    selectors:\n      - basis: setup_time\n        threshold: 0.5\n",
+          "    artifacts: [metadata]\n    selectors:\n      - basis: setup_time\n        "
+          "threshold: 0.5\n",
           PRINT_SYSTEM_STAGE_SETUP, 0, 0, -1, 0, 1.0, 0.0, "sb-su"},
          {"    enabled: on\n    type: selectors\n    stage: all\n    overwrite: on\n"
-          "    artifacts: [metadata]\n    selectors:\n      - basis: solve_time\n        threshold: 0.4\n",
+          "    artifacts: [metadata]\n    selectors:\n      - basis: solve_time\n        "
+          "threshold: 0.4\n",
           PRINT_SYSTEM_STAGE_SETUP, 5, 0, -1, -1, 0.75, -1.0, "sb-sv-miss"},
          {"    enabled: on\n    type: selectors\n    stage: apply\n    overwrite: on\n"
-          "    artifacts: [metadata]\n    selectors:\n      - basis: solve_time\n        threshold: 0.5\n",
+          "    artifacts: [metadata]\n    selectors:\n      - basis: solve_time\n        "
+          "threshold: 0.5\n",
           PRINT_SYSTEM_STAGE_APPLY, 5, 0, -1, 6, 0.75, 0.75, "sb-sv"},
          {"    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
           "    artifacts: [metadata]\n",
@@ -1660,7 +1685,8 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
          hypredrv_PrintSystemDestroyArgs(&args.print_system);
       }
 
-      /* Two selectors + mutated empty selectors + mutated invalid level + corrupted basis */
+      /* Two selectors + mutated empty selectors + mutated invalid level + corrupted basis
+       */
       LS_args            args;
       PrintSystemContext ctx;
       parse_print_system_into_ls(
@@ -1671,19 +1697,19 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
          outdir, &args);
       init_print_ctx(&ctx, PRINT_SYSTEM_STAGE_SETUP);
       ctx.timestep_index = 8;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "sel2");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "sel2");
       args.print_system.selectors[0].basis = (PrintSystemBasis)9999;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "bad-basis");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "bad-basis");
       args.print_system.selectors[0].basis = PRINT_SYSTEM_BASIS_LEVEL;
       args.print_system.selectors[0].level = STATS_MAX_LEVELS;
       args.print_system.num_selectors      = 1;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "bad-lvl");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "bad-lvl");
       args.print_system.num_selectors = 0;
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "sel0");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "sel0");
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
    }
 
@@ -1693,7 +1719,8 @@ test_linsys_dump_scheduled_selectors_and_thresholds(void)
 static void
 test_linsys_print_data_and_dump_fs_branches(void)
 {
-   /* 1. PrintData: NULL objects/args, series dir scan with odd entries, explicit basenames */
+   /* 1. PrintData: NULL objects/args, series dir scan with odd entries, explicit
+    * basenames */
    {
       char cwd[PATH_MAX];
       linsys_test_enter_scratch(cwd, sizeof(cwd), "print_data_series");
@@ -1753,8 +1780,8 @@ test_linsys_print_data_and_dump_fs_branches(void)
          "    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
          "    artifacts: [metadata]\n",
          nested, &args);
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "nest");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "nest");
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
@@ -1770,8 +1797,8 @@ test_linsys_print_data_and_dump_fs_branches(void)
          "    enabled: on\n    type: all\n    stage: build\n    overwrite: off\n"
          "    artifacts: [metadata]\n",
          outdir, &args);
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "gapobj");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "gapobj");
       snprintf(meta, sizeof(meta), "%s/gapobj/ls_00006/metadata.txt", outdir);
       ASSERT_EQ(access(meta, F_OK), 0);
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
@@ -1787,8 +1814,8 @@ test_linsys_print_data_and_dump_fs_branches(void)
          "    artifacts: [metadata]\n",
          outdir, &args);
       hypredrv_ErrorCodeResetAll();
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "rootbad");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "rootbad");
       ASSERT_TRUE(hypredrv_ErrorCodeActive());
       hypredrv_ErrorCodeResetAll();
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
@@ -1809,18 +1836,18 @@ test_linsys_print_data_and_dump_fs_branches(void)
       IntArray      *dm   = NULL;
       hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, (int[]){0, 1}, &dm);
 
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, matA, matM, vb, vx0, vxr, vx,
-                                         dm, &ctx, "full-art");
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "skip-all");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, matA, matM, vb, vx0, vxr,
+                                         vx, dm, &ctx, "full-art");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "skip-all");
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
 
       parse_print_system_into_ls(
          "    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
          "    artifacts: [metadata]\n",
          outdir, &args);
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, NULL);
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, NULL);
       snprintf(meta, sizeof(meta), "%s/unnamed/ls_00000/metadata.txt", outdir);
       ASSERT_EQ(access(meta, F_OK), 0);
       hypredrv_PrintSystemDestroyArgs(&args.print_system);
@@ -1839,8 +1866,8 @@ test_linsys_print_data_and_dump_fs_branches(void)
          "    enabled: on\n    type: all\n    stage: build\n    overwrite: on\n"
          "    artifacts: [metadata]\n",
          outdir, &args);
-      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL, NULL,
-                                         NULL, NULL, &ctx, "nested-ow");
+      hypredrv_LinearSystemDumpScheduled(MPI_COMM_SELF, &args, NULL, NULL, NULL, NULL,
+                                         NULL, NULL, NULL, &ctx, "nested-ow");
       ASSERT_NE(access(nested_stale, F_OK), 0);
 
       hypredrv_IntArrayDestroy(&dm);
@@ -1996,19 +2023,21 @@ test_linsys_norms_residuals_migrate_and_logs(void)
       ASSERT_NOT_NULL(strstr(output, "dofmap read begin"));
       HYPRE_IJMatrixDestroy(lctx.mat);
 
-      int      local_label = 0, global_label = -1;
-      IntArray dofmap = {.data          = &local_label,
-                         .size          = 1,
-                         .g_unique_data = &global_label,
-                         .g_unique_size = 1};
-      struct BlockResidualLogContext bctx = {.mat    = create_test_ijmatrix_1x1(1.0),
-                                             .rhs    = create_test_ijvector_1x1(1.0),
-                                             .x      = create_test_ijvector_1x1(0.0),
-                                             .dofmap = &dofmap};
-      capture_stderr_output(run_block_residual_log_capture, &bctx, output, sizeof(output));
+      int                            local_label = 0, global_label = -1;
+      IntArray                       dofmap = {.data          = &local_label,
+                                               .size          = 1,
+                                               .g_unique_data = &global_label,
+                                               .g_unique_size = 1};
+      struct BlockResidualLogContext bctx   = {.mat    = create_test_ijmatrix_1x1(1.0),
+                                               .rhs    = create_test_ijvector_1x1(1.0),
+                                               .x      = create_test_ijvector_1x1(0.0),
+                                               .dofmap = &dofmap};
+      capture_stderr_output(run_block_residual_log_capture, &bctx, output,
+                            sizeof(output));
       ASSERT_NOT_NULL(strstr(output, "invalid dofmap labels"));
       global_label = 1048576;
-      capture_stderr_output(run_block_residual_log_capture, &bctx, output, sizeof(output));
+      capture_stderr_output(run_block_residual_log_capture, &bctx, output,
+                            sizeof(output));
       ASSERT_NOT_NULL(strstr(output, "invalid dofmap labels"));
 
       HYPRE_IJVectorDestroy(bctx.rhs);
@@ -2114,8 +2143,8 @@ test_scaling_apply_undo_and_error_recovery(void)
    /* DOFMAP_CUSTOM (same & distinct M) and DOFMAP_MAG 1x1 */
    IntArray *dofmap = NULL;
    hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, (int[]){0}, &dofmap);
-   DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
-   cv->data[0]     = 3.0;
+   DoubleArray *cv     = hypredrv_DoubleArrayCreate(1);
+   cv->data[0]         = 3.0;
    sargs.type          = SCALING_DOFMAP_CUSTOM;
    sargs.custom_values = cv;
    hypredrv_ScalingPrepare(MPI_COMM_SELF, &sargs, &ctx, mat_A, rhs, dofmap);
@@ -2146,9 +2175,9 @@ test_scaling_vector_transforms_and_context_switches(void)
    hypredrv_ErrorStateReset();
    HYPRE_ClearAllErrors();
 
-   HYPRE_IJMatrix A = create_test_ijmatrix_1x1(2.0);
-   HYPRE_IJVector b = create_test_ijvector_1x1(5.0);
-   HYPRE_IJVector x = create_test_ijvector_1x1(7.0);
+   HYPRE_IJMatrix A      = create_test_ijmatrix_1x1(2.0);
+   HYPRE_IJVector b      = create_test_ijvector_1x1(5.0);
+   HYPRE_IJVector x      = create_test_ijvector_1x1(7.0);
    IntArray      *dofmap = NULL;
    hypredrv_IntArrayBuild(MPI_COMM_SELF, 1, (int[]){0}, &dofmap);
    DoubleArray *cv = hypredrv_DoubleArrayCreate(1);
@@ -2269,7 +2298,8 @@ test_scaling_validation_and_null_guards(void)
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    hypredrv_ScalingContextDestroy(&ctx);
 
-   /* DOFMAP_MAG validation errors: NULL dofmap, size mismatch, negative label, NULL data */
+   /* DOFMAP_MAG validation errors: NULL dofmap, size mismatch, negative label, NULL data
+    */
    args.type = SCALING_DOFMAP_MAG;
    hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_DOFMAP);
@@ -2302,8 +2332,8 @@ test_scaling_validation_and_null_guards(void)
    cv2->data[1]     = 2.0;
    cv3->data[0] = cv3->data[1] = cv3->data[2] = 1.0;
 
-   args.type           = SCALING_DOFMAP_CUSTOM;
-   args.custom_values  = cv1;
+   args.type          = SCALING_DOFMAP_CUSTOM;
+   args.custom_values = cv1;
    hypredrv_ErrorCodeResetAll();
    hypredrv_ScalingPrepare(MPI_COMM_SELF, &args, &ctx, mat, rhs, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_DOFMAP);

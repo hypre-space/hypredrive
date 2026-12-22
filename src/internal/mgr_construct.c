@@ -529,8 +529,9 @@ MGRInstallUserCoarseMatrices(HYPRE_Solver precon, const MGR_args *args,
          "MGR coarse_level_type 'user' requires hypre >= 3.1.0 (develop 77)");
 #else
       HYPRE_ParCSRMatrix par =
-         args->coarse_schur ? hypredrv_IJMatrixParCSR(args->coarse_schur[orig].handle)
-                            : NULL;
+         args->coarse_schur
+            ? hypredrv_IJMatrixParCSR(hypredrv_MatrixSlotIJ(&args->coarse_schur[orig]))
+            : NULL;
       if (!par)
          return MGR_FAIL(false, ERROR_INVALID_PRECON,
                          "MGR coarse_level_type 'user' requires an assembled coarse "

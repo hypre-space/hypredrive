@@ -220,7 +220,9 @@ solution to host storage through the public C API and returns a ``SolveResult``.
    * - Field
      - Meaning
    * - ``x: Vec<f64>``
-     - Owned host values for this rank's local solution.
+     - Owned host values for this rank's local solution. Empty with
+       ``linear_system.interface: struct`` or ``sstruct``: read those solutions through
+       hypre from ``solution_vector()``.
    * - ``iterations: i32``
      - Iteration count.
    * - ``converged: bool``

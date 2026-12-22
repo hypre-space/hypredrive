@@ -62,7 +62,8 @@ test_PresetRegister_lookup_and_help(void)
    }
    assert_preset_missing("no_such_preset", HYPREDRV_PRESET_PRECON);
 
-   /* Duplicate builtin, duplicate user, NULL name/yaml_text rejected; NULL help allowed */
+   /* Duplicate builtin, duplicate user, NULL name/yaml_text rejected; NULL help allowed
+    */
    hypredrv_ErrorStateReset();
    ASSERT_EQ_U32(hypredrv_PresetRegisterTyped("poisson", "amg", "dup builtin",
                                               HYPREDRV_PRESET_PRECON),

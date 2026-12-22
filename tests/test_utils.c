@@ -42,10 +42,7 @@ test_string_transforms(void)
       const char *in;
       const char *want;
    } trim_cases[] = {
-      {"  test  ", "  test"},
-      {"  test", "  test"},
-      {"no spaces", "no spaces"},
-      {"", ""},
+      {"  test  ", "  test"}, {"  test", "  test"}, {"no spaces", "no spaces"}, {"", ""},
       {"     ", ""},
    };
    for (size_t i = 0; i < sizeof(trim_cases) / sizeof(trim_cases[0]); i++)
@@ -76,8 +73,8 @@ test_numeric_and_range_helpers(void)
       int value;
       int digits;
    } digit_cases[] = {
-      {0, 0}, {1, 1}, {9, 1}, {10, 2}, {99, 2}, {100, 3}, {999, 3},
-      {9999, 4}, {1000000, 7}, {9999999, 7},
+      {0, 0},   {1, 1},   {9, 1},    {10, 2},      {99, 2},
+      {100, 3}, {999, 3}, {9999, 4}, {1000000, 7}, {9999999, 7},
    };
    for (size_t i = 0; i < sizeof(digit_cases) / sizeof(digit_cases[0]); i++)
    {

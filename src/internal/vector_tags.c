@@ -41,8 +41,9 @@ SolverPrintsBlockResiduals(const input_args *args)
 static bool
 VectorTagsLayoutValid(hypredrv_t *h)
 {
-   HYPRE_IJVector vecs[] = {h->vec_b.handle, h->vec_x.handle, h->vec_x0.handle,
-                            h->vec_xref.handle};
+   HYPRE_IJVector vecs[] = {
+      hypredrv_VectorSlotIJ(&h->vec_b), hypredrv_VectorSlotIJ(&h->vec_x),
+      hypredrv_VectorSlotIJ(&h->vec_x0), hypredrv_VectorSlotIJ(&h->vec_xref)};
    for (size_t i = 0; i < sizeof(vecs) / sizeof(vecs[0]); i++)
    {
       if (!vecs[i]) continue;
@@ -125,10 +126,10 @@ hypredrv_VectorTagsSet(hypredrv_t *h)
       h->dofmap->g_unique_size
          ? (HYPRE_Int)h->dofmap->g_unique_data[h->dofmap->g_unique_size - 1] + 1
          : 1;
-   VectorTagsAttach(ctx, h->vec_b.handle, num_tags);
-   VectorTagsAttach(ctx, h->vec_x.handle, num_tags);
-   VectorTagsAttach(ctx, h->vec_x0.handle, num_tags);
-   VectorTagsAttach(ctx, h->vec_xref.handle, num_tags);
+   VectorTagsAttach(ctx, hypredrv_VectorSlotIJ(&h->vec_b), num_tags);
+   VectorTagsAttach(ctx, hypredrv_VectorSlotIJ(&h->vec_x), num_tags);
+   VectorTagsAttach(ctx, hypredrv_VectorSlotIJ(&h->vec_x0), num_tags);
+   VectorTagsAttach(ctx, hypredrv_VectorSlotIJ(&h->vec_xref), num_tags);
    h->vector_tags = ctx;
 #else
    (void)h;

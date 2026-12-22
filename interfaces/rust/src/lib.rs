@@ -77,6 +77,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Use `BigInt::try_from(index)` to convert application indices without truncation.
 pub type BigInt = ffi::HYPRE_BigInt;
 
+/// Set by every IJ-only native call under a Struct/SStruct interface
+/// (`HYPREDRV_BRIDGE_STRUCTURED_INTERFACE_BIT`).
+const STRUCTURED_INTERFACE_BIT: u32 = 0x400;
+
 /// A raw HYPRE matrix handle (`HYPRE_Matrix`, an assembled ParCSR `HYPRE_IJMatrix`).
 pub type Matrix = ffi::HYPRE_Matrix;
 
@@ -319,6 +323,7 @@ impl Drop for Runtime<'_> {
 /// Owned local solution values and statistics for the last solve.
 #[derive(Clone, Debug)]
 pub struct SolveResult {
+    /// Local solution values; empty under a `struct` or `sstruct` interface.
     pub x: Vec<f64>,
     pub iterations: i32,
     pub converged: bool,
@@ -615,6 +620,10 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
     ///
     /// A missing initial guess is constructed according to the YAML settings.
     /// Nonconvergence is returned as `Ok` with `converged == false`.
+    ///
+    /// With `linear_system.interface: struct` or `sstruct` the solution has no flat
+    /// layout and `x` is empty: read it through hypre from the vector given to
+    /// [`Self::set_solution_vector`] or returned by [`Self::solution_vector`].
     pub fn solve(&mut self) -> Result<SolveResult, Error> {
         self.require_system("solve")?;
         if !self.guess_ready {
@@ -641,25 +650,7 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
             let status = unsafe { ffi::HYPREDRV_LinearSolverApply(self.handle) };
             self.check("HYPREDRV_LinearSolverApply", status)?;
 
-            let mut length: BigInt = 0;
-            let status =
-                unsafe { ffi::HYPREDRV_LinearSystemGetSolutionLength(self.handle, &mut length) };
-            self.check("HYPREDRV_LinearSystemGetSolutionLength", status)?;
-            let allocation = (|| {
-                let length = usize::try_from(length)
-                    .map_err(|_| Error::invalid("solve", "solution length exceeds usize range"))?;
-                let mut values = Vec::new();
-                values
-                    .try_reserve_exact(length)
-                    .map_err(|error| Error::invalid("solve", error.to_string()))?;
-                values.resize(length, 0.0);
-                Ok(values)
-            })();
-            let mut x = agree_validation(self.communicator, "solve", allocation)?;
-            let status = unsafe {
-                ffi::HYPREDRV_LinearSystemCopySolutionValues(self.handle, length, x.as_mut_ptr())
-            };
-            self.check("HYPREDRV_LinearSystemCopySolutionValues", status)?;
+            let x = self.copy_solution()?;
 
             let mut iterations = 0;
             let mut converged = 0;
@@ -826,10 +817,16 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
     ///
     /// # Safety
     ///
-    /// A non-null `matrix` must be a valid, assembled `HYPRE_IJMatrix` of
-    /// ParCSR type, created on a communicator congruent with this driver's,
+    /// A non-null `matrix` must be a valid, assembled matrix (of ParCSR type
+    /// for the `ij` interface), created on a communicator congruent with this driver's,
     /// and it must outlive this driver or be replaced/cleared before it is
     /// destroyed. Call collectively with consistent matrices on all ranks.
+    ///
+    /// The handle's family must be the one that `linear_system.interface` in the
+    /// parsed options selects: `HYPRE_IJMatrix` for `ij` (the default),
+    /// `HYPRE_StructMatrix` for `struct` and `HYPRE_SStructMatrix` for `sstruct`.
+    /// The driver cannot tell the families apart, so another family is undefined
+    /// behavior.
     pub unsafe fn set_matrix(&mut self, matrix: Matrix) -> Result<(), Error> {
         let status = unsafe { ffi::HYPREDRV_LinearSystemSetMatrix(self.handle, matrix) };
         self.check("HYPREDRV_LinearSystemSetMatrix", status)?;
@@ -904,8 +901,15 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
     ///
     /// # Safety
     ///
-    /// A non-null handle must be an initialized, single-component ParCSR
-    /// `HYPRE_IJVector` matching the matrix rows that outlives this driver.
+    /// A non-null handle must be an initialized, single-component vector
+    /// matching the matrix rows that outlives this driver (a ParCSR
+    /// `HYPRE_IJVector` for the `ij` interface).
+    ///
+    /// The handle's family must be the one that `linear_system.interface` in the
+    /// parsed options selects: `HYPRE_IJVector` for `ij` (the default),
+    /// `HYPRE_StructVector` for `struct` and `HYPRE_SStructVector` for `sstruct`.
+    /// The driver cannot tell the families apart, so another family is undefined
+    /// behavior.
     pub unsafe fn set_rhs_vector(&mut self, rhs: Vector) -> Result<(), Error> {
         let status = unsafe { ffi::HYPREDRV_LinearSystemSetRHS(self.handle, rhs) };
         self.check("HYPREDRV_LinearSystemSetRHS", status)?;
@@ -921,8 +925,15 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
     ///
     /// # Safety
     ///
-    /// A non-null handle must be an initialized ParCSR `HYPRE_IJVector` with the
-    /// matrix's row distribution that outlives this driver.
+    /// A non-null handle must be an initialized vector with the matrix's row
+    /// distribution that outlives this driver (a ParCSR `HYPRE_IJVector` for the
+    /// `ij` interface).
+    ///
+    /// The handle's family must be the one that `linear_system.interface` in the
+    /// parsed options selects: `HYPRE_IJVector` for `ij` (the default),
+    /// `HYPRE_StructVector` for `struct` and `HYPRE_SStructVector` for `sstruct`.
+    /// The driver cannot tell the families apart, so another family is undefined
+    /// behavior.
     pub unsafe fn set_solution_vector(&mut self, solution: Vector) -> Result<(), Error> {
         // Building a missing guess installs a fresh solution vector, which
         // would detach this one during the next solve.
@@ -1309,6 +1320,35 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
     /// Rank-consistent: every flag is updated only after a collective success.
     fn system_ready(&self) -> bool {
         (self.rows.is_some() || self.external_matrix) && (self.rhs_ready || self.external_rhs)
+    }
+
+    /// Copy the local solution to host storage. The `struct` and `sstruct` interfaces,
+    /// which every rank selects together, have no flat solution: the copy is empty.
+    fn copy_solution(&self) -> Result<Vec<f64>, Error> {
+        let mut length: BigInt = 0;
+        let status =
+            unsafe { ffi::HYPREDRV_LinearSystemGetSolutionLength(self.handle, &mut length) };
+        if status & STRUCTURED_INTERFACE_BIT != 0 {
+            unsafe { ffi::HYPREDRV_ErrorCodeClear() };
+            return Ok(Vec::new());
+        }
+        self.check("HYPREDRV_LinearSystemGetSolutionLength", status)?;
+        let allocation = (|| {
+            let length = usize::try_from(length)
+                .map_err(|_| Error::invalid("solve", "solution length exceeds usize range"))?;
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(length)
+                .map_err(|error| Error::invalid("solve", error.to_string()))?;
+            values.resize(length, 0.0);
+            Ok(values)
+        })();
+        let mut x = agree_validation(self.communicator, "solve", allocation)?;
+        let status = unsafe {
+            ffi::HYPREDRV_LinearSystemCopySolutionValues(self.handle, length, x.as_mut_ptr())
+        };
+        self.check("HYPREDRV_LinearSystemCopySolutionValues", status)?;
+        Ok(x)
     }
 
     fn require_system(&self, operation: &'static str) -> Result<(), Error> {

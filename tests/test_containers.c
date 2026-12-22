@@ -73,7 +73,8 @@ test_StrArray_and_StrIntMapArray(void)
    free(domain);
 
    static const StrIntMap empty_only[] = {{"", -1}};
-   ASSERT_NULL(hypredrv_StrIntMapArrayDomainToString(STR_INT_MAP_ARRAY_CREATE(empty_only)));
+   ASSERT_NULL(
+      hypredrv_StrIntMapArrayDomainToString(STR_INT_MAP_ARRAY_CREATE(empty_only)));
    ASSERT_NULL(hypredrv_StrIntMapArrayDomainToString(STR_INT_MAP_ARRAY_VOID()));
 
    /* INT_MIN / INT_MAX values preserve pre-existing error codes */
