@@ -832,8 +832,14 @@ BuildSStructSystem_7pt(DistMesh *mesh, ProblemParams *params, SStructSystem *sys
                LaplacianCellRow(&layout, params->c, part, idx, &row);
                if (!row.nlinks) continue;
                for (int n = 0; n < row.nlinks; n++) link_entries[n] = 7 + n;
+               /* hypre reads these where the matrix lives, like the box values. */
+               size_t      size  = (size_t)row.nlinks * sizeof(HYPRE_Real);
+               HYPRE_Real *links = (HYPRE_Real *)malloc(size);
+               memcpy(links, row.value, size);
+               links = StructuredValuesStage(links, (size_t)row.nlinks);
                HYPRE_SStructMatrixSetValues(sys->A, part, idx, 0, row.nlinks,
-                                            link_entries, row.value);
+                                            link_entries, links);
+               StructuredValuesFree(links);
             }
    }
    HYPRE_SStructMatrixAssemble(sys->A);

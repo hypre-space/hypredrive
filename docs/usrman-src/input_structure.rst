@@ -615,6 +615,9 @@ Rules for the Struct/SStruct interfaces:
   selects a Struct/SStruct multigrid method implicitly. A standalone solver takes no
   preconditioner, and it rejects a preconditioning matrix that differs from the
   system matrix.
+- **Every matrix needs a setup.** Attaching a matrix ends the current setup: solver and
+  preconditioner applies return an error until the next one, also with preconditioner
+  reuse.
 - **These features are IJ-only** and return an error under a Struct/SStruct interface when
   requested: reading or generating systems (``LinearSystemBuild``, file inputs,
   ``SetRHS(NULL)``), CSR and array input, ``file`` and ``random`` initial guesses,

@@ -2050,6 +2050,9 @@ extern "C"
     * object will result in an error. The function assumes that the solver method, solver,
     * matrix, RHS vector, and solution vector are properly set in the input arguments.
     *
+    * @note Under the Struct/SStruct interfaces, a solver setup must have succeeded since
+    * the matrix was last attached.
+    *
     * Example Usage:
     * @code
     *    HYPREDRV_t *hypredrv;

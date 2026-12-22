@@ -573,6 +573,125 @@ test_struct_krylov(void)
    }
 }
 
+/* hypre's GMRES, FlexGMRES and BiCGSTAB keep the matvec of their first setup. A new
+ * setup must follow a matrix whose stencil grows or shrinks, and keep the tolerance. */
+static void
+test_struct_krylov_new_stencil(void)
+{
+   const char *yamls[] = {
+      YAML_STRUCT("solver:\n  pcg:\n    print_level: 0\n"),
+      YAML_STRUCT("solver:\n  gmres:\n    print_level: 0\n"),
+      YAML_STRUCT("solver:\n  fgmres:\n    print_level: 0\n"),
+      YAML_STRUCT("solver:\n  bicgstab:\n    print_level: 0\n"),
+   };
+   TestStructSystem sys;
+   test_struct_system_create(16, &sys);
+   HYPRE_Int           center[2] = {0, 0}, entry[1] = {0};
+   HYPRE_StructStencil stencil  = NULL;
+   HYPRE_StructMatrix  diagonal = NULL;
+   int                 lo, hi;
+   test_structured_strip(16, &lo, &hi);
+   ASSERT_EQ(HYPRE_StructStencilCreate(2, 1, &stencil), 0);
+   ASSERT_EQ(HYPRE_StructStencilSetElement(stencil, 0, center), 0);
+   ASSERT_EQ(HYPRE_StructMatrixCreate(MPI_COMM_WORLD, sys.grid, stencil, &diagonal), 0);
+   ASSERT_EQ(HYPRE_StructMatrixInitialize(diagonal), 0);
+   if (lo <= hi)
+   {
+      HYPRE_Int      ilo[2] = {1, lo}, ihi[2] = {16, hi};
+      size_t         count  = (size_t)16 * (size_t)(hi - lo + 1);
+      HYPRE_Complex *values = (HYPRE_Complex *)malloc(count * sizeof(HYPRE_Complex));
+      ASSERT_NOT_NULL(values);
+      for (size_t k = 0; k < count; k++) values[k] = 4.0;
+      values = test_structured_values_stage(values, count);
+      ASSERT_EQ(HYPRE_StructMatrixSetBoxValues(diagonal, ilo, ihi, 1, entry, values), 0);
+      test_structured_values_free(values);
+   }
+   ASSERT_EQ(HYPRE_StructMatrixAssemble(diagonal), 0);
+
+   for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
+   {
+      HYPREDRV_t         obj         = structured_create(yamls[i]);
+      HYPRE_StructMatrix matrices[3] = {diagonal, sys.A, diagonal};
+      struct_attach(obj, &sys, 1);
+      STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+      STRUCTURED_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-9));
+      for (int k = 0; k < 3; k++)
+      {
+         ASSERT_EQ(HYPRE_StructVectorSetConstantValues(sys.x, 0.0), 0);
+         STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)matrices[k]));
+         STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+         STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+         ASSERT_TRUE(structured_query(obj).converged);
+         ASSERT_TRUE(test_struct_relative_residual(matrices[k], sys.b, sys.x) <= 1.0e-8);
+      }
+      structured_destroy(&obj);
+   }
+   HYPRE_StructMatrixDestroy(diagonal);
+   HYPRE_StructStencilDestroy(stencil);
+   test_struct_system_destroy(&sys);
+}
+
+/* An apply without a setup, or after the matrix is replaced, is an error. */
+static void
+test_struct_apply_needs_setup(void)
+{
+   const char *yamls[] = {YAML_STRUCT("solver: pfmg\n"), YAML_STRUCT("solver: smg\n"),
+                          YAML_STRUCT("solver: pcg\npreconditioner: pfmg\n"),
+                          YAML_STRUCT("solver: gmres\n")};
+   for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
+   {
+      TestStructSystem sys;
+      test_struct_system_create(16, &sys);
+      HYPREDRV_t obj = structured_create(yamls[i]);
+      struct_attach(obj, &sys, 1);
+      STRUCTURED_OK(HYPREDRV_LinearSolverCreate(obj));
+      STRUCTURED_FAILS(HYPREDRV_LinearSolverApply(obj));
+      STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+      STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)sys.A));
+      STRUCTURED_FAILS(HYPREDRV_LinearSolverApply(obj));
+      STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+      STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+      ASSERT_TRUE(structured_query(obj).converged);
+      structured_destroy(&obj);
+      test_struct_system_destroy(&sys);
+   }
+}
+
+/* One object solves systems on different grids: the guess and solution it created for
+ * the first are replaced, and a caller's mismatched solution is still an error. */
+static void
+test_struct_new_grid(void)
+{
+   for (int with_solution = 0; with_solution < 2; with_solution++)
+   {
+      TestStructSystem first, second;
+      test_struct_system_create(16, &first);
+      test_struct_system_create(24, &second);
+      HYPREDRV_t obj = structured_create(
+         YAML_STRUCT("solver:\n  pcg:\n    print_level: 0\npreconditioner: pfmg\n"));
+      struct_attach(obj, &first, 0);
+      structured_solve(obj);
+      STRUCTURED_OK(HYPREDRV_LinearSolverDestroy(obj));
+
+      struct_attach(obj, &second, with_solution);
+      structured_solve(obj);
+      ASSERT_TRUE(structured_query(obj).converged);
+      HYPRE_Vector x = NULL;
+      STRUCTURED_OK(HYPREDRV_LinearSystemGetSolution(obj, &x));
+      ASSERT_TRUE(!with_solution || x == (HYPRE_Vector)second.x);
+      ASSERT_TRUE(test_struct_relative_residual(second.A, second.b,
+                                                (HYPRE_StructVector)x) <= 1.0e-5);
+
+      STRUCTURED_OK(HYPREDRV_LinearSystemSetSolution(obj, (HYPRE_Vector)first.x));
+      STRUCTURED_FAILS(HYPREDRV_LinearSolverSetup(obj));
+      ASSERT_PTR_EQ(obj->vec_x.handle, (HYPRE_Vector)first.x);
+      structured_destroy(&obj);
+      test_struct_system_destroy(&second);
+      test_struct_system_destroy(&first);
+   }
+}
+
 /* Static reuse with a Struct/SStruct preconditioner: the second system skips the
  * hierarchy setup and still converges with the retained multigrid. */
 static void
@@ -1419,6 +1538,44 @@ test_sstruct_precon_standalone(void)
    test_sstruct_system_destroy(&sys);
 }
 
+/* The matrix of a preconditioner setup may be destroyed once it is replaced: applies
+ * fail until the next setup, which binds the new matrix even when it is reused. */
+static void
+test_sstruct_replaced_matrix(void)
+{
+   const char *yamls[] = {
+      YAML_SSTRUCT("solver:\n  gmres:\n    print_level: 0\npreconditioner: split\n"),
+      YAML_SSTRUCT("solver:\n  gmres:\n    print_level: 0\npreconditioner: syspfmg\n"),
+      YAML_SSTRUCT("solver:\n  gmres:\n    print_level: 0\n"
+                   "preconditioner:\n  syspfmg:\n    num_pre_relax: 1\n"
+                   "  reuse: always\n"),
+   };
+   for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
+   {
+      TestSStructSystem first, second;
+      test_sstruct_coupled_create(12, &first);
+      test_sstruct_coupled_create(12, &second);
+      HYPREDRV_t obj = structured_create(yamls[i]);
+      sstruct_attach(obj, &first, 1);
+      structured_solve(obj);
+
+      sstruct_attach(obj, &second, 1);
+      test_sstruct_system_destroy(&first);
+      STRUCTURED_FAILS(HYPREDRV_LinearSolverApply(obj));
+      STRUCTURED_FAILS(
+         HYPREDRV_PreconApply(obj, (HYPRE_Vector)second.b, (HYPRE_Vector)second.x));
+
+      STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
+      STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
+      ASSERT_TRUE(structured_query(obj).converged);
+      ASSERT_TRUE(test_sstruct_relative_residual(&second, second.b, second.x) <= 1.0e-5);
+      STRUCTURED_OK(
+         HYPREDRV_PreconApply(obj, (HYPRE_Vector)second.b, (HYPRE_Vector)second.x));
+      structured_destroy(&obj);
+      test_sstruct_system_destroy(&second);
+   }
+}
+
 static void
 test_sstruct_krylov(void)
 {
@@ -1534,6 +1691,9 @@ main(int argc, char **argv)
    RUN_TEST(test_struct_generated_guesses_and_rel_change);
    RUN_TEST(test_struct_matrices);
    RUN_TEST(test_struct_krylov);
+   RUN_TEST(test_struct_krylov_new_stencil);
+   RUN_TEST(test_struct_apply_needs_setup);
+   RUN_TEST(test_struct_new_grid);
    RUN_TEST(test_struct_distinct_precmat);
    RUN_TEST(test_struct_precon_standalone);
    RUN_TEST(test_struct_precon_reuse);
@@ -1544,6 +1704,7 @@ main(int argc, char **argv)
    RUN_TEST(test_sstruct_scalar_and_options);
    RUN_TEST(test_sstruct_early_exits);
    RUN_TEST(test_sstruct_precon_standalone);
+   RUN_TEST(test_sstruct_replaced_matrix);
    RUN_TEST(test_sstruct_krylov);
 #endif
 #endif

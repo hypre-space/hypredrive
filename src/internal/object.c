@@ -118,7 +118,14 @@ hypredrv_ObjectReplaceMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
       before[i] = after[i] = (Slot){slots[i]->handle, slots[i]->owned, slots[i]->kind};
       if (slot == slots[i]) after[i] = (Slot){handle, owned, kind};
    }
-   if (slot == &hypredrv->mat_A) hypredrv_SolverInvalidate(hypredrv->solver);
+   bool new_M = (bool)(slot == &hypredrv->mat_M && slot->handle != handle &&
+                       hypredrv_InterfaceIsStructured(kind));
+   if (slot == &hypredrv->mat_A || new_M)
+   {
+      hypredrv_SolverInvalidate(hypredrv->solver);
+      /* Struct/SStruct setups borrow the matrix they ran on; the next one binds again. */
+      if (hypredrv->precon) hypredrv->precon->bound = NULL;
+   }
    SlotsSettleOwnership(before, after, OBJ_MAT_SLOTS, true);
    for (int i = 0; i < OBJ_MAT_SLOTS; i++)
       *slots[i] = (hypredrv_MatrixSlot){after[i].handle, after[i].owned, after[i].kind};
@@ -590,6 +597,17 @@ ValidateSolverSystem(hypredrv_t *hypredrv, SolverPreparation op, bool has_pm,
                          "Solver setup/apply requires its configured matrix and vectors");
 }
 
+/* hypre's Struct/SStruct solvers read state that only a setup on the current matrices
+ * provides. */
+static void
+StructuredRequireSetup(const hypredrv_t *hypredrv, SolverPreparation op)
+{
+   if (op == PREPARE_SOLVER_APPLY && !hypredrv_SolverIsSetup(hypredrv->solver))
+      hypredrv_ErrorFail(ERROR_INVALID_SOLVER,
+                         "Struct/SStruct solver apply requires a successful setup with "
+                         "the current matrices");
+}
+
 /* hypredrive never migrates Struct/SStruct objects: they must live where
  * general.exec_policy runs (always host without GPU support). */
 static const char *
@@ -657,6 +675,30 @@ StructuredCompatibility(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_Vector
                          hypredrv_InterfaceName(kind), problem);
 }
 
+/* A setup for a right-hand side with a new layout replaces the guess and solution that
+ * hypredrive owns from an earlier system. Attachments are rank-local, so the ranks agree
+ * here. A caller's own vectors stay, and are checked with the rest. */
+static void
+StructuredDropStaleVectors(hypredrv_t *hypredrv)
+{
+   if (!hypredrv_InterfaceIsStructured(hypredrv->iface)) return;
+   hypredrv_VectorSlot *slots[2] = {&hypredrv->vec_x0, &hypredrv->vec_x};
+   int                  local[4] = {0}, global[4] = {0}; /* stale, then not owned */
+   for (int i = 0; i < 2; i++)
+   {
+      local[i] = hypredrv_AlgebraVectorsMismatch(hypredrv->iface, hypredrv->vec_b.handle,
+                                                 slots[i]->handle) != NULL;
+      local[2 + i] = !slots[i]->owned;
+   }
+   MPI_Allreduce(local, global, 4, MPI_INT, MPI_LOR, hypredrv->comm);
+   for (int i = 0; i < 2; i++)
+   {
+      if (!global[i] || global[2 + i]) continue;
+      const hypredrv_VectorUpdate drop = {slots[i], NULL, false, hypredrv->iface};
+      hypredrv_ObjectInstallVectors(hypredrv, 1, &drop);
+   }
+}
+
 static bool
 PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_Vector rhs,
                        HYPRE_Vector solution)
@@ -671,6 +713,7 @@ PrepareSolverExecution(hypredrv_t *hypredrv, SolverPreparation op, HYPRE_Vector 
    HYPRE_Matrix matrix = (op == PREPARE_SOLVER_SETUP && !direct) ? hypredrv->mat_M.handle
                                                                  : hypredrv->mat_A.handle;
    ValidateSolverSystem(hypredrv, op, has_pm, matrix, rhs, solution);
+   if (structured) StructuredRequireSetup(hypredrv, op);
    if (structured && !hypredrv_ErrorCodeActive())
       StructuredCompatibility(hypredrv, op, rhs, solution);
    hypredrv_HypreConsumeErrors(hypredrv->comm);
@@ -903,6 +946,7 @@ uint32_t
 hypredrv_ObjectPreconSetup(hypredrv_t *hypredrv)
 {
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_PreconSetup begin");
+   StructuredDropStaleVectors(hypredrv);
    if (PrepareSolverExecution(hypredrv, PREPARE_PRECON_SETUP, NULL, NULL) ||
        RestoreScaledSystemState(hypredrv))
       return hypredrv_ErrorCodeGet();
@@ -989,6 +1033,7 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
 {
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_LinearSolverSetup begin");
    hypredrv_SolverInvalidate(hypredrv->solver);
+   StructuredDropStaleVectors(hypredrv);
    if (PrepareSolverExecution(hypredrv, PREPARE_SOLVER_SETUP, hypredrv->vec_b.handle,
                               hypredrv->vec_x.handle))
       return RESTORE_FAIL(hypredrv);
