@@ -276,9 +276,9 @@ test_Stats_level_annotations_and_errors(void)
    }
    hypredrv_StatsIterSet(s, INT_MAX);
    int iterations = 0;
-   ASSERT_EQ(hypredrv_StatsLevelGetEntrySummary(s, 0, 1, NULL, NULL, &iterations, NULL,
-                                                NULL),
-             ERROR_OUT_OF_BOUNDS);
+   ASSERT_EQ(
+      hypredrv_StatsLevelGetEntrySummary(s, 0, 1, NULL, NULL, &iterations, NULL, NULL),
+      ERROR_OUT_OF_BOUNDS);
    hypredrv_ErrorStateReset();
    hypredrv_StatsDestroy(&s);
 }
@@ -312,33 +312,33 @@ test_Stats_print_and_stream_branches(void)
    hypredrv_StatsPrintToStream(s, 1, NULL);
    hypredrv_StatsPrintToStream(s, 0, stdout);
 
-   s->counter                         = 2;
-   s->matrix_counter                  = 0;
-   s->ls_counter                      = 1;
-   s->entries[0].iterations           = 2;
-   s->entries[1].iterations           = 0;
-   s->entries[2].iterations           = 4;
-   s->entries[0].time[STATS_PREC]     = 0.1;
-   s->entries[1].time[STATS_PREC]     = 0.0;
-   s->entries[2].time[STATS_PREC]     = 0.2;
-   s->entries[0].time[STATS_SOLVE]    = 0.3;
-   s->entries[1].time[STATS_SOLVE]    = 0.0;
-   s->entries[2].time[STATS_SOLVE]    = 0.4;
-   s->entries[0].initial_residual     = 1.0;
-   s->entries[1].initial_residual     = 0.0;
-   s->entries[2].initial_residual     = 2.0;
-   s->entries[0].relative_residual    = 0.1;
-   s->entries[1].relative_residual    = 0.0;
-   s->entries[2].relative_residual    = 0.2;
-   s->entries[0].time[STATS_DOFMAP]   = 0.01;
-   s->entries[0].time[STATS_RHS]      = 0.02;
-   s->entries[0].time[STATS_MATRIX]   = 0.03;
-   s->entries[1].time[STATS_DOFMAP]   = 0.0;
-   s->entries[1].time[STATS_RHS]      = 0.0;
-   s->entries[1].time[STATS_MATRIX]   = 0.0;
-   s->entries[2].time[STATS_DOFMAP]   = 0.5;
-   s->entries[2].time[STATS_RHS]      = 0.5;
-   s->entries[2].time[STATS_MATRIX]   = 0.5;
+   s->counter                       = 2;
+   s->matrix_counter                = 0;
+   s->ls_counter                    = 1;
+   s->entries[0].iterations         = 2;
+   s->entries[1].iterations         = 0;
+   s->entries[2].iterations         = 4;
+   s->entries[0].time[STATS_PREC]   = 0.1;
+   s->entries[1].time[STATS_PREC]   = 0.0;
+   s->entries[2].time[STATS_PREC]   = 0.2;
+   s->entries[0].time[STATS_SOLVE]  = 0.3;
+   s->entries[1].time[STATS_SOLVE]  = 0.0;
+   s->entries[2].time[STATS_SOLVE]  = 0.4;
+   s->entries[0].initial_residual   = 1.0;
+   s->entries[1].initial_residual   = 0.0;
+   s->entries[2].initial_residual   = 2.0;
+   s->entries[0].relative_residual  = 0.1;
+   s->entries[1].relative_residual  = 0.0;
+   s->entries[2].relative_residual  = 0.2;
+   s->entries[0].time[STATS_DOFMAP] = 0.01;
+   s->entries[0].time[STATS_RHS]    = 0.02;
+   s->entries[0].time[STATS_MATRIX] = 0.03;
+   s->entries[1].time[STATS_DOFMAP] = 0.0;
+   s->entries[1].time[STATS_RHS]    = 0.0;
+   s->entries[1].time[STATS_MATRIX] = 0.0;
+   s->entries[2].time[STATS_DOFMAP] = 0.5;
+   s->entries[2].time[STATS_RHS]    = 0.5;
+   s->entries[2].time[STATS_MATRIX] = 0.5;
 
    hypredrv_StatsPrintToStream(s, 1, stdout);
    hypredrv_StatsPrintToStream(s, 2, stdout);
@@ -356,7 +356,7 @@ test_Stats_print_and_stream_branches(void)
    FILE *tmp = tmpfile();
    ASSERT_NOT_NULL(tmp);
    /* Also exercise EntryHasSolve with iterations == 0 && solve_time > 0.0 */
-   s->entries[0].iterations     = 0;
+   s->entries[0].iterations        = 0;
    s->entries[0].time[STATS_SOLVE] = 0.25;
    hypredrv_StatsPrintToStream(s, 1, tmp);
    fclose(tmp);

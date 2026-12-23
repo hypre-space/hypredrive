@@ -40,8 +40,8 @@ test_nested_direct_release_requires_setup(void)
          NestedKrylov_args args;
          hypredrv_NestedKrylovSetDefaultArgs(&args);
          YAMLnode *method = hypredrv_YAMLnodeCreate(methods[i], "", 0);
-         hypredrv_YAMLnodeAddChild(
-            method, hypredrv_YAMLnodeCreate("reuse", policies[j], 1));
+         hypredrv_YAMLnodeAddChild(method,
+                                   hypredrv_YAMLnodeCreate("reuse", policies[j], 1));
          hypredrv_ErrorStateReset();
          hypredrv_NestedKrylovSetArgsFromYAML(&args, method);
          ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -226,10 +226,10 @@ test_direct_keeps_pending_error_message(void)
 #if !defined(HYPRE_COMPLEX) && !defined(HYPRE_SINGLE) && !defined(HYPRE_LONG_DOUBLE)
    DirectStubControl control = {0};
    HYPRE_Solver      solver  = create_direct_stub(DIRECT_REUSE_NONE, &control);
-   HYPRE_IJMatrix ij_A = create_test_ijmatrix_1x1(4.0);
-   HYPRE_IJVector ij_b = create_test_ijvector_1x1(1.0);
-   HYPRE_IJVector ij_x = create_test_ijvector_1x1(0.0);
-   void          *A = NULL, *b = NULL, *x = NULL;
+   HYPRE_IJMatrix    ij_A    = create_test_ijmatrix_1x1(4.0);
+   HYPRE_IJVector    ij_b    = create_test_ijvector_1x1(1.0);
+   HYPRE_IJVector    ij_x    = create_test_ijvector_1x1(0.0);
+   void             *A = NULL, *b = NULL, *x = NULL;
    ASSERT_EQ(HYPRE_IJMatrixGetObject(ij_A, &A), 0);
    ASSERT_EQ(HYPRE_IJVectorGetObject(ij_b, &b), 0);
    ASSERT_EQ(HYPRE_IJVectorGetObject(ij_x, &x), 0);
@@ -499,7 +499,7 @@ test_direct_stub_rejects_invalid_storage(void)
       hypredrv_ErrorStateReset();
    }
    HYPRE_Int *saved_columns = hypre_CSRMatrixJ(diag);
-   hypre_CSRMatrixJ(diag)    = NULL;
+   hypre_CSRMatrixJ(diag)   = NULL;
    ASSERT_EQ(hypredrv_DirectSetup(solver, A, NULL, NULL), -1);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
    hypre_CSRMatrixJ(diag) = saved_columns;
@@ -510,8 +510,8 @@ test_direct_stub_rejects_invalid_storage(void)
    hypre_ParCSRMatrixDiag(A) = diag;
    hypredrv_ErrorStateReset();
 
-   hypre_CSRMatrix *offd       = hypre_ParCSRMatrixOffd(A);
-   HYPRE_Int        saved_cols = hypre_CSRMatrixNumCols(offd);
+   hypre_CSRMatrix *offd        = hypre_ParCSRMatrixOffd(A);
+   HYPRE_Int        saved_cols  = hypre_CSRMatrixNumCols(offd);
    hypre_CSRMatrixNumCols(offd) = -1;
    ASSERT_EQ(hypredrv_DirectSetup(solver, A, NULL, NULL), -1);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
@@ -574,10 +574,10 @@ test_direct_stub_distributed_partition(void)
    ASSERT_EQ(HYPRE_IJMatrixGetObject(matrix, &A), 0);
    ASSERT_EQ(HYPRE_IJVectorGetObject(input, &b), 0);
    ASSERT_EQ(HYPRE_IJVectorGetObject(output, &x), 0);
-   DirectStubControl control = {0};
-   HYPRE_Solver      solver  = create_direct_stub(DIRECT_REUSE_FACTORS, &control);
-   HYPRE_IJMatrix self_matrix = create_test_ijmatrix_1x1(2.0);
-   void *self_A = NULL;
+   DirectStubControl control     = {0};
+   HYPRE_Solver      solver      = create_direct_stub(DIRECT_REUSE_FACTORS, &control);
+   HYPRE_IJMatrix    self_matrix = create_test_ijmatrix_1x1(2.0);
+   void             *self_A      = NULL;
    ASSERT_EQ(HYPRE_IJMatrixGetObject(self_matrix, &self_A), 0);
    ASSERT_EQ(hypredrv_DirectSetup(solver, self_A, NULL, NULL), 0);
    ASSERT_FALSE(hypredrv_DirectValidateSystem(solver, comm, A, b, x, true));
@@ -748,8 +748,9 @@ run_mgr_direct_hierarchy(const char *method, bool active_levels)
       outer_args.relative_tol = 1.0e-10;
       outer_args.print_level  = 0;
       hypredrv_Solver *outer  = NULL;
-      hypredrv_SolverCreate(comm, &outer_args, &outer);
-      hypredrv_SolverSetupWithReuse(outer, precon, A, b, x, NULL, NULL, 0);
+      hypredrv_SolverCreate(comm, HYPREDRV_INTERFACE_IJ, &outer_args, &outer);
+      hypredrv_SolverSetupWithReuse(outer, precon, (HYPRE_Matrix)A, (HYPRE_Matrix)A,
+                                    (HYPRE_Vector)b, (HYPRE_Vector)x, NULL, NULL, 0);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       ASSERT_EQ(args.mgr.num_active_levels, active_levels ? 2 : 0);
       for (int i = active_levels ? 0 : 2; i < 3; i++)
@@ -758,7 +759,8 @@ run_mgr_direct_hierarchy(const char *method, bool active_levels)
          if (cycle) ASSERT_PTR_EQ(children[i]->runtime, runtimes[i]);
          runtimes[i] = children[i]->runtime;
       }
-      ASSERT_TRUE(hypredrv_SolverSolveOnly(outer, A, b, x, NULL) >= 0);
+      ASSERT_TRUE(hypredrv_SolverSolveOnly(outer, (HYPRE_Matrix)A, (HYPRE_Vector)b,
+                                           (HYPRE_Vector)x, NULL) >= 0);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       ASSERT_EQ(HYPRE_IJVectorGetValues(x, 6, indices, solution), 0);
       for (int i = 0; i < 6; i++) ASSERT_EQ_DOUBLE(solution[i], 1.0, 1e-8);
@@ -799,13 +801,13 @@ test_direct_disabled_backend_and_tolerance(void)
 {
    const struct
    {
-      solver_t method;
+      solver_t             method;
       const DirectBackend *backend;
    } methods[] = {{SOLVER_DSUPERLU, &hypredrv_DSuperLUBackend},
                   {SOLVER_MUMPS, &hypredrv_MUMPSBackend}};
    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++)
    {
-      solver_t method = methods[i].method;
+      solver_t    method = methods[i].method;
       solver_args args;
       hypredrv_SolverArgsSetDefaultsForMethod(method, &args);
       *hypredrv_SolverArgsRelativeTol(&args) = 0.25;

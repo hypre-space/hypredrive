@@ -354,6 +354,18 @@ IJMatrixSourceReadValues(const hypredrv_IJMatrixPartSource *src, IJMatrixSourceB
    }
 }
 
+/* The matrix counterpart of hypredrv_IJVectorCreateTyped. */
+HYPRE_Int
+hypredrv_IJMatrixCreateTyped(MPI_Comm comm, HYPRE_BigInt ilower, HYPRE_BigInt iupper,
+                             HYPRE_IJMatrix *mat_ptr)
+{
+   HYPRE_Int code = HYPRE_IJMatrixCreate(comm, ilower, iupper, ilower, iupper, mat_ptr);
+   if (!*mat_ptr) return code;
+   code |= HYPRE_IJMatrixSetObjectType(*mat_ptr, HYPRE_PARCSR);
+   hypre_IJMatrixObjectType((hypre_IJMatrix *)*mat_ptr) = HYPRE_PARCSR;
+   return code;
+}
+
 void
 hypredrv_IJMatrixBuildFromSource(MPI_Comm comm, const hypredrv_IJMatrixPartSource *src,
                                  HYPRE_MemoryLocation memory_location,
@@ -369,10 +381,9 @@ hypredrv_IJMatrixBuildFromSource(MPI_Comm comm, const hypredrv_IJMatrixPartSourc
    if (!hypredrv_PartRowRange(comm, b.nrows_sum, &b.ilower, &b.iupper)) goto cleanup;
 
    MPI_Allreduce(&b.nrows_sum, &b.nrows, 1, MPI_UINT64_T, MPI_SUM, comm);
-   HYPRE_Int code =
-      HYPRE_IJMatrixCreate(comm, b.ilower, b.iupper, b.ilower, b.iupper, &b.mat);
-   if (!code) code = HYPRE_IJMatrixSetObjectType(b.mat, HYPRE_PARCSR);
-   hypredrv_RecordHypreError("Create multipart matrix", code);
+   hypredrv_RecordHypreError(
+      "Create multipart matrix",
+      hypredrv_IJMatrixCreateTyped(comm, b.ilower, b.iupper, &b.mat));
 
    if (!hypredrv_ErrorCodeActive()) IJMatrixSourceReadIndices(src, &b);
    if (hypredrv_DistributedErrorStateSync(comm)) goto cleanup;

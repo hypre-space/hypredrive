@@ -42,6 +42,16 @@
 #endif
 #endif
 
+/* A mixed-precision hypre promotes the real scalars of its C API to long double. */
+#ifdef HYPRE_MIXED_PRECISION
+typedef hypre_long_double hypredrv_RealArg;
+#else
+typedef HYPRE_Real hypredrv_RealArg;
+#endif
+
+/* Struct/SStruct interfaces need the vector algebra and SSAMG of hypre 3.0.0. */
+#define HYPREDRV_HAVE_STRUCTURED (HYPREDRV_HYPRE_RELEASE_NUMBER >= 30000)
+
 #ifndef HYPREDRV_HYPRE_DEVELOP_NUMBER
 #ifdef HYPRE_DEVELOP_NUMBER
 #define HYPREDRV_HYPRE_DEVELOP_NUMBER HYPRE_DEVELOP_NUMBER
@@ -103,13 +113,6 @@ typedef enum
  * Guard every such code path with this single macro. */
 #if defined(HYPRE_MIXED_PRECISION) && HYPREDRV_HYPRE_RELEASE_NUMBER >= 30200
 #define HYPREDRV_HAVE_MIXED_PRECISION 1
-#endif
-
-/* A mixed-precision hypre promotes the real scalars of its C API to long double. */
-#ifdef HYPRE_MIXED_PRECISION
-typedef hypre_long_double hypredrv_RealArg;
-#else
-typedef HYPRE_Real hypredrv_RealArg;
 #endif
 
 #endif /* HYPREDRV_COMPATIBILITY_HEADER */

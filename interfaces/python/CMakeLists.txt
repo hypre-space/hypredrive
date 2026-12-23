@@ -246,6 +246,10 @@ if(NOT EXISTS
    "${_hypredrive_python_compatibility_include}/internal/bridge_row_bounds.h")
     message(FATAL_ERROR "Python binding requires internal/bridge_row_bounds.h")
 endif()
+if(NOT EXISTS
+   "${_hypredrive_python_compatibility_include}/internal/bridge_interface.h")
+    message(FATAL_ERROR "Python binding requires internal/bridge_interface.h")
+endif()
 
 target_include_directories(_core PRIVATE
     "${_numpy_include}"
@@ -431,6 +435,7 @@ set(_python_test_commands
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_session_serial.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dofmap_serial.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_full_api_serial.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_struct_attach_serial.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/darcy/test_mixed_validation.py"
 )
 

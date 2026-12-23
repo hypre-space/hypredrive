@@ -14,9 +14,10 @@
 #include "internal/compatibility.h"
 #include "internal/containers.h"
 
-/* Runtime precision of a hypre-backed preconditioner. Every method struct starts with
- * this field (see PRECISION_FIELD), so `precon_args.amg.precision` reads the active
- * method's value through the common initial sequence of the union. */
+/* Runtime precision of a ParCSR preconditioner. Every method struct holds this field at
+ * the same place, after max_iter and tolerance (see PRECISION_FIELD), so
+ * `precon_args.amg.precision` reads the active method's value. Struct/SStruct methods
+ * have none. */
 extern const StrIntMapArray hypredrv_PrecisionMap;
 
 #define PRECISION_FIELD(_X, _s)                              \

@@ -11,6 +11,15 @@
 #include "internal/field.h"
 
 #define FIELD_KEY(_s, _f, ...) #_f,
+/* An entry whose YAML key is not its member name (`interface` is a macro in MSVC's
+ * Windows headers). */
+#define FIELD_KEY_AS(_s, _f, _key, ...) _key,
+#define FIELD_DESC_AS(_s, _f, _key, _kind, ...) \
+   {.name   = _key,                             \
+    .offset = offsetof(_s, _f),                 \
+    .size   = sizeof(((_s *)0)->_f),            \
+    .kind   = (_kind),                          \
+    __VA_ARGS__},
 
 #define FIELD_DESC(_s, _f, _kind, ...) \
    {.name   = #_f,                     \

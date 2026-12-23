@@ -893,15 +893,32 @@ function set_relative_tol!(session::HypreDriveSession, tol::Real)
     return session
 end
 
-function solve!(x::AbstractVector{Float64}, session::HypreDriveSession)
+"""
+    solve!(session)
+
+Solve without copying the solution out, and return the solve information. This is the
+form for `linear_system.interface: struct` or `sstruct`, whose solution has no flat
+layout: read it through hypre from the vector given to `set_solution_handle!`, or from
+`get_solution_handle`.
+
+    solve!(x, session)
+
+Solve and copy the local solution values into `x` (`ij` interface only).
+"""
+function solve!(session::HypreDriveSession)
     drv = _require_open(session)
     _check(ccall(_sym(:HYPREDRV_LinearSystemResetInitialGuess), UInt32,
                  (Ptr{Cvoid},), drv), "reset initial guess")
     setup!(session)
     _check(ccall(_sym(:HYPREDRV_LinearSolverApply), UInt32,
                  (Ptr{Cvoid},), drv), "apply solver")
-    _read_solution!(x, session)
     session.last_info = _get_info(session)
+    return session.last_info
+end
+
+function solve!(x::AbstractVector{Float64}, session::HypreDriveSession)
+    solve!(session)
+    _read_solution!(x, session)
     return x, session.last_info
 end
 

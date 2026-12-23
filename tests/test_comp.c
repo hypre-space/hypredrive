@@ -298,10 +298,10 @@ test_comp_invalid_and_corrupt_inputs(void)
 static void
 run_slice_checks(comp_alg_t algo)
 {
-   const size_t   nbytes = (size_t)1 << 20;
-   unsigned char *input  = (unsigned char *)malloc(nbytes);
-   void          *blob   = NULL;
-   size_t         blob_size = 0;
+   const size_t   nbytes      = (size_t)1 << 20;
+   unsigned char *input       = (unsigned char *)malloc(nbytes);
+   void          *blob        = NULL;
+   size_t         blob_size   = 0;
    const size_t   ranges[][2] = {
       {0, 1000}, {131000, 2000}, {300000, 400000}, {nbytes - 10, 10}, {nbytes, 0},
    };
@@ -423,10 +423,10 @@ ShortSourceRead(void *ctx, uint64_t offset, void *buffer, size_t size)
 static HYPREDRV_MAYBE_UNUSED void
 run_slice_stream_checks(comp_alg_t algo)
 {
-   const size_t   nbytes = (size_t)1 << 20;
-   unsigned char *input  = (unsigned char *)malloc(nbytes);
-   void          *blob   = NULL;
-   size_t         blob_size = 0;
+   const size_t   nbytes      = (size_t)1 << 20;
+   unsigned char *input       = (unsigned char *)malloc(nbytes);
+   void          *blob        = NULL;
+   size_t         blob_size   = 0;
    const size_t   ranges[][2] = {
       {1000, 5000}, {200000, 300000}, {900000, 1000}, {50, 100}, {500000, 10},
    };
@@ -468,7 +468,7 @@ run_slice_stream_checks(comp_alg_t algo)
 
    ShortSource          short_ctx = {blob, 1u << 16};
    hypredrv_SliceSource failing   = {ShortSourceRead, &short_ctx};
-   st = hypredrv_SliceStreamCreate(algo, blob_size, &failing);
+   st                             = hypredrv_SliceStreamCreate(algo, blob_size, &failing);
    ASSERT_NOT_NULL(st);
    ASSERT_EQ(hypredrv_SliceStreamRead(st, &failing, nbytes - 1000, 1000, &slice), 0);
    ASSERT_NULL(slice);
@@ -479,6 +479,54 @@ run_slice_stream_checks(comp_alg_t algo)
    short_ctx.limit = sizeof(uint64_t) - 1;
    ASSERT_NULL(hypredrv_SliceStreamCreate(algo, blob_size, &failing));
    ASSERT_TRUE(hypredrv_ErrorCodeActive());
+   hypredrv_ErrorCodeResetAll();
+   short_ctx.limit = blob_size;
+   st              = hypredrv_SliceStreamCreate(algo, blob_size, &failing);
+   ASSERT_NOT_NULL(st);
+   hypredrv_SliceSource no_reader = {NULL, &short_ctx};
+   const struct
+   {
+      const hypredrv_SliceSource *src;
+      size_t                      offset, size;
+      void                      **out;
+   } bad_reads[] = {{NULL, 0, 1, &slice},
+                    {&no_reader, 0, 1, &slice},
+                    {&failing, 0, 1, NULL},
+                    {&failing, nbytes + 1, 0, &slice},
+                    {&failing, 1, nbytes, &slice}};
+   for (size_t i = 0; i < sizeof(bad_reads) / sizeof(bad_reads[0]); i++)
+   {
+      hypredrv_ErrorCodeResetAll();
+      ASSERT_EQ(hypredrv_SliceStreamRead(st, bad_reads[i].src, bad_reads[i].offset,
+                                         bad_reads[i].size, bad_reads[i].out),
+                0);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_NULL(slice);
+   }
+   hypredrv_SliceStreamDestroy(&st);
+   hypredrv_SliceStreamDestroy(&st);
+   hypredrv_SliceStreamDestroy(NULL);
+   hypredrv_ErrorCodeResetAll();
+   ASSERT_NULL(hypredrv_SliceStreamCreate(algo, blob_size, &no_reader));
+   ASSERT_NULL(hypredrv_SliceStreamCreate(algo, sizeof(uint64_t) - 1, &failing));
+
+   /* A stream that ends before, or is corrupt within, its declared size. */
+   uint64_t       declared = 0;
+   unsigned char *bytes    = (unsigned char *)blob;
+   memcpy(&declared, blob, sizeof(declared));
+   declared += 100;
+   memcpy(blob, &declared, sizeof(declared));
+   for (int corrupt = 0; corrupt < 2; corrupt++)
+   {
+      if (corrupt) memset(bytes + sizeof(declared), 0xff, 4096);
+      hypredrv_ErrorCodeResetAll();
+      st = hypredrv_SliceStreamCreate(algo, blob_size, &failing);
+      ASSERT_NOT_NULL(st);
+      ASSERT_EQ(hypredrv_SliceStreamRead(st, &failing, nbytes, 100, &slice), 0);
+      ASSERT_NULL(slice);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      hypredrv_SliceStreamDestroy(&st);
+   }
    hypredrv_ErrorCodeResetAll();
    ASSERT_NULL(hypredrv_SliceStreamCreate(algo, blob_size, NULL));
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);

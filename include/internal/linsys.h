@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include "HYPRE.h"
 #include "HYPRE_IJ_mv.h"
+#include "HYPRE_krylov.h"
 #include "HYPRE_parcsr_mv.h"
 #include "HYPRE_utilities.h"
 #include "internal/compatibility.h"
@@ -127,6 +128,7 @@ typedef struct LS_args_struct
    HYPRE_Int digits_suffix, init_suffix, last_suffix, precmat_sequence_system_id;
    IntArray *set_suffix;
    HYPRE_Int init_guess_mode, rhs_mode, type, exec_policy, num_systems;
+   HYPRE_Int iface; /* hypredrv_Interface; YAML key `interface` */
    PrintSystem_args print_system;
    EigSpec_args     eigspec;
    DofLabelMap     *dof_labels;
@@ -198,21 +200,21 @@ void     hypredrv_LinearSystemSetNumSystems(LS_args *);
 int      hypredrv_LinearSystemGetSuffix(const LS_args *, int ls_id);
 void     hypredrv_LinearSystemSetArgsFromYAML(LS_args *, YAMLnode *);
 uint32_t hypredrv_LinearSystemReadMatrix(hypredrv_t *);
-uint32_t hypredrv_LinearSystemSetMatrix(hypredrv_t *, HYPRE_IJMatrix);
+uint32_t hypredrv_LinearSystemSetMatrix(hypredrv_t *, HYPRE_Matrix);
 uint32_t hypredrv_LinearSystemSetMatrixFromCSR(hypredrv_t *, HYPRE_BigInt, HYPRE_BigInt,
                                                const HYPRE_BigInt *, const HYPRE_BigInt *,
                                                const HYPRE_Real *);
 uint32_t hypredrv_LinearSystemSetRHSFromArray(hypredrv_t *, HYPRE_BigInt, HYPRE_BigInt,
                                               const HYPRE_Real *);
-uint32_t hypredrv_LinearSystemSetRHS(hypredrv_t *, HYPRE_IJVector);
-uint32_t hypredrv_LinearSystemSetReferenceSolution(hypredrv_t *, HYPRE_IJVector);
-uint32_t hypredrv_LinearSystemSetSolution(hypredrv_t *, HYPRE_IJVector);
+uint32_t hypredrv_LinearSystemSetRHS(hypredrv_t *, HYPRE_Vector);
+uint32_t hypredrv_LinearSystemSetReferenceSolution(hypredrv_t *, HYPRE_Vector);
+uint32_t hypredrv_LinearSystemSetSolution(hypredrv_t *, HYPRE_Vector);
 uint32_t hypredrv_LinearSystemSetInitialGuess(hypredrv_t *, hypredrv_GuessUpdate,
-                                              HYPRE_IJVector);
+                                              HYPRE_Vector);
 uint32_t hypredrv_LinearSystemResetInitialGuess(hypredrv_t *);
 void hypredrv_LinearSystemLogBlockFrobenius(MPI_Comm, HYPRE_IJMatrix, const IntArray *,
                                             const DofLabelMap *, const char *, int);
-uint32_t hypredrv_LinearSystemSetPrecMatrix(hypredrv_t *, HYPRE_IJMatrix);
+uint32_t hypredrv_LinearSystemSetPrecMatrix(hypredrv_t *, HYPRE_Matrix);
 uint32_t hypredrv_LinearSystemSetDofmap(hypredrv_t *, hypredrv_DofmapSource, int, int,
                                         const int *);
 
@@ -223,6 +225,10 @@ bool hypredrv_IJVectorLayoutsMatch(HYPRE_IJVector a, HYPRE_IJVector b, const cha
 HYPRE_ParCSRMatrix hypredrv_IJMatrixParCSR(HYPRE_IJMatrix);
 HYPRE_ParVector    hypredrv_IJVectorParVector(HYPRE_IJVector);
 HYPRE_ParVector    hypredrv_IJVectorRequireLocal(HYPRE_IJVector, const char *);
+HYPRE_Int          hypredrv_IJMatrixCreateTyped(MPI_Comm, HYPRE_BigInt, HYPRE_BigInt,
+                                                HYPRE_IJMatrix *);
+HYPRE_Int          hypredrv_IJVectorCreateTyped(MPI_Comm, HYPRE_BigInt, HYPRE_BigInt,
+                                                HYPRE_IJVector *);
 HYPRE_Int          hypredrv_IJVectorCreateParCSR(MPI_Comm, HYPRE_BigInt, HYPRE_BigInt,
                                                  HYPRE_MemoryLocation, HYPRE_IJVector *);
 HYPRE_Int          hypredrv_SyncDeviceStream(void);

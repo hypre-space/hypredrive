@@ -83,8 +83,10 @@ FIELD_MAP(k_general_exec_policy, {"host", 0}, {"device", 1});
 
 FIELD_SCHEMA(General, General_args, .init = GeneralInitState)
 
+/* `iface`: the interface an omitted linear_system.interface inherits, the one the
+ * configured object is bound to. */
 static input_args *
-InputArgsCreate(bool lib_mode)
+InputArgsCreate(bool lib_mode, hypredrv_Interface iface)
 {
    input_args *iargs =
       (input_args *)hypredrv_Calloc(1, sizeof(*iargs), "input arguments");
@@ -93,6 +95,7 @@ InputArgsCreate(bool lib_mode)
    iargs->general.print_config_params = (int)(!lib_mode);
    hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &iargs->ls);
    iargs->ls.exec_policy = iargs->general.exec_policy;
+   iargs->ls.iface       = (HYPRE_Int)iface;
    hypredrv_SolverArgsSetDefaultsForMethod(SOLVER_PCG, &iargs->solver);
    hypredrv_PreconReuseSetDefaultArgs(&iargs->precon_reuse);
    hypredrv_FieldDefaults(&hypredrv_ScalingSchema, &iargs->scaling);
@@ -346,7 +349,8 @@ InputArgsParsePreconSection(input_args *iargs, YAMLnode *precon)
                          "A direct solver requires preconditioner: none");
 }
 
-/* Direct solvers need no preconditioner section: they run with a single "none". */
+/* Direct solvers, and every solver of the Struct/SStruct interfaces, need no
+ * preconditioner section: they run with a single "none". */
 static void
 InputArgsSetPreconNone(input_args *iargs)
 {
@@ -355,6 +359,34 @@ InputArgsSetPreconNone(input_args *iargs)
    if (!iargs->precon_variants) return;
    iargs->num_precon_variants = 1;
    hypredrv_PreconArgsSetDefaultsForMethod(PRECON_NONE, iargs->precon_variants);
+}
+
+/* `solver: amg` or `solver: {amg: {...}}`: a ParCSR preconditioner method run as the
+ * solver, the single preconditioner variant. False for any other solver section. */
+static bool
+InputArgsParseSolverMethod(input_args *iargs, YAMLnode *solver, const YAMLnode *scaling)
+{
+   YAMLnode *body = NULL;
+   if (!solver->val[0]) YAML_NODE_ITERATE(solver, child)
+      {
+         if (child == scaling) continue;
+         if (body) return false; /* two methods: the solver parser reports it */
+         body = child;
+      }
+   const char *name   = body ? body->key : solver->val;
+   int         method = 0;
+   if (!hypredrv_StrIntMapArrayLookup(hypredrv_PreconGetValidTypeIntMap(), name,
+                                      &method) ||
+       !hypredrv_PreconRunsAsSolver((precon_t)method))
+      return false;
+   YAML_NODE_SET_VALID(solver);
+   iargs->solver.method   = SOLVER_PRECON;
+   iargs->precon_variants = (precon_args *)hypredrv_Calloc(
+      1, sizeof(*iargs->precon_variants), "preconditioner variants");
+   if (!iargs->precon_variants) return true;
+   iargs->num_precon_variants = 1;
+   hypredrv_PreconArgsSetSolver((precon_t)method, name, iargs->precon_variants, body);
+   return true;
 }
 
 static void
@@ -375,10 +407,12 @@ InputArgsParseSections(input_args *iargs, const YAMLtree *tree)
       hypredrv_LinearSystemSetNumSystems(&iargs->ls);
    }
    YAMLnode *solver = InputArgsFindUniqueRootSection(tree, "solver");
+   hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
    if (solver)
    {
       YAMLnode *scaling = hypredrv_YAMLnodeFindChildByKey(solver, "scaling");
-      hypredrv_SolverSetArgsFromYAML(&iargs->solver, solver, scaling);
+      if (!InputArgsParseSolverMethod(iargs, solver, scaling))
+         hypredrv_SolverSetArgsFromYAML(&iargs->solver, solver, scaling);
       if (scaling)
       {
          hypredrv_FieldParse(&hypredrv_ScalingSchema, &iargs->scaling, scaling, NULL);
@@ -386,12 +420,23 @@ InputArgsParseSections(input_args *iargs, const YAMLtree *tree)
       }
    }
    YAMLnode *precon = InputArgsFindUniqueRootSection(tree, "preconditioner");
-   hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
-   if (precon)
+   if (iargs->solver.method == SOLVER_PRECON)
+   {
+      if (precon)
+      {
+         YAML_NODE_SET_INVALID_KEY(precon);
+         hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                            "A preconditioner method used as the solver takes no "
+                            "preconditioner section");
+      }
+   }
+   else if (precon)
    {
       InputArgsParsePreconSection(iargs, precon);
    }
-   else if (!hypredrv_ErrorCodeActive() && hypredrv_SolverIsDirect(iargs->solver.method))
+   else if (!hypredrv_ErrorCodeActive() &&
+            (hypredrv_SolverIsDirect(iargs->solver.method) ||
+             hypredrv_InterfaceIsStructured((hypredrv_Interface)iargs->ls.iface)))
    {
       InputArgsSetPreconNone(iargs);
    }
@@ -401,6 +446,121 @@ InputArgsParseSections(input_args *iargs, const YAMLtree *tree)
       hypredrv_ErrorMsgAddMissingKey("preconditioner");
    }
    hypredrv_MGRSetDofLabels(NULL);
+}
+
+static const char *
+MapName(StrIntMapArray map, int value)
+{
+   for (size_t i = 0; i < map.size; i++)
+      if (map.data[i].num == value) return map.data[i].str;
+   return "unknown";
+}
+
+/* IJ features rejected when requested under a Struct/SStruct interface. */
+static const char *
+StructuredUnsupported(const input_args *iargs)
+{
+#ifdef HYPRE_USING_GPU
+   /* hypre 3.2.1 crashes in SSAMG setup with unstructured interpolation on device. */
+   bool ssamg_unstructured = iargs->solver.method == SOLVER_SSAMG &&
+                             iargs->solver.structured.ssamg.interp_type != -1;
+   for (int i = 0; i < iargs->num_precon_variants; i++)
+      ssamg_unstructured |= iargs->precon_variants[i].method == PRECON_SSAMG &&
+                            iargs->precon_variants[i].structured.ssamg.interp_type != -1;
+   if (iargs->general.exec_policy && ssamg_unstructured)
+      return "ssamg.interp_type: unstructured with general.exec_policy: device";
+#endif
+   const LS_args *ls = &iargs->ls;
+   const struct
+   {
+      const char *value, *key;
+   } files[] = {
+      {ls->dirname, "linear_system.dirname"},
+      {ls->sequence_filename, "linear_system.sequence_filename"},
+      {ls->matrix_filename, "linear_system.matrix_filename"},
+      {ls->matrix_basename, "linear_system.matrix_basename"},
+      {ls->precmat_filename, "linear_system.precmat_filename"},
+      {ls->precmat_basename, "linear_system.precmat_basename"},
+      {ls->rhs_filename, "linear_system.rhs_filename"},
+      {ls->rhs_basename, "linear_system.rhs_basename"},
+      {ls->xref_filename, "linear_system.xref_filename"},
+      {ls->xref_basename, "linear_system.xref_basename"},
+      {ls->dofmap_filename, "linear_system.dofmap_filename"},
+      {ls->dofmap_basename, "linear_system.dofmap_basename"},
+   };
+   for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+      if (files[i].value[0]) return files[i].key;
+   if (ls->dof_labels) return "linear_system.dof_labels";
+   if (iargs->scaling.enabled) return "solver.scaling";
+   if (ls->print_system.enabled) return "linear_system.print_system";
+   if (ls->eigspec.enable) return "linear_system.eigspec";
+   if (ls->x0_filename[0] || ls->init_guess_mode == 2 || ls->init_guess_mode == 3)
+      return "file and random initial guesses (use init_guess_mode zeros, ones or "
+             "previous)";
+   if (iargs->precon_reuse.enabled &&
+       iargs->precon_reuse.policy == PRECON_REUSE_POLICY_ADAPTIVE)
+      return "preconditioner.reuse with an adaptive policy";
+   return NULL;
+}
+
+/* The solver/preconditioner combination and the Struct/SStruct options of a
+ * complete configuration, against its interface:
+ *
+ *   interface | standalone solver     | Krylov solver | preconditioner
+ *   ij        | (none)                | all four      | ParCSR methods, none
+ *   struct    | pfmg, smg             | all four      | pfmg, smg, none
+ *   sstruct   | syspfmg, split, ssamg | all four      | syspfmg, split, ssamg, none
+ *
+ * Rank-local; records every violation. */
+static bool
+InputArgsValidateInterface(const input_args *iargs)
+{
+   hypredrv_Interface kind   = (hypredrv_Interface)iargs->ls.iface;
+   const char        *iname  = hypredrv_InterfaceName(kind);
+   solver_t           method = iargs->solver.method;
+   bool runs_precon = (bool)(method == SOLVER_PRECON && iargs->num_precon_variants > 0);
+   const char               *sname      = runs_precon
+                                             ? MapName(hypredrv_PreconGetValidTypeIntMap(),
+                                                       (int)iargs->precon_variants[0].method)
+                                             : MapName(hypredrv_SolverGetValidTypeIntMap(), (int)method);
+   hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
+   bool                      standalone = hypredrv_SolverStructured(method, &structured);
+   const char               *problem =
+      standalone
+                       ? hypredrv_StructuredArgsProblem(structured, &iargs->solver.structured, true)
+                       : NULL;
+   if (!hypredrv_SolverRunsOn(method, kind))
+      hypredrv_ErrorFail(ERROR_INVALID_SOLVER,
+                         "solver '%s' is not available with linear_system.interface: %s",
+                         sname, iname);
+   else if (problem)
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "solver.%s: %s", sname, problem);
+   for (int i = 0; !runs_precon && i < iargs->num_precon_variants; i++)
+   {
+      const precon_args *p = &iargs->precon_variants[i];
+      const char *pname    = MapName(hypredrv_PreconGetValidTypeIntMap(), (int)p->method);
+      problem              = hypredrv_PreconStructured(p->method, &structured)
+                                ? hypredrv_StructuredArgsProblem(structured, &p->structured, false)
+                                : NULL;
+      if (!hypredrv_PreconRunsOn(p->method, kind))
+         hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                            "preconditioner '%s' is not available with "
+                            "linear_system.interface: %s",
+                            pname, iname);
+      else if (standalone && p->method != PRECON_NONE)
+         hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                            "solver '%s' is a standalone Struct/SStruct solver and takes "
+                            "no preconditioner",
+                            sname);
+      else if (problem)
+         hypredrv_ErrorFail(ERROR_INVALID_VAL, "preconditioner.%s: %s", pname, problem);
+   }
+   problem = hypredrv_InterfaceIsStructured(kind) ? StructuredUnsupported(iargs) : NULL;
+   if (problem)
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                         "%s is not supported with linear_system.interface: %s", problem,
+                         iname);
+   return (bool)!hypredrv_ErrorCodeActive();
 }
 
 static int
@@ -518,9 +678,9 @@ InputArgsValidateArgv(int argc, char **argv, input_args **args_ptr)
       }
 }
 
-void
-hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, char **argv,
-                                      input_args **args_ptr, const char *log_object_name)
+static void
+InputArgsParse(MPI_Comm comm, bool lib_mode, hypredrv_Interface iface, int argc,
+               char **argv, input_args **args_ptr, const char *log_object_name)
 {
    input_args *iargs                           = NULL;
    char       *text                            = NULL;
@@ -562,7 +722,7 @@ hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, ch
    }
    free(text);
    text  = NULL;
-   iargs = InputArgsCreate(lib_mode);
+   iargs = InputArgsCreate(lib_mode, iface);
    if (iargs) InputArgsParseSections(iargs, tree);
    HYPREDRV_LOGF(3, myid, log_object_name, 0,
                  "parsed sections: general/linear_system/solver/preconditioner");
@@ -576,6 +736,12 @@ hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, ch
    if (!hypredrv_SolverOptionsAgree(comm, &iargs->solver) ||
        !hypredrv_SolverValidateAvailable(iargs->solver.method))
       goto cleanup;
+   InputArgsValidateInterface(iargs);
+   if (hypredrv_DistributedErrorStateSync(comm))
+   {
+      hypredrv_ErrorReportSetCollective(true);
+      goto cleanup;
+   }
    if (!myid && iargs->general.print_config_params)
       hypredrv_YAMLtreePrint(tree, YAML_PRINT_MODE_ANY);
    HYPREDRV_LOGF(2, myid, log_object_name, 0,
@@ -598,6 +764,46 @@ cleanup:
    hypredrv_InputArgsDestroy(&iargs);
 }
 
+void
+hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, char **argv,
+                                      input_args **args_ptr, const char *log_object_name)
+{
+   InputArgsParse(comm, lib_mode, HYPREDRV_INTERFACE_IJ, argc, argv, args_ptr,
+                  log_object_name);
+}
+
+/* Attached objects fix the interface: a change is rejected before any state goes. */
+static bool
+InterfaceChangeRejected(const hypredrv_t *hypredrv, const input_args *replacement)
+{
+   hypredrv_Interface next = (hypredrv_Interface)replacement->ls.iface;
+   if (next == hypredrv->iface ||
+       !(hypredrv_ObjectHasAttachments(hypredrv) || hypredrv->solver || hypredrv->precon))
+      return false;
+   hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                      "linear_system.interface cannot change from '%s' to '%s' while "
+                      "matrices, vectors or solvers are attached; detach them or use a "
+                      "new HYPREDRV object",
+                      hypredrv_InterfaceName(hypredrv->iface),
+                      hypredrv_InterfaceName(next));
+   return true;
+}
+
+/* Null-space modes are IJ vectors: the other interfaces can neither use nor clear them.
+ */
+static void
+SetInterface(hypredrv_t *hypredrv, hypredrv_Interface next)
+{
+   if (next != hypredrv->iface)
+   {
+      if (hypredrv->vec_ns) HYPRE_IJVectorDestroy(hypredrv->vec_ns);
+      if (hypredrv->vec_nn) HYPRE_IJVectorDestroy(hypredrv->vec_nn);
+      hypredrv->vec_ns = hypredrv->vec_nn = NULL;
+      hypredrv->num_ns                    = 0;
+   }
+   hypredrv->iface = next;
+}
+
 uint32_t
 hypredrv_InputArgsParseObject(hypredrv_t *hypredrv, int argc, char **argv)
 {
@@ -606,10 +812,11 @@ hypredrv_InputArgsParseObject(hypredrv_t *hypredrv, int argc, char **argv)
    PreconReuseTimesteps timesteps    = {0};
    PreconReuseState    *reuse_state  = NULL;
    HYPREDRV_LOG_OBJECTF(1, hypredrv, "HYPREDRV_InputArgsParse begin (argc=%d)", argc);
-   hypredrv_InputArgsParseWithObjectName(
-      hypredrv->comm, hypredrv->lib_mode, argc, argv, &replacement,
-      hypredrv_ResolveLogObjectName(hypredrv, log_name, sizeof(log_name)));
-   if (hypredrv_ErrorCodeGet()) goto cleanup;
+   InputArgsParse(hypredrv->comm, hypredrv->lib_mode, hypredrv->iface, argc, argv,
+                  &replacement,
+                  hypredrv_ResolveLogObjectName(hypredrv, log_name, sizeof(log_name)));
+   if (hypredrv_ErrorCodeGet() || InterfaceChangeRejected(hypredrv, replacement))
+      goto cleanup;
    bool needs_ts =
       (bool)(replacement->general.statistics > 0 ||
              (replacement->precon_reuse.enabled &&
@@ -637,7 +844,8 @@ hypredrv_InputArgsParseObject(hypredrv_t *hypredrv, int argc, char **argv)
    hypredrv_PreconReuseStateDestroy(&hypredrv->precon_reuse_state);
    hypredrv_InputArgsDestroy(&hypredrv->iargs);
    hypredrv->iargs = replacement;
-   replacement     = NULL;
+   SetInterface(hypredrv, (hypredrv_Interface)replacement->ls.iface);
+   replacement = NULL;
    hypredrv_IntArrayDestroy(&hypredrv->precon_reuse_timesteps.ids);
    hypredrv_IntArrayDestroy(&hypredrv->precon_reuse_timesteps.starts);
    hypredrv->precon_reuse_timesteps = timesteps;
@@ -757,6 +965,12 @@ static int
 PresetBuildCandidate(hypredrv_t *hypredrv, const input_args *iargs, const char *preset,
                      PresetCandidate *cand)
 {
+   if (iargs->solver.method == SOLVER_PRECON)
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "Presets do not replace a preconditioner "
+                                            "method used as the solver");
+      return -1;
+   }
    if (cand->kind == HYPREDRV_PRESET_PRECON)
    {
       hypredrv_MGRSetDofLabels(iargs->ls.dof_labels);
@@ -793,6 +1007,24 @@ PresetBuildCandidate(hypredrv_t *hypredrv, const input_args *iargs, const char *
 
 /* A configuration created by a preset starts with one preconditioner variant: AMG, or
  * none under a direct solver. */
+/* A preset must leave a configuration valid for the bound interface. */
+static void
+PresetValidateInterface(const input_args *iargs, PresetCandidate *cand)
+{
+   input_args proposed = *iargs;
+   if (cand->kind == HYPREDRV_PRESET_PRECON)
+   {
+      proposed.precon_variants       = &cand->u.precon;
+      proposed.num_precon_variants   = 1;
+      proposed.active_precon_variant = 0;
+   }
+   else
+   {
+      proposed.solver = cand->u.solver;
+   }
+   InputArgsValidateInterface(&proposed);
+}
+
 static PreconReuseState *
 PresetInitCreated(hypredrv_t *hypredrv, input_args *created, const PresetCandidate *cand)
 {
@@ -820,9 +1052,10 @@ hypredrv_InputArgsSetPreset(hypredrv_t *hypredrv, hypredrv_PresetKind kind,
       hypredrv_ErrorFail(ERROR_INVALID_VAL, "%s preset name cannot be NULL",
                          kind == HYPREDRV_PRESET_PRECON ? "Preconditioner" : "Solver");
    if (!iargs && !hypredrv_ErrorCodeActive())
-      iargs = created = InputArgsCreate(hypredrv->lib_mode);
+      iargs = created = InputArgsCreate(hypredrv->lib_mode, hypredrv->iface);
    if (!hypredrv_ErrorCodeActive())
       method = PresetBuildCandidate(hypredrv, iargs, preset, &cand);
+   if (!hypredrv_ErrorCodeActive()) PresetValidateInterface(iargs, &cand);
 
    const int selection[] = {
       (int)kind, method,

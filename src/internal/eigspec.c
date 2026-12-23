@@ -237,7 +237,9 @@ EigSpecPreconOperatorBuild(hypredrv_t *hypredrv, EigSpecContext *ctx)
                        HYPRE_MEMORY_HOST);
       HYPRE_ParVectorSetConstantValues((HYPRE_ParVector)par_sol, 0.0);
       status = hypredrv_CommStatusSync(
-         ctx->comm, hypredrv_ObjectPreconApply(hypredrv, rhs, sol), NULL);
+         ctx->comm,
+         hypredrv_ObjectPreconApply(hypredrv, (HYPRE_Vector)rhs, (HYPRE_Vector)sol),
+         NULL);
       if (status) goto cleanup;
       if (ctx->local_cols)
          hypre_TMemcpy(sol_vals, hypre_VectorData(loc_sol), HYPRE_Complex,
@@ -378,7 +380,7 @@ hypredrv_EigSpecCompute(hypredrv_t *hypredrv)
    MPI_Comm            comm  = hypredrv->comm;
    EigSpecContext      ctx   = {.eargs  = eargs,
                                 .comm   = comm,
-                                .mat_A  = hypredrv->mat_A.handle,
+                                .mat_A  = hypredrv_MatrixSlotIJ(&hypredrv->mat_A),
                                 .iupper = -1,
                                 .jupper = -1,
                                 .myid   = hypredrv->mypid};

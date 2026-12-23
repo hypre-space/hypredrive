@@ -8,8 +8,13 @@ use mpi::collective::SystemOperation;
 use mpi::environment::{Threading, Universe};
 use mpi::topology::{Color, SimpleCommunicator};
 use mpi::traits::*;
+use mpi::ffi::MPI_Comm;
+use mpi::raw::AsRaw;
 use std::error::Error;
+use std::ffi::{c_char, c_int, c_void, CString};
 use std::io;
+use std::mem::{size_of, transmute_copy};
+use std::ptr;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -196,6 +201,110 @@ fn initial_guess_and_statistics(runtime: &Runtime<'_>) -> TestResult {
         rows == [0, 1, 2, 3, 4],
         "repeated solves did not produce distinct native statistics rows",
     )
+}
+
+extern "C" {
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+}
+
+/// Look up a hypre function in the running program; `None` when hypre is hidden.
+///
+/// # Safety
+///
+/// `F` must be the function pointer type of the named symbol.
+unsafe fn hypre_symbol<F: Copy>(name: &str) -> Option<F> {
+    let name = CString::new(name).ok()?;
+    let address = unsafe { dlsym(ptr::null_mut(), name.as_ptr()) };
+    assert_eq!(size_of::<F>(), size_of::<*mut c_void>());
+    (!address.is_null()).then(|| unsafe { transmute_copy(&address) })
+}
+
+type Handle = *mut c_void;
+type Create = unsafe extern "C" fn(MPI_Comm, Handle, *mut Handle) -> c_int;
+type OnHandle = unsafe extern "C" fn(Handle) -> c_int;
+type SetInt = unsafe extern "C" fn(c_int) -> c_int;
+
+/// Solve a diagonal Struct system built with hypre (>= 3.0, shared, 32-bit `HYPRE_Int`).
+fn struct_handles(runtime: &Runtime<'_>) -> TestResult {
+    const N: usize = 8;
+    let comm = SimpleCommunicator::self_comm();
+    let available = unsafe { hypre_symbol::<OnHandle>("HYPRE_StructVectorClone") }.is_some();
+    if !available || size_of::<BigInt>() != 4 {
+        println!("skipping the Struct check: hypre's Struct interface is not reachable");
+        return Ok(());
+    }
+    macro_rules! hypre {
+        ($name:literal, $type:ty, $($arg:expr),*) => {{
+            let function = unsafe { hypre_symbol::<$type>($name) }.ok_or($name)?;
+            let code = unsafe { function($($arg),*) };
+            check(&comm, code == 0, $name)?;
+        }};
+    }
+    let raw = comm.as_raw();
+    let (lo, hi) = ([0 as c_int; 2], [N as c_int - 1; 2]);
+    let (mut grid, mut stencil, mut matrix) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    hypre!("HYPRE_SetMemoryLocation", SetInt, 0);
+    hypre!("HYPRE_SetExecutionPolicy", SetInt, 0);
+    type GridCreate = unsafe extern "C" fn(MPI_Comm, c_int, *mut Handle) -> c_int;
+    hypre!("HYPRE_StructGridCreate", GridCreate, raw, 2, &mut grid);
+    type Extents = unsafe extern "C" fn(Handle, *const c_int, *const c_int) -> c_int;
+    hypre!("HYPRE_StructGridSetExtents", Extents, grid, lo.as_ptr(), hi.as_ptr());
+    hypre!("HYPRE_StructGridAssemble", OnHandle, grid);
+    type StencilCreate = unsafe extern "C" fn(c_int, c_int, *mut Handle) -> c_int;
+    hypre!("HYPRE_StructStencilCreate", StencilCreate, 2, 1, &mut stencil);
+    type Element = unsafe extern "C" fn(Handle, c_int, *const c_int) -> c_int;
+    hypre!("HYPRE_StructStencilSetElement", Element, stencil, 0, lo.as_ptr());
+    type MatrixCreate = unsafe extern "C" fn(MPI_Comm, Handle, Handle, *mut Handle) -> c_int;
+    hypre!("HYPRE_StructMatrixCreate", MatrixCreate, raw, grid, stencil, &mut matrix);
+    hypre!("HYPRE_StructMatrixInitialize", OnHandle, matrix);
+    let values = [2.0_f64; N * N];
+    type MatrixValues = unsafe extern "C" fn(
+        Handle, *const c_int, *const c_int, c_int, *const c_int, *const f64,
+    ) -> c_int;
+    let entry: c_int = 0;
+    hypre!(
+        "HYPRE_StructMatrixSetBoxValues", MatrixValues,
+        matrix, lo.as_ptr(), hi.as_ptr(), 1, &entry, values.as_ptr()
+    );
+    hypre!("HYPRE_StructMatrixAssemble", OnHandle, matrix);
+    let mut vectors: [Handle; 2] = [ptr::null_mut(); 2];
+    type SetConstant = unsafe extern "C" fn(Handle, f64) -> c_int;
+    for (vector, value) in vectors.iter_mut().zip([2.0, 0.0]) {
+        hypre!("HYPRE_StructVectorCreate", Create, raw, grid, vector);
+        hypre!("HYPRE_StructVectorInitialize", OnHandle, *vector);
+        hypre!("HYPRE_StructVectorSetConstantValues", SetConstant, *vector, value);
+        hypre!("HYPRE_StructVectorAssemble", OnHandle, *vector);
+    }
+    {
+        let yaml = "general:\n  statistics: off\n  exec_policy: host\nlinear_system:\n  interface: struct\nsolver:\n  pcg:\n    print_level: 0\n";
+        let mut driver = HypreDrive::from_yaml(runtime, &comm, yaml)?;
+        unsafe {
+            driver.set_matrix(matrix.cast())?;
+            driver.set_rhs_vector(vectors[0].cast())?;
+            driver.set_solution_vector(vectors[1].cast())?;
+        }
+        let result = driver.solve()?;
+        check(
+            &comm,
+            result.converged && result.iterations == 1 && result.x.is_empty(),
+            "a Struct solve did not report its statistics",
+        )?;
+        let mut first = 0.0_f64;
+        type GetValues =
+            unsafe extern "C" fn(Handle, *const c_int, *const c_int, *mut f64) -> c_int;
+        hypre!(
+            "HYPRE_StructVectorGetBoxValues", GetValues,
+            vectors[1], lo.as_ptr(), lo.as_ptr(), &mut first
+        );
+        check(&comm, (first - 1.0).abs() < 1.0e-12, "wrong Struct solution")?;
+    }
+    for vector in vectors {
+        hypre!("HYPRE_StructVectorDestroy", OnHandle, vector);
+    }
+    hypre!("HYPRE_StructMatrixDestroy", OnHandle, matrix);
+    hypre!("HYPRE_StructStencilDestroy", OnHandle, stencil);
+    hypre!("HYPRE_StructGridDestroy", OnHandle, grid);
+    Ok(())
 }
 
 fn solve_on_comm(runtime: &Runtime<'_>, comm: &impl Communicator) -> TestResult {
@@ -568,6 +677,7 @@ fn run(universe: &Universe, world: &impl Communicator, threading: Threading) -> 
             "second active runtime on another thread was accepted",
         )?;
         serial_minimal(&runtime)?;
+        struct_handles(&runtime)?;
         initial_guess_and_statistics(&runtime)?;
         configuration(&runtime, world)?;
         extended_api(&runtime)?;

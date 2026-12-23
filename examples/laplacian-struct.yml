@@ -1,0 +1,22 @@
+# Struct interface: PCG preconditioned by one SMG cycle.
+#
+# Run with the laplacian driver building Struct objects:
+#   mpirun -np 4 ./laplacian -n 32 32 32 -P 2 2 1 -m struct -i laplacian-struct.yml
+#
+# The driver pins linear_system.interface to match the objects it builds, so
+# the key is repeated here only for readability. For standalone multigrid
+# without a Krylov solver use `solver: pfmg` (or `smg`) and drop the
+# preconditioner section.
+linear_system:
+  interface: struct
+
+solver:
+  pcg:
+    relative_tol: 1.0e-8
+    max_iter: 100
+    print_level: 0
+
+preconditioner:
+  smg:
+    num_pre_relax: 1
+    num_post_relax: 1

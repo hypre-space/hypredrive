@@ -1,10 +1,10 @@
-#include "HYPREDRV.h"
 #include <string.h>
+#include "HYPREDRV.h"
 
 #include "_hypre_parcsr_mv.h"
-#include "internal/gen_macros.h"
 #include "internal/eigspec.h"
 #include "internal/error.h"
+#include "internal/gen_macros.h"
 #include "internal/yaml.h"
 #include "object.h"
 #include "test_helpers.h"
@@ -218,7 +218,8 @@ test_EigSpecCompute_preconditioned(void)
       EigSpec_args *args   = &obj->iargs->ls.eigspec;
       args->preconditioned = 1;
       void *matrix_object  = NULL;
-      ASSERT_EQ(HYPRE_IJMatrixGetObject(obj->mat_A.handle, &matrix_object), 0);
+      ASSERT_EQ(
+         HYPRE_IJMatrixGetObject(hypredrv_MatrixSlotIJ(&obj->mat_A), &matrix_object), 0);
       hypre_ParCSRMatrix  *matrix   = (hypre_ParCSRMatrix *)matrix_object;
       HYPRE_MemoryLocation location = hypre_ParCSRMatrixMemoryLocation(matrix);
       HYPRE_Complex       *data     = hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(matrix));
@@ -241,7 +242,9 @@ test_EigSpecCompute_preconditioned(void)
                                      (HYPRE_Vector)obj->vec_x.handle),
                 ERROR_NONE);
       void *solution_object = NULL;
-      ASSERT_EQ(HYPRE_IJVectorGetObject(obj->vec_x.handle, &solution_object), 0);
+      ASSERT_EQ(
+         HYPRE_IJVectorGetObject(hypredrv_VectorSlotIJ(&obj->vec_x), &solution_object),
+         0);
       hypre_Vector *solution =
          hypre_ParVectorLocalVector((hypre_ParVector *)solution_object);
       HYPRE_Complex values[2];

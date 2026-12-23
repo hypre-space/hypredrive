@@ -20,6 +20,7 @@
 #include "internal/precon.h"
 #include "internal/precon_reuse.h"
 #include "internal/solver.h"
+#include "internal/structured.h"
 #include "internal/utils.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
@@ -65,7 +66,7 @@ struct HelpNode_struct
 static StrIntMapArray
 HelpSolverTypeValues(const char *key)
 {
-   return !strcmp(key, "type") ? hypredrv_SolverGetValidTypeIntMap()
+   return !strcmp(key, "type") ? hypredrv_SolverGetValidSectionTypeIntMap()
                                : STR_INT_MAP_ARRAY_VOID();
 }
 
@@ -109,6 +110,21 @@ static const struct
    {"mgr", "relax_type", "Default MGR relaxation type"},
    {"ads", "cycle_type", "ADS auxiliary-space solver cycle type"},
    {"history", "level", "Solver level id sampled by the history source"},
+   {"linear_system", "interface", "Matrix/vector interface: ij, struct or sstruct"},
+   {"solver", "amg", "BoomerAMG as the solver (no preconditioner section)"},
+   {"solver", "jacobi", "Jacobi relaxation as the solver (scalar value only)"},
+   {"solver", "gauss-seidel",
+    "Gauss-Seidel relaxation as the solver (scalar value only)"},
+   {"solver", "mgr", "MGR as the solver (no preconditioner section)"},
+   {"solver", "ilu", "ILU as the solver (no preconditioner section)"},
+   {"solver", "fsai", "FSAI as the solver (no preconditioner section)"},
+   {"solver", "ams", "AMS as the solver (no preconditioner section)"},
+   {"solver", "ads", "ADS as the solver (no preconditioner section)"},
+   {"solver", "schwarz", "Schwarz as the solver (no preconditioner section)"},
+   {"split", "struct_solver",
+    "Struct solver of the diagonal blocks: smg, pfmg or jacobi"},
+   {"ssamg", "interp_type", "Interpolation: structured, or with unstructured coupling"},
+   {"ssamg", "coarse_solver_type", "Coarsest-level solver: weighted-jacobi or boomeramg"},
    D("enabled", "Enable or disable this feature"),
    D("type", "Select the algorithm or mode for this section"),
    D("policy", "Select the policy used by this section"),
@@ -315,7 +331,7 @@ static const struct
 static const HelpNode NRoot, NGen, NLS, NPrSys, NPrSel, NEig, NScl, NSolv, NPCG, NGMRES,
    NFGMRES, NBiCG, NPre, NAMG, NAMGi, NAMGa, NAMGc, NAMGr, NAMGs, NCheb, NILU, NFSAI,
    NAMS, NADS, NMGR, NMGRl, NMGRc, NMGRf, NMGRg, NReuse, NRGrd, NRAdp, NRScr, NRMn, NRXf,
-   NRHs, NDSLU, NMUMPS, NMICNTL, NMCNTL;
+   NRHs, NDSLU, NMUMPS, NMICNTL, NMCNTL, NPFMG, NSMG, NSysPFMG, NSplit, NSSAMG;
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
 static const HelpNode NSwz;
 #endif
@@ -323,15 +339,23 @@ static const HelpNode NSwz;
 static const HelpNode *const ChRoot[]  = {&NGen, &NLS, &NSolv, &NPre};
 static const HelpNode *const ChLS[]    = {&NPrSys, &NEig, &NScl};
 static const HelpNode *const ChPrSys[] = {&NPrSel};
-static const HelpNode *const ChSolv[]  = {&NPCG,  &NGMRES, &NFGMRES,
-                                          &NBiCG, &NDSLU,  &NMUMPS};
+/* Krylov, direct and Struct/SStruct solvers, and the ParCSR preconditioner methods run
+ * as the solver (no preconditioner section). */
+static const HelpNode *const ChSolv[] = {
+   &NPCG,   &NGMRES, &NFGMRES, &NBiCG, &NDSLU, &NMUMPS, &NPFMG, &NSMG, &NSysPFMG,
+   &NSplit, &NSSAMG, &NAMG,    &NMGR,  &NILU,  &NFSAI,  &NAMS,  &NADS,
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+   &NSwz,
+#endif
+};
 static const HelpNode *const ChMUMPS[] = {&NMICNTL, &NMCNTL};
 static const HelpNode *const ChNK[]    = {&NPre};
-static const HelpNode *const ChPre[]   = {&NAMG,  &NMGR, &NILU, &NFSAI, &NAMS, &NADS,
+static const HelpNode *const ChPre[]   = {
+   &NAMG,  &NMGR, &NILU,     &NFSAI,  &NAMS,   &NADS,
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
-                                        &NSwz,
+   &NSwz,
 #endif
-                                        &NReuse};
+   &NPFMG, &NSMG, &NSysPFMG, &NSplit, &NSSAMG, &NReuse};
 static const HelpNode *const ChAMG[]  = {&NAMGi, &NAMGa, &NAMGc, &NAMGr, &NAMGs};
 static const HelpNode *const ChAMGr[] = {&NCheb};
 static const HelpNode *const ChAMGs[] = {&NFSAI, &NILU};
@@ -365,7 +389,7 @@ HNF(NPrSel, "selectors", "linear_system.print_system.selectors item", "<value>",
 HN(NEig, "eigspec", "linear_system.eigspec section", EigSpec, HE, 0);
 HN(NScl, "scaling", "solver.scaling section", Scaling, HE, 0);
 HNF(NSolv, "solver", "Linear solver settings", "<solver-type>",
-    hypredrv_SolverGetValidKeys, HelpSolverTypeValues, HL(ChSolv), -1,
+    hypredrv_SolverGetValidSectionKeys, HelpSolverTypeValues, HL(ChSolv), -1,
     HELP_FLAG_SHOW_TYPES);
 HN(NPCG, "pcg", "PCG solver", PCG, HL(ChNK), 0);
 HN(NGMRES, "gmres", "GMRES solver", GMRES, HL(ChNK), 0);
@@ -419,6 +443,13 @@ HR(NRHs, "history", "adaptive reuse score history section", HE, HISTORY, 0);
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
 HN(NSwz, "schwarz", "Schwarz preconditioner", Schwarz, HE, 0);
 #endif
+/* Struct/SStruct multigrid: the standalone solver and the preconditioner share a schema.
+ */
+HN(NPFMG, "pfmg", "Struct PFMG (interface: struct)", PFMG, HE, 0);
+HN(NSMG, "smg", "Struct SMG (interface: struct)", SMG, HE, 0);
+HN(NSysPFMG, "syspfmg", "SStruct SysPFMG (interface: sstruct)", SysPFMG, HE, 0);
+HN(NSplit, "split", "SStruct Split (interface: sstruct)", Split, HE, 0);
+HN(NSSAMG, "ssamg", "SStruct SSAMG (interface: sstruct)", SSAMG, HE, 0);
 
 static StrArray
 HelpNodeGetKeys(const HelpNode *n)

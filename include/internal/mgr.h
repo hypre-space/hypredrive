@@ -81,6 +81,9 @@ typedef struct MGRFRelaxSlotMeta_struct
 
 struct MGR_args_struct
 {
+   /* max_iter, tolerance and precision lead every method's arguments */
+   HYPRE_Int                  max_iter;
+   HYPRE_Real                 tolerance;
    HYPRE_Precision            precision;
    IntArray                  *dofmap;
    HYPRE_IJVector             vec_nn;
@@ -90,7 +93,7 @@ struct MGR_args_struct
     * hypre borrows them until hypredrv_MGRDestroy and tells a borrowed coarse matrix by
     * its address, so a refresh keeps each copy's address. */
    HYPRE_ParCSRMatrix coarse_schur_copy[MAX_MGR_LEVELS - 1];
-   HYPRE_Real         tolerance, coarse_th, interp_weight, matched_q_weight;
+   HYPRE_Real         coarse_th, interp_weight, matched_q_weight;
    MGRlvl_args        level[MAX_MGR_LEVELS - 1];
    MGRcls_args        coarsest_level;
    HYPRE_Solver       csolver;
@@ -100,7 +103,7 @@ struct MGR_args_struct
    size_t             point_marker_size;
    MPI_Comm           comm;
    HYPRE_Int          non_c_to_f, pmax, interp_sweeps, injection_upcycle;
-   HYPRE_Int          matched_q_sweeps, max_iter, num_levels, relax_type;
+   HYPRE_Int          matched_q_sweeps, num_levels, relax_type;
    HYPRE_Int          print_level, cycle, cycle_smooth_pos, nonglk_max_elmts;
    HYPRE_Int          csolver_type, keep_csolver, num_active_levels;
    HYPRE_Int          keep_frelax[MAX_MGR_LEVELS - 1];
@@ -136,6 +139,9 @@ void hypredrv_MGRCreate(MPI_Comm, MGR_args *, HYPRE_Solver *, const struct Stats
                         int);
 HYPRE_Int hypredrv_MGRSetup(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
                             HYPRE_ParVector);
+/* Without reduction levels, a coarsest solver other than BoomerAMG is applied once,
+ * without hypre's outer MGR iteration. */
+bool      hypredrv_MGRSolveBypassesHypre(const MGR_args *);
 HYPRE_Int hypredrv_MGRSolve(MGR_args *, HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
                             HYPRE_ParVector);
 int  hypredrv_MGRComponentReuseSetupMode(MGR_args *, const struct Stats_struct *, int);

@@ -60,6 +60,14 @@ if(HYPREDRV_ENABLE_TESTING)
             RUN_SERIAL
         )
     endif()
+    # ADS as the solver (no preconditioner section)
+    add_executable_test(graddiv_ads_solver_1proc graddiv 1
+        ARGS -n 9 9 9 -ns 1 -v 1 -i ${CMAKE_CURRENT_SOURCE_DIR}/ads-solver.yml
+        RUN_SERIAL
+    )
+    add_executable_test(graddiv_ads_solver_4proc graddiv 4
+        ARGS -n 9 9 9 -P 2 2 1 -ns 1 -v 1 -i ${CMAKE_CURRENT_SOURCE_DIR}/ads-solver.yml
+    )
 endif()
 
 # Install the graddiv example binary when examples are built

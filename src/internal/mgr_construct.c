@@ -524,7 +524,8 @@ hypredrv_MGRRefreshCoarseSchurCopies(MGR_args *args)
    for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
       if (args->coarse_schur_copy[i] &&
           hypredrv_PrecisionMatrixRefresh(
-             args->comm, hypredrv_IJMatrixParCSR(args->coarse_schur[i].handle),
+             args->comm,
+             hypredrv_IJMatrixParCSR(hypredrv_MatrixSlotIJ(&args->coarse_schur[i])),
              &args->coarse_schur_copy[i], NULL) == PRECISION_REFRESH_FAILED)
          return MGR_FAIL(
             false, ERROR_INVALID_PRECON,
@@ -584,8 +585,9 @@ MGRInstallUserCoarseMatrices(HYPRE_Solver precon, MGR_args *args,
          "MGR coarse_level_type 'user' requires hypre >= 3.1.0 (develop 77)");
 #else
       HYPRE_ParCSRMatrix par =
-         args->coarse_schur ? hypredrv_IJMatrixParCSR(args->coarse_schur[orig].handle)
-                            : NULL;
+         args->coarse_schur
+            ? hypredrv_IJMatrixParCSR(hypredrv_MatrixSlotIJ(&args->coarse_schur[orig]))
+            : NULL;
       if (!par)
          return MGR_FAIL(false, ERROR_INVALID_PRECON,
                          "MGR coarse_level_type 'user' requires an assembled coarse "

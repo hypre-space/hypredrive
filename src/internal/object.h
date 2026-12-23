@@ -14,6 +14,7 @@
 struct hypredrv_struct
 {
    MPI_Comm                comm;
+   hypredrv_Interface      iface; /* of every attachment; fixed while any exists */
    input_args             *iargs;
    IntArray               *dofmap;
    hypredrv_MatrixSlot     mat_A, mat_M;
@@ -37,16 +38,33 @@ struct hypredrv_struct
    bool                    lib_mode, precon_is_setup, stats_printed;
 };
 
+/* `kind` is last, so {slot, handle, owned} initializers select IJ. */
 typedef struct
 {
    hypredrv_VectorSlot *slot;
-   HYPRE_IJVector       handle;
+   HYPRE_Vector         handle;
    bool                 owned;
+   hypredrv_Interface   kind;
 } hypredrv_VectorUpdate;
 
-void     hypredrv_ObjectInstallVectors(hypredrv_t *, int, const hypredrv_VectorUpdate *);
-void     hypredrv_ObjectReplaceMatrix(hypredrv_t *, hypredrv_MatrixSlot *, HYPRE_IJMatrix,
-                                      bool);
+static inline hypredrv_VectorUpdate
+hypredrv_IJUpdate(hypredrv_VectorSlot *slot, HYPRE_IJVector vector, bool owned)
+{
+   return (hypredrv_VectorUpdate){slot, (HYPRE_Vector)vector, owned,
+                                  HYPREDRV_INTERFACE_IJ};
+}
+
+void hypredrv_ObjectInstallVectors(hypredrv_t *, int, const hypredrv_VectorUpdate *);
+void hypredrv_ObjectReplaceMatrix(hypredrv_t *, hypredrv_MatrixSlot *, HYPRE_Matrix, bool,
+                                  hypredrv_Interface);
+static inline void
+hypredrv_ObjectReplaceIJMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
+                               HYPRE_IJMatrix matrix, bool owned)
+{
+   hypredrv_ObjectReplaceMatrix(hypredrv, slot, (HYPRE_Matrix)matrix, owned,
+                                HYPREDRV_INTERFACE_IJ);
+}
+bool     hypredrv_ObjectHasAttachments(const hypredrv_t *);
 uint32_t hypredrv_ObjectCheckInit(void);
 uint32_t hypredrv_ObjectCheckLive(hypredrv_t *);
 void     hypredrv_ObjectInitialize(void);
@@ -63,7 +81,7 @@ uint32_t hypredrv_ObjectApplyStateCorrection(hypredrv_t *, int);
 uint32_t hypredrv_ObjectLinearSystemBuild(hypredrv_t *);
 uint32_t hypredrv_ObjectPreconCreate(hypredrv_t *);
 uint32_t hypredrv_ObjectPreconSetup(hypredrv_t *);
-uint32_t hypredrv_ObjectPreconApply(hypredrv_t *, HYPRE_IJVector, HYPRE_IJVector);
+uint32_t hypredrv_ObjectPreconApply(hypredrv_t *, HYPRE_Vector, HYPRE_Vector);
 uint32_t hypredrv_ObjectPreconDestroy(hypredrv_t *);
 uint32_t hypredrv_ObjectLinearSolverCreate(hypredrv_t *);
 uint32_t hypredrv_ObjectLinearSolverSetup(hypredrv_t *);

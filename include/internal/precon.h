@@ -27,6 +27,7 @@
 #include "internal/schwarz.h"
 #endif
 #include "internal/stats.h"
+#include "internal/structured.h"
 #include "internal/yaml.h"
 
 typedef enum precon_type_enum
@@ -40,8 +41,35 @@ typedef enum precon_type_enum
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
    PRECON_SCHWARZ,
 #endif
+   /* Struct/SStruct multigrid, in hypredrv_StructuredMethod order */
+   PRECON_PFMG,
+   PRECON_SMG,
+   PRECON_SYSPFMG,
+   PRECON_SPLIT,
+   PRECON_SSAMG,
    PRECON_NONE
 } precon_t;
+
+/* The Struct/SStruct method behind a preconditioner method, if any. */
+static inline bool
+hypredrv_PreconStructured(precon_t method, hypredrv_StructuredMethod *structured)
+{
+   if (method < PRECON_PFMG || method > PRECON_SSAMG) return false;
+   if (structured) *structured = (hypredrv_StructuredMethod)(method - PRECON_PFMG);
+   return true;
+}
+
+/* Whether the method runs on handles of `kind`: ParCSR methods on IJ, Struct/SStruct
+ * methods on their own interface, none on any. */
+static inline bool
+hypredrv_PreconRunsOn(precon_t method, hypredrv_Interface kind)
+{
+   hypredrv_StructuredMethod structured = STRUCTURED_PFMG;
+   if (method == PRECON_NONE) return true;
+   return (bool)(hypredrv_PreconStructured(method, &structured)
+                    ? hypredrv_StructuredInterface(structured) == kind
+                    : kind == HYPREDRV_INTERFACE_IJ);
+}
 
 typedef struct PreconOperators_struct
 {
@@ -70,6 +98,7 @@ typedef struct precon_args_struct
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
       Schwarz_args schwarz;
 #endif
+      hypredrv_StructuredArgs structured;
    };
 } precon_args;
 
@@ -98,6 +127,13 @@ typedef struct hypre_Precon_struct
    precon_args                   *args;
    struct Stats_struct           *stats;
    PreconCopies                   copies;
+   /* Struct/SStruct methods: the preconditioning matrix of the last setup. A Krylov
+    * solver hands its own operator to the callbacks, and a Struct/SStruct multigrid
+    * apply would rebind its finest level to it, so both use this one. Borrowed. */
+   HYPRE_Matrix bound;
+   /* AMS and ADS: the operators of creation, to recreate the object. Borrowed: replacing
+    * one destroys the preconditioner. */
+   PreconOperators operators;
 } hypre_Precon;
 
 typedef hypre_Precon *HYPRE_Precon;
@@ -112,23 +148,39 @@ StrIntMapArray hypredrv_PreconGetValidTypeIntMap(void);
 void           hypredrv_PreconSetMethodArgs(precon_t, precon_args *, YAMLnode *);
 bool           hypredrv_PreconSetArgsFromYAML(precon_args *, YAMLnode *);
 void           hypredrv_PreconArgsSetDefaultsForMethod(precon_t, precon_args *);
-void      hypredrv_PreconArgsSetDefaultsForName(precon_t, const char *, precon_args *);
-void      hypredrv_PreconArgsDestroyOwnedConfig(precon_args *);
-void      hypredrv_PreconArgsDestroyRuntimeState(precon_args *);
-void      hypredrv_PreconCreate(MPI_Comm, precon_args *, IntArray *, HYPRE_IJVector,
-                                HYPRE_Precon *, const Stats *, int, const PreconOperators *);
-int       hypredrv_PreconSupportsDevice(const precon_args *, char *, size_t);
-int       hypredrv_PreconValidateSetup(HYPRE_Precon, HYPRE_ParCSRMatrix);
-HYPRE_Int hypredrv_PreconKrylovSetup(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
-                                     HYPRE_ParVector);
-HYPRE_Int hypredrv_PreconKrylovSolve(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
-                                     HYPRE_ParVector);
+void hypredrv_PreconArgsSetDefaultsForName(precon_t, const char *, precon_args *);
+void hypredrv_PreconArgsDestroyOwnedConfig(precon_args *);
+void hypredrv_PreconArgsDestroyRuntimeState(precon_args *);
+void hypredrv_PreconCreate(MPI_Comm, precon_args *, IntArray *, HYPRE_IJVector,
+                           HYPRE_Precon *, const Stats *, int, const PreconOperators *);
+int  hypredrv_PreconSupportsDevice(const precon_args *, char *, size_t);
+/* Collective preflight of a setup. `matrix` is the operand hypre receives: the
+ * ParCSR object of an IJ matrix, or a Struct/SStruct matrix itself. */
+int hypredrv_PreconValidateSetup(HYPRE_Precon, HYPRE_Matrix matrix);
+/* Krylov callbacks; operands as for hypredrv_PreconValidateSetup. */
+HYPRE_Int hypredrv_PreconKrylovSetup(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
+                                     HYPRE_Vector);
+HYPRE_Int hypredrv_PreconKrylovSolve(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
+                                     HYPRE_Vector);
 /* Setup callback of a reused preconditioner: hypre's solves read the operator they are
  * handed, so a converted operator must follow the current system's entries. */
-HYPRE_Int hypredrv_PreconKrylovReuse(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
-                                     HYPRE_ParVector);
-void      hypredrv_PreconSetup(HYPRE_Precon, HYPRE_IJMatrix);
-void hypredrv_PreconApply(HYPRE_Precon, HYPRE_IJMatrix, HYPRE_IJVector, HYPRE_IJVector);
+HYPRE_Int hypredrv_PreconKrylovReuse(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
+                                     HYPRE_Vector);
+/* Standalone setup and application on attached handles (IJ for ParCSR methods).
+ * A Struct/SStruct setup reads the layouts of b and x; an application starts from a
+ * zero x. */
+void hypredrv_PreconSetup(HYPRE_Precon, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x);
+void hypredrv_PreconApply(HYPRE_Precon, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x);
 void hypredrv_PreconDestroy(HYPRE_Precon *, const Stats *, int);
+
+/* ParCSR methods as standalone solvers (`solver: amg`): a solver's stopping options
+ * (max_iter 100, tolerance 1e-6) before the body, the live tolerance, and the
+ * iteration count of the last solve. */
+bool      hypredrv_PreconRunsAsSolver(precon_t);
+void      hypredrv_PreconArgsSetSolver(precon_t, const char *name, precon_args *,
+                                       YAMLnode *body);
+void      hypredrv_PreconSetTolerance(HYPRE_Precon, HYPRE_Real);
+void      hypredrv_PreconPrepareSolver(HYPRE_Precon);
+HYPRE_Int hypredrv_PreconGetNumIterations(HYPRE_Precon, HYPRE_Int *);
 
 #endif /* PRECON_HEADER */

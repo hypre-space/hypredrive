@@ -501,8 +501,6 @@ if(_hypredrv_gpu_enabled)
 endif()
 
 set(HYPREDRV_GPU_DISABLED_TESTS
-    hypredrive_test_ex1_jacobi
-    hypredrive_test_ex1_gs
     convdif_test_air_1proc
     convdif_test_swirl_1proc
     convdif_test_4proc
@@ -831,8 +829,9 @@ endfunction()
 
 # Function for adding tests for standalone executable drivers
 function(add_executable_test test_name target num_procs)
+    # FIXED_SIZE keeps the -n arguments as written on GPU builds.
     cmake_parse_arguments(EXEC_TEST
-        "RUN_SERIAL"
+        "RUN_SERIAL;FIXED_SIZE"
         "FAIL_REGULAR_EXPRESSION;WORKING_DIRECTORY"
         "ARGS;REQUIRE_CONTAINS;REQUIRE_PATHS"
         ${ARGN}
@@ -856,7 +855,10 @@ function(add_executable_test test_name target num_procs)
             -DMPI_PREFLAGS=${MPIEXEC_PREFLAGS}
             -DMPI_POSTFLAGS=${MPIEXEC_POSTFLAGS}
     )
-    if(EXEC_TEST_ARGS)
+    if(EXEC_TEST_ARGS AND EXEC_TEST_FIXED_SIZE)
+        string(JOIN "|" _driver_args ${EXEC_TEST_ARGS})
+        list(APPEND _driver_command "-DTARGET_ARGS:STRING=${_driver_args}")
+    elseif(EXEC_TEST_ARGS)
         hypredrv_scale_problem_size_args(_scaled_exec_test_args ${EXEC_TEST_ARGS})
         string(JOIN "|" _driver_args ${_scaled_exec_test_args})
         list(APPEND _driver_command "-DTARGET_ARGS:STRING=${_driver_args}")
@@ -1089,6 +1091,8 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
         set(_hypredrv_base_examples
             "ex1_jacobi|1|ex1-jacobi.yml"
             "ex1_gs|1|ex1-gs.yml"
+            "ex1_amg_solver|1|ex1-amg-solver.yml"
+            "ex1_ilu_solver|1|ex1-ilu-solver.yml"
             "ex1a_1proc|1|ex1a.yml"
             "ex1_preset|1|ex1-preset.yml"
             "ex2_4proc|4|ex2.yml"
@@ -1271,6 +1275,7 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
         endif()
         if (HYPREDRV_HAVE_HYPRE_23300_DEV0)
             add_hypredrive_test(ex5_1proc 1 ex5.yml)
+            add_hypredrive_test(ex5_mgr_solver_1proc 1 ex5-solver.yml)
         endif()
         if (HYPREDRV_ENABLE_EIGSPEC)
             # Keep output in the wrapper's private work directory. data/ is an input link.
@@ -1643,6 +1648,24 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
             ARGS "${_cli_config}" "--args" "solver:pcg:max_iter" "5"
             REQUIRE_CONTAINS "max_iter: 5"
         )
+
+        # Preconditioner presets, several configurations, and rejected options.
+        add_executable_test(hypredrive_cli_extra_preset hypredrive-cli 1
+            ARGS "-p" "poisson" "${_cli_config}" "--prec-preset" "elasticity_2d"
+            REQUIRE_CONTAINS "HYPRE execution policy:"
+        )
+        add_executable_test(hypredrive_cli_extra_cases hypredrive-cli 1
+            ARGS "${_cli_config}" "-a" "--solver:pcg:max_iter" "5" "${_cli_config}" "-i"
+            REQUIRE_CONTAINS "hypredrive case 1/2" "hypredrive case 2/2"
+        )
+        foreach(_case "preset_value;${_cli_config};-p" "unknown;${_cli_config};--bogus;--bogus2"
+                "no_config;--info")
+            list(POP_FRONT _case _name)
+            add_executable_test(hypredrive_cli_rejects_${_name} hypredrive-cli 1
+                ARGS ${_case} FAIL_REGULAR_EXPRESSION "^$")
+            set_tests_properties(hypredrive_cli_rejects_${_name} PROPERTIES
+                PASS_REGULAR_EXPRESSION "unknown or incomplete option|[Uu]sage")
+        endforeach()
 
         # Library calls return errors; the CLI turns them into an error report
         # and a failing exit through HYPREDRV_SAFE_CALL.

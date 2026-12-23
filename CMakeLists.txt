@@ -168,6 +168,12 @@ configure_file(
     "${CMAKE_CURRENT_BINARY_DIR}/HYPREDRV_config.h"
 )
 
+# A mixed-precision HYPRE (seen up to 3.2.1) does not install this header, which its
+# HYPRE_struct_mv.h includes. It only declares GPU helpers that hypredrive does not
+# call, so an empty one serves; HYPRE's own is found first when it is there.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_hypre_struct_mv_mup.hpp"
+    "/* Stand-in for a header missing from HYPRE's installation. */\n")
+
 # Include the generated config header
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 
@@ -187,12 +193,14 @@ set(SOURCE_FILES
     src/internal/linsys.c
     src/internal/linsys_print.c
     src/internal/cheby.c
+    src/internal/algebra.c
     src/internal/amg.c
     src/internal/ams.c
     src/internal/ads.c
     src/internal/fsai.c
     src/internal/ilu.c
     src/internal/schwarz.c
+    src/internal/structured.c
     src/internal/mgr_config.c
     src/internal/mgr_wrappers.c
     src/internal/mgr_reuse.c
@@ -568,6 +576,9 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/HYPREDRV_Docs.cmake)
 # the shared runtime environment from hypredrv_append_test_environment.
 if(HYPREDRV_ENABLE_CPP)
     enable_language(CXX)
+    # The C++ interface includes <mpi.h>. With a plain C++ compiler (for example when
+    # CC is an MPI wrapper but CXX is not) only FindMPI knows the include path.
+    find_package(MPI COMPONENTS C CXX REQUIRED)
     add_subdirectory(interfaces/cpp)
 endif()
 

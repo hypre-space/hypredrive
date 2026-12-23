@@ -14,8 +14,8 @@ hypredrive_lsseq_LDADD = libHYPREDRV_internal.la
 noinst_LTLIBRARIES = libHYPREDRV_internal.la
 lib_LTLIBRARIES = libHYPREDRV.la
 libHYPREDRV_internal_la_SOURCES = src/internal/error.c src/internal/eigspec.c src/internal/info.c src/internal/stats.c src/internal/utils.c src/internal/containers.c src/internal/yaml.c\
-                         src/internal/field.c src/internal/vector_tags.c src/internal/vector.c src/internal/matrix.c src/internal/linsys.c src/internal/linsys_print.c src/internal/cheby.c src/internal/amg.c\
-                         src/internal/ams.c src/internal/ads.c src/internal/fsai.c src/internal/ilu.c src/internal/schwarz.c src/internal/mgr_config.c src/internal/mgr_wrappers.c src/internal/mgr_reuse.c src/internal/mgr_construct.c src/internal/precon.c src/internal/precision.c \
+                         src/internal/field.c src/internal/vector_tags.c src/internal/vector.c src/internal/matrix.c src/internal/linsys.c src/internal/linsys_print.c src/internal/cheby.c src/internal/algebra.c src/internal/amg.c\
+                         src/internal/ams.c src/internal/ads.c src/internal/fsai.c src/internal/ilu.c src/internal/schwarz.c src/internal/structured.c src/internal/mgr_config.c src/internal/mgr_wrappers.c src/internal/mgr_reuse.c src/internal/mgr_construct.c src/internal/precon.c src/internal/precision.c \
 			 src/internal/precon_reuse.c src/internal/presets.c \
 			 src/internal/direct.c src/internal/dsuperlu.c src/internal/mumps.c \
 			 src/internal/solver.c src/internal/args.c src/internal/comp.c src/internal/lsseq.c src/internal/scaling.c src/internal/object.c \
@@ -34,8 +34,8 @@ libHYPREDRV_la_LDFLAGS = -version-info $(HYPREDRV_ABI_VERSION):0:0 \
 
 include_HEADERS = include/HYPREDRV.h include/HYPREDRV_utils.h
 nodist_include_HEADERS = HYPREDRV_config.h
-INTERNAL_HEADER_FILES = include/internal/amg.h include/internal/args.h \
-			include/internal/bridge_row_bounds.h \
+INTERNAL_HEADER_FILES = include/internal/algebra.h include/internal/amg.h include/internal/args.h \
+			include/internal/bridge_interface.h include/internal/bridge_row_bounds.h \
 			include/internal/ads.h include/internal/ams.h \
 			include/internal/cheby.h \
 			include/internal/compatibility.h include/internal/comp.h \
@@ -52,6 +52,7 @@ INTERNAL_HEADER_FILES = include/internal/amg.h include/internal/args.h \
 			include/internal/precon_reuse.h include/internal/presets.h \
 			include/internal/scaling.h include/internal/schwarz.h \
 			include/internal/slots.h include/internal/solver.h include/internal/stats.h \
+			include/internal/structured.h \
 			include/internal/utils.h include/internal/yaml.h
 noinst_HEADERS = src/internal/vector_tags.h src/internal/object.h src/internal/logging.h $(INTERNAL_HEADER_FILES)
 ACLOCAL_AMFLAGS = -I m4

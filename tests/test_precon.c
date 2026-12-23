@@ -640,7 +640,52 @@ test_precon_reuse_yaml_validation_errors(void)
       {"reuse:\n  enabled: yes\n  type: adaptive\n  adaptive:\n    components:\n      - "
        "history:\n          source: linear_solves\n          typo_key: 1\n",
        ERROR_INVALID_KEY},
+      {"reuse:\n  enabled: no\n  type: always\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: always\n  frequency: 2\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: always\n  linear_system_ids: [0]\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  frequency: 2\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  linear_system_ids: [0]\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  per_timestep: on\n", ERROR_INVALID_VAL},
+      {"reuse:\n  linear_system_ids: [0]\n  per_timestep: on\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: static\n  adaptive:\n    positive_floor: 1.0\n",
+       ERROR_INVALID_VAL},
+      {"reuse:\n  type: sometimes\n", ERROR_INVALID_VAL},
+      {"reuse:\n  linear_system_ids: [a, b]\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  guards:\n    rebuild_on_new_level: junk\n",
+       ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  guards:\n    rebuild_on_new_level:\n      - 0\n"
+       "      - 99\n",
+       ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  guards:\n    max_iteration_ratio: 0.0\n",
+       ERROR_INVALID_VAL},
    };
+   hypredrv_PreconReuseSetArgsFromYAML(NULL, NULL);
+
+   /* Accepted forms next to the rejected ones. */
+   static const char *valid[] = {
+      "reuse:\n  type: always\n",
+      "reuse:\n  type: adaptive\n  guards:\n    rebuild_on_new_level: [0, 1]\n",
+      "reuse:\n  type: adaptive\n  guards:\n    rebuild_on_new_level:\n      - 0\n"
+      "      - level: 1\n    max_iteration_ratio: -1.0\n",
+      "reuse:\n  type: adaptive\n  adaptive:\n    components:\n      - mean: rms\n"
+      "        transform: raw\n",
+      "reuse:\n  enabled: no\n  frequency: 3\n"};
+   for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++)
+   {
+      PreconReuse_args args;
+      parse_reuse_yaml(valid[i], &args, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      if (i == 0) ASSERT_EQ(args.linear_system_ids->data[0], 0);
+      if (i == 1 || i == 2) ASSERT_EQ(args.guards.rebuild_on_new_level->size, 2);
+      if (i == 3)
+      {
+         ASSERT_EQ(args.adaptive.components[0].mean.kind, PRECON_REUSE_MEAN_RMS);
+         ASSERT_EQ(args.adaptive.components[0].transform.kind,
+                   PRECON_REUSE_TRANSFORM_RAW);
+      }
+      if (i == 4) ASSERT_EQ(args.frequency, 0);
+      hypredrv_PreconReuseDestroyArgs(&args);
+   }
 
    for (size_t i = 0; i < sizeof(err_cases) / sizeof(err_cases[0]); i++)
    {
@@ -1289,9 +1334,9 @@ test_precon_create_setup_destroy_errors_and_none(void)
    hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
    ASSERT_NOT_NULL(precon);
    ASSERT_NULL(precon->main);
-   hypredrv_PreconSetup(precon, NULL);
+   hypredrv_PreconSetup(precon, NULL, NULL, NULL);
    hypredrv_PreconApply(precon, NULL, NULL, NULL);
-   hypredrv_PreconApply(precon, mat, b, x);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
    ASSERT_EQ(hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, NULL, NULL, NULL), 0);
    ASSERT_EQ(hypredrv_PreconKrylovSolve((HYPRE_Solver)precon, NULL, NULL, NULL), 0);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -1300,7 +1345,7 @@ test_precon_create_setup_destroy_errors_and_none(void)
 
    /* PreconSetup NULL precon and NULL A */
    hypredrv_ErrorCodeResetAll();
-   hypredrv_PreconSetup(NULL, mat);
+   hypredrv_PreconSetup(NULL, (HYPRE_Matrix)mat, NULL, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
 
    hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
@@ -1308,7 +1353,7 @@ test_precon_create_setup_destroy_errors_and_none(void)
    hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
    ASSERT_NOT_NULL(precon);
    hypredrv_ErrorCodeResetAll();
-   hypredrv_PreconSetup(precon, NULL);
+   hypredrv_PreconSetup(precon, NULL, NULL, NULL);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
    hypredrv_PreconDestroy(&precon, NULL, 0);
 
@@ -1344,9 +1389,10 @@ test_precon_lifecycles_core_methods(void)
       hypredrv_ErrorCodeResetAll();
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
       ASSERT_NOT_NULL(precon);
-      hypredrv_PreconSetup(precon, mat1);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat1, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_PreconApply(precon, mat1, b1, x1);
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat1, (HYPRE_Vector)b1,
+                           (HYPRE_Vector)x1);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       ASSERT_NULL(precon);
@@ -1384,8 +1430,9 @@ test_precon_lifecycles_core_methods(void)
 
       HYPRE_IJVector x2 = precon_test_ij_vector_2(0.0, 0.0);
       hypredrv_ErrorCodeResetAll();
-      hypredrv_PreconSetup(precon, mat2);
-      hypredrv_PreconApply(precon, mat2, b2, x2);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat2, NULL, NULL);
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat2, (HYPRE_Vector)b2,
+                           (HYPRE_Vector)x2);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       HYPRE_BigInt  indices[2] = {0, 1};
       HYPRE_Complex values[2]  = {0.0, 0.0};
@@ -1749,7 +1796,8 @@ test_ams_ads_args_lifecycles_and_operator_checks(void)
          hypredrv_PreconCreate(MPI_COMM_SELF, &args, NULL, NULL, &precon, NULL, 0, &ops);
          ASSERT_NOT_NULL(precon);
          ASSERT_EQ(precon->args->method, methods[m]);
-         ASSERT_EQ(hypredrv_PreconValidateSetup(precon, native_G), missing == -1);
+         ASSERT_EQ(hypredrv_PreconValidateSetup(precon, (HYPRE_Matrix)native_G),
+                   missing == -1);
          if (missing >= 0)
          {
             ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_MISSING_PRECON);
@@ -2331,8 +2379,9 @@ precon_test_apply_scaled_frelax(int scaled, HYPRE_Complex x[4])
    HYPRE_Precon precon = NULL;
    hypredrv_ErrorCodeResetAll();
    hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap, NULL, &precon, NULL, 0, NULL);
-   hypredrv_PreconSetup(precon, mat);
-   hypredrv_PreconApply(precon, mat, vec[0], vec[1]);
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)vec[0],
+                        (HYPRE_Vector)vec[1]);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_EQ(HYPRE_IJVectorGetValues(vec[1], 4, rows, x), 0);
 
@@ -2361,8 +2410,8 @@ test_mgr_scaled_frelax_and_minimal_apply(void)
       HYPRE_IJMatrix mat = create_test_ijmatrix_1x1(1.0);
       HYPRE_IJVector b   = create_test_ijvector_1x1(1.0);
       HYPRE_IJVector x   = create_test_ijvector_1x1(0.0);
-      hypredrv_PreconSetup(precon, mat);
-      hypredrv_PreconApply(precon, mat, b, x);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       HYPRE_IJVectorDestroy(x);
@@ -2471,8 +2520,8 @@ test_mgr_scaled_frelax_and_minimal_apply(void)
       hypredrv_ErrorCodeResetAll();
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap, NULL, &precon, NULL, 0, NULL);
       HYPRE_IJMatrix mat = precon_test_ij_matrix_4x4();
-      hypredrv_PreconSetup(precon, mat);
-      hypredrv_PreconSetup(precon, mat);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       HYPRE_IJMatrixDestroy(mat);
@@ -2499,6 +2548,140 @@ precon_test_intarray_plain_data_only(int n, const int *vals)
    IntArray *a = hypredrv_IntArrayCreate((size_t)n);
    memcpy(a->data, vals, (size_t)n * sizeof(int));
    return a;
+}
+
+/* One reduction level whose settings satisfy the refined-interpolation, injection
+ * and matched-coupling requirements. */
+static void
+mgr_feature_args(MGR_args *mgr, IntArray *dofmap)
+{
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, mgr);
+   mgr->num_levels                                       = 2;
+   mgr->level[0].f_dofs.size                             = 1;
+   mgr->level[0].f_dofs.data[0]                          = 0;
+   mgr->level[0].prolongation_type                       = 2;
+   mgr->level[0].restriction_type                        = 0;
+   mgr->level[0].coarse_level_type                       = 0;
+   mgr->level[0].f_relaxation.type                       = 2;
+   mgr->level[0].f_relaxation.num_sweeps                 = 1;
+   mgr->level[0].f_relaxation.symmetric_diagonal_scaling = 1;
+   mgr->level[0].f_relaxation.amg.max_iter               = 1;
+   mgr->level[0].f_relaxation.amg.tolerance              = 0.0;
+   mgr->level[0].g_relaxation.type                       = -1;
+   hypredrv_MGRSetDofmap(mgr, dofmap);
+}
+
+/* Settings that no hypre build accepts, and settings that need a feature this
+ * hypre may lack: both must be reported, never ignored. */
+static void
+test_mgr_feature_requirements(void)
+{
+   IntArray *dofmap = NULL;
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, (int[]){0, 1}, &dofmap);
+   for (int c = 0; c < 26; c++)
+   {
+      MGR_args mgr;
+      mgr_feature_args(&mgr, dofmap);
+      MGRlvl_args       *lv = &mgr.level[0];
+      MGRComponent_args *fr = &lv->f_relaxation;
+      if (c < 11) lv->matched_f_backsolve = 1;
+      else if (c < 16) lv->matched_q = 1;
+      else if (c < 21) mgr.interp_sweeps = 1;
+      else if (c < 24) mgr.injection_upcycle = 1;
+      if (c >= 11 && c < 16) fr->type = 7;
+      switch (c)
+      {
+         case 0:
+            fr->type = 7;
+            break;
+         case 1:
+            fr->num_sweeps = 2;
+            break;
+         case 2:
+            fr->symmetric_diagonal_scaling = 0;
+            break;
+         case 3:
+            fr->amg.max_iter = 2;
+            break;
+         case 4:
+            fr->amg.tolerance = 0.1;
+            break;
+         case 5:
+            lv->g_relaxation.type = 7;
+            break;
+         case 6:
+            lv->g_relaxation.use_krylov = 1;
+            break;
+         case 7:
+            lv->restriction_type = 1;
+            break;
+         case 8:
+            lv->coarse_level_type = 1;
+            break;
+         case 9:
+            lv->prolongation_type = 0;
+            break;
+         case 10:
+            fr->reuse.present = 1;
+            break;
+         case 11:
+            fr->type = 2;
+            break;
+         case 12:
+            fr->num_sweeps = 2;
+            break;
+         case 13:
+            lv->g_relaxation.type = 7;
+            break;
+         case 14:
+            lv->restriction_type = 1;
+            break;
+         case 15:
+            mgr.pmax = 0;
+            break;
+         case 16:
+            lv->prolongation_type = 12;
+            break;
+         case 17:
+            lv->prolongation_type = 14;
+            break;
+         case 18:
+            lv->restriction_type = 1;
+            break;
+         case 19:
+            mgr.pmax = 0;
+            break;
+         case 20:
+            lv->prolongation_type = 15;
+            break;
+         case 21:
+            fr->num_sweeps = 0;
+            break;
+         case 22:
+            fr->type = -1;
+            break;
+         case 23:
+            lv->restriction_type = 1;
+            break;
+         case 24:
+            mgr.interp_sweeps = -1;
+            break;
+         case 25:
+            lv->matched_f_backsolve = 3;
+            break;
+         default:
+            break;
+      }
+      HYPRE_Solver precon = NULL;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_MGRCreate(MPI_COMM_SELF, &mgr, &precon, NULL, 0);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_NULL(precon);
+      hypredrv_MGRDestroyCachedSolvers(&mgr, 1);
+      free(mgr.point_marker_data);
+   }
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_IntArrayDestroy(&dofmap);
 }
 
 static void
@@ -2957,14 +3140,14 @@ test_mgr_coarsest_level_and_yaml_edges(void)
       HYPRE_Precon precon = NULL;
 
       precon_test_configure_compacted_coarse_mgr(&args, 6);
-      slots[1].handle = assembled;
+      slots[1].handle = (HYPRE_Matrix)assembled;
       hypredrv_ErrorCodeResetAll();
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap3, NULL, &precon, NULL, 0, &ops);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
 
       precon_test_configure_compacted_coarse_mgr(&args, 6);
-      slots[1].handle = unassembled;
+      slots[1].handle = (HYPRE_Matrix)unassembled;
       hypredrv_ErrorCodeResetAll();
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap3, NULL, &precon, NULL, 0, &ops);
       ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
@@ -3214,7 +3397,7 @@ test_mgr_nested_solvers_and_destroy_variants(void)
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dm4, NULL, &precon, NULL, 0, NULL);
       ASSERT_NOT_NULL(args.mgr.frelax[1]);
       HYPRE_IJMatrix mat4 = precon_test_ij_matrix_4x4();
-      hypredrv_PreconSetup(precon, mat4);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat4, NULL, NULL);
       hypredrv_PreconDestroy(&precon, NULL, 0);
       ASSERT_NULL(args.mgr.frelax[1]);
       HYPRE_IJMatrixDestroy(mat4);
@@ -3258,7 +3441,7 @@ test_mgr_nested_solvers_and_destroy_variants(void)
          HYPRE_Precon precon = NULL;
          hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap3, NULL, &precon, NULL, 0,
                                NULL);
-         hypredrv_PreconSetup(precon, mat1);
+         hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat1, NULL, NULL);
          ASSERT_FALSE(hypredrv_ErrorCodeActive());
          hypredrv_PreconDestroy(&precon, NULL, 0);
       }
@@ -3285,7 +3468,7 @@ test_mgr_nested_solvers_and_destroy_variants(void)
       HYPRE_Precon precon = NULL;
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dm4, NULL, &precon, NULL, 0, NULL);
       HYPRE_IJMatrix mat4 = precon_test_ij_matrix_4x4();
-      hypredrv_PreconSetup(precon, mat4);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat4, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       HYPRE_IJMatrixDestroy(mat4);
@@ -3328,7 +3511,7 @@ test_mgr_nested_solvers_and_destroy_variants(void)
       hypredrv_ErrorCodeResetAll();
       hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dm, NULL, &precon, NULL, 0, NULL);
       HYPRE_IJMatrix mat = precon_test_ij_matrix_diag(n, 1.0);
-      hypredrv_PreconSetup(precon, mat);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypredrv_PreconDestroy(&precon, NULL, 0);
       HYPRE_IJMatrixDestroy(mat);
@@ -3534,11 +3717,11 @@ test_mgr_component_reuse_refresh_and_failed_setup(void)
       HYPRE_IJMatrix A      = precon_test_ij_matrix_4x4();
       HYPRE_Precon   precon = NULL;
       hypredrv_PreconCreate(MPI_COMM_SELF, &args, dofmap, NULL, &precon, NULL, 0, NULL);
-      hypredrv_PreconSetup(precon, A);
-      hypredrv_PreconSetup(precon, A);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)A, NULL, NULL);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)A, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       hypre_error_w_msg(HYPRE_ERROR_GENERIC, "Injected repeated MGR setup failure");
-      hypredrv_PreconSetup(precon, A);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)A, NULL, NULL);
       ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_HYPRE_INTERNAL);
       hypredrv_ErrorStateReset();
       HYPRE_ClearAllErrors();
@@ -4198,9 +4381,9 @@ test_PreconApply_single_precision_standalone(void)
    }
 
    hypredrv_ErrorCodeResetAll();
-   hypredrv_PreconSetup(precon, mat);
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
-   hypredrv_PreconApply(precon, mat, b, x);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
    for (HYPRE_Int i = 0; i < n; i++)
@@ -4274,7 +4457,7 @@ test_PreconApply_non_double_ignores_stale_hypre_error(void)
    HYPRE_IJVector  x   = precon_test_ij_vector_constant(n, 0.0);
 
    hypredrv_ErrorCodeResetAll();
-   hypredrv_PreconSetup(precon, mat);
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
 
    /* Two applies: the first also builds the cached work vectors, the second
@@ -4285,7 +4468,7 @@ test_PreconApply_non_double_ignores_stale_hypre_error(void)
       x = precon_test_ij_vector_constant(n, 0.0);
       hypre_error(HYPRE_ERROR_CONV);
       ASSERT_TRUE(HYPRE_GetError() != 0);
-      hypredrv_PreconApply(precon, mat, b, x);
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
       /* hypre's getters report the sticky flag too; clear it before reading. */
       HYPRE_ClearAllErrors();
       precon_test_assert_ij_vector_constant(x, n, 0.5);
@@ -4331,9 +4514,9 @@ test_AMGSetDofFunc_non_double_precision(void)
       hypredrv_ErrorCodeResetAll();
       hypredrv_AMGSetDofFunc(&args.amg, dofmap, precon->main, mat);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_PreconSetup(precon, mat);
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      hypredrv_PreconApply(precon, mat, b, x);
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
       ASSERT_FALSE(hypredrv_ErrorCodeActive());
       precon_test_assert_ij_vector_constant(x, n, 0.5);
 
@@ -4377,10 +4560,9 @@ test_PreconKrylovSetup_keeps_converted_setup_vectors(void)
    for (int setup = 0; setup < 2; setup++)
    {
       hypredrv_ErrorCodeResetAll();
-      ASSERT_EQ(
-         hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_ParCSRMatrix)par_A,
-                                    (HYPRE_ParVector)par_b, (HYPRE_ParVector)par_x),
-         0);
+      ASSERT_EQ(hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                                           (HYPRE_Vector)par_b, (HYPRE_Vector)par_x),
+                0);
       ASSERT_NOT_NULL(precon->copies.A);
       ASSERT_NOT_NULL(precon->copies.setup_b);
       ASSERT_NOT_NULL(precon->copies.setup_x);
@@ -4390,10 +4572,9 @@ test_PreconKrylovSetup_keeps_converted_setup_vectors(void)
       ASSERT_NULL(precon->copies.b);
       ASSERT_NULL(precon->copies.x);
 
-      ASSERT_EQ(
-         hypredrv_PreconKrylovSolve((HYPRE_Solver)precon, (HYPRE_ParCSRMatrix)par_A,
-                                    (HYPRE_ParVector)par_b, (HYPRE_ParVector)par_x),
-         0);
+      ASSERT_EQ(hypredrv_PreconKrylovSolve((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                                           (HYPRE_Vector)par_b, (HYPRE_Vector)par_x),
+                0);
       ASSERT_NOT_NULL(precon->copies.x);
       ASSERT_TRUE(precon->copies.x != precon->copies.setup_x);
       ASSERT_TRUE(precon->copies.b != precon->copies.setup_b);
@@ -4430,8 +4611,8 @@ test_PreconApply_matching_precision_makes_no_copies(void)
    HYPRE_IJVector  x   = precon_test_ij_vector_constant(n, 0.0);
 
    hypredrv_ErrorCodeResetAll();
-   hypredrv_PreconSetup(precon, mat);
-   hypredrv_PreconApply(precon, mat, b, x);
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_NULL(precon->copies.A);
    ASSERT_NULL(precon->copies.b);
@@ -4475,19 +4656,19 @@ test_PreconApply_converts_apply_time_matrix(void)
    ASSERT_EQ(HYPRE_IJMatrixGetObject(mat_A, &par_A), 0);
 
    hypredrv_ErrorCodeResetAll();
-   hypredrv_PreconSetup(precon, mat_M);
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat_M, NULL, NULL);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_NOT_NULL(precon->copies.A);
    ASSERT_PTR_EQ(precon->copies.A_source, par_M);
    ASSERT_NULL(precon->copies.apply_A);
 
    /* Same matrix as the setup: the setup copy serves the apply */
-   hypredrv_PreconApply(precon, mat_M, b, x);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat_M, (HYPRE_Vector)b, (HYPRE_Vector)x);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_NULL(precon->copies.apply_A);
 
    /* Another matrix: converted on first use, then cached */
-   hypredrv_PreconApply(precon, mat_A, b, x);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat_A, (HYPRE_Vector)b, (HYPRE_Vector)x);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_NOT_NULL(precon->copies.apply_A);
    ASSERT_PTR_EQ(precon->copies.apply_A_source, par_A);
@@ -4500,8 +4681,8 @@ test_PreconApply_converts_apply_time_matrix(void)
    void              *par_b = NULL, *par_x = NULL;
    ASSERT_EQ(HYPRE_IJVectorGetObject(b, &par_b), 0);
    ASSERT_EQ(HYPRE_IJVectorGetObject(x, &par_x), 0);
-   ASSERT_EQ(hypredrv_PreconKrylovSolve((HYPRE_Solver)precon, (HYPRE_ParCSRMatrix)par_A,
-                                        (HYPRE_ParVector)par_b, (HYPRE_ParVector)par_x),
+   ASSERT_EQ(hypredrv_PreconKrylovSolve((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                                        (HYPRE_Vector)par_b, (HYPRE_Vector)par_x),
              0);
    ASSERT_PTR_EQ(precon->copies.apply_A, apply_copy);
    ASSERT_PTR_EQ(precon->copies.A_source, par_M);
@@ -4516,7 +4697,7 @@ test_PreconApply_converts_apply_time_matrix(void)
       ASSERT_EQ(HYPRE_IJMatrixSetValues(mat_M, 1, &ncols, &row, &row, &value), 0);
       ASSERT_EQ(HYPRE_IJMatrixAssemble(mat_M), 0);
    }
-   hypredrv_PreconSetup(precon, mat_M);
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat_M, NULL, NULL);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_PTR_EQ(precon->copies.A, setup_copy);
    ASSERT_EQ_DOUBLE((double)((float *)hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(
@@ -4531,7 +4712,7 @@ test_PreconApply_converts_apply_time_matrix(void)
       ASSERT_EQ(HYPRE_IJMatrixSetValues(mat_M, 1, &ncols, &row, &row, &value), 0);
       ASSERT_EQ(HYPRE_IJMatrixAssemble(mat_M), 0);
    }
-   hypredrv_PreconApply(precon, mat_M, b, x);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat_M, (HYPRE_Vector)b, (HYPRE_Vector)x);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_PTR_EQ(precon->copies.A, setup_copy);
    ASSERT_EQ_DOUBLE((double)((float *)hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(
@@ -4539,9 +4720,9 @@ test_PreconApply_converts_apply_time_matrix(void)
                     16.0, 1e-6);
 
    /* The next linear system may change the entries behind the same handle */
-   ASSERT_EQ(hypredrv_PreconKrylovReuse((HYPRE_Solver)precon, (HYPRE_ParCSRMatrix)par_M,
-                                        NULL, NULL),
-             0);
+   ASSERT_EQ(
+      hypredrv_PreconKrylovReuse((HYPRE_Solver)precon, (HYPRE_Matrix)par_M, NULL, NULL),
+      0);
    ASSERT_NULL(precon->copies.apply_A);
    ASSERT_NOT_NULL(precon->copies.A);
 
@@ -4774,7 +4955,7 @@ test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision(void)
 
    precon_test_configure_compacted_coarse_mgr(&args, 6);
    args.mgr.precision = HYPRE_REAL_SINGLE;
-   slots[1].handle    = dense;
+   slots[1].handle    = (HYPRE_Matrix)dense;
    hypredrv_ErrorCodeResetAll();
    hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap, NULL, &precon, NULL, 0, &ops);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
@@ -4782,8 +4963,8 @@ test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision(void)
    HYPRE_ParCSRMatrix first_copy = args.mgr.coarse_schur_copy[1];
    ASSERT_NOT_NULL(first_copy);
 
-   hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_ParCSRMatrix)par_A,
-                              (HYPRE_ParVector)par_b, (HYPRE_ParVector)par_x);
+   hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                              (HYPRE_Vector)par_b, (HYPRE_Vector)par_x);
    HYPRE_ClearAllErrors();
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_PTR_EQ(args.mgr.coarse_schur_copy[1], first_copy);
@@ -4795,9 +4976,8 @@ test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision(void)
    /* The coarse matrix is gone: the native setup does not run, so hypre still
     * holds the vectors of the previous setup and they must survive */
    slots[1].handle = NULL;
-   ASSERT_TRUE(hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_ParCSRMatrix)par_A,
-                                          (HYPRE_ParVector)par_b,
-                                          (HYPRE_ParVector)par_x) != 0);
+   ASSERT_TRUE(hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                                          (HYPRE_Vector)par_b, (HYPRE_Vector)par_x) != 0);
    ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
    ASSERT_PTR_EQ(precon->copies.setup_b, setup_b);
    ASSERT_PTR_EQ(precon->copies.setup_x, setup_x);
@@ -4805,11 +4985,11 @@ test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision(void)
 
    /* Same slot, another sparsity pattern: the copy takes the new contents but
     * keeps its address, which is how hypre recognises it as borrowed */
-   slots[1].handle = sparse;
+   slots[1].handle = (HYPRE_Matrix)sparse;
    hypredrv_ErrorCodeResetAll();
    HYPRE_ClearAllErrors();
-   hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_ParCSRMatrix)par_A,
-                              (HYPRE_ParVector)par_b, (HYPRE_ParVector)par_x);
+   hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                              (HYPRE_Vector)par_b, (HYPRE_Vector)par_x);
    HYPRE_ClearAllErrors();
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_PTR_EQ(args.mgr.coarse_schur_copy[1], first_copy);
@@ -4857,6 +5037,7 @@ main(int argc, char **argv)
    RUN_TEST(test_mgr_frelax_ownership_binding_and_dispatch);
    RUN_TEST(test_mgr_grelax_runtime_and_cleanup);
    RUN_TEST(test_mgr_scaled_frelax_and_minimal_apply);
+   RUN_TEST(test_mgr_feature_requirements);
    RUN_TEST(test_mgr_matched_schur_and_interp_validation);
    RUN_TEST(test_mgr_coarsest_level_and_yaml_edges);
    RUN_TEST(test_mgr_nested_solvers_and_destroy_variants);

@@ -164,8 +164,7 @@ run_log_emit(void *ctx)
          stub.mypid             = 0;
          stub.stats             = NULL;
          stub.runtime_object_id = (c->mode == 1) ? 0 : 7;
-         hypredrv_LogObjectf(3, &stub,
-                             (c->mode == 1) ? "stats NULL" : "obj id fallback");
+         hypredrv_LogObjectf(3, &stub, (c->mode == 1) ? "stats NULL" : "obj id fallback");
       }
    }
    else
