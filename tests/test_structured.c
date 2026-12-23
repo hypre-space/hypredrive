@@ -33,6 +33,8 @@
 #endif
 
 #if HYPREDRV_HAVE_STRUCTURED
+#include "_hypre_sstruct_mv.h"
+#include "_hypre_struct_mv.h"
 #include "test_structured_helpers.h"
 
 static HYPREDRV_t
@@ -1390,6 +1392,302 @@ test_sstruct_layout_checks(void)
    HYPRE_SStructGridDestroy(narrow_grid);
 }
 
+/* Admission and layout checks on Struct objects: missing handles, and objects that
+ * lack a communicator, grid or data. Fields are put back after each check. */
+#define PROBLEM_HAS(call, text)                \
+   do                                          \
+   {                                           \
+      const char *problem_ = (call);           \
+      ASSERT_NOT_NULL(problem_);               \
+      ASSERT_NOT_NULL(strstr(problem_, text)); \
+   } while (0)
+
+static void
+test_algebra_missing_handles(void)
+{
+   TestStructSystem    sys;
+   HYPRE_SStructVector ss;
+   TestSStructSystem   two;
+   test_struct_system_create(8, &sys);
+   test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &two);
+   ss = two.b;
+   ASSERT_STREQ(hypredrv_InterfaceName((hypredrv_Interface)99), "ij");
+   const struct
+   {
+      hypredrv_Interface kind;
+      HYPRE_Matrix       A;
+      HYPRE_Vector       v;
+   } objects[] = {{HYPREDRV_INTERFACE_IJ, (HYPRE_Matrix)sys.A, (HYPRE_Vector)sys.b},
+                  {HYPREDRV_INTERFACE_STRUCT, (HYPRE_Matrix)sys.A, (HYPRE_Vector)sys.b},
+                  {HYPREDRV_INTERFACE_SSTRUCT, (HYPRE_Matrix)two.A, (HYPRE_Vector)ss}};
+   for (size_t i = 0; i < sizeof(objects) / sizeof(objects[0]); i++)
+   {
+      hypredrv_Interface kind = objects[i].kind;
+      HYPRE_Matrix       A    = objects[i].A;
+      HYPRE_Vector       v    = objects[i].v;
+      ASSERT_NULL(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, NULL));
+      ASSERT_NULL(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A));
+      ASSERT_NULL(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_NULL, A));
+      ASSERT_NULL(hypredrv_AlgebraVectorProblem(kind, MPI_COMM_WORLD, NULL));
+      ASSERT_NULL(hypredrv_AlgebraVectorProblem(kind, MPI_COMM_WORLD, v));
+      ASSERT_NULL(hypredrv_AlgebraVectorsMismatch(kind, NULL, v));
+      ASSERT_NULL(hypredrv_AlgebraVectorsMismatch(kind, v, NULL));
+      ASSERT_NULL(hypredrv_AlgebraVectorsMismatch(kind, v, v));
+      ASSERT_NULL(hypredrv_AlgebraMatrixVectorMismatch(kind, NULL, v));
+      ASSERT_NULL(hypredrv_AlgebraMatrixVectorMismatch(kind, A, NULL));
+      ASSERT_NULL(hypredrv_AlgebraMatrixVectorMismatch(kind, A, v));
+      ASSERT_NULL(hypredrv_AlgebraMatricesMismatch(kind, NULL, A));
+      ASSERT_NULL(hypredrv_AlgebraMatricesMismatch(kind, A, NULL));
+      ASSERT_NULL(hypredrv_AlgebraMatricesMismatch(kind, A, A));
+      ASSERT_EQ(hypredrv_AlgebraVectorMemoryLocation(kind, NULL), HYPRE_MEMORY_UNDEFINED);
+      ASSERT_EQ(hypredrv_AlgebraMatrixMemoryLocation(kind, NULL), HYPRE_MEMORY_UNDEFINED);
+      ASSERT_EQ(hypredrv_AlgebraVectorCopy(kind, v, v), 0);
+      hypredrv_AlgebraVectorDestroy(kind, NULL);
+      hypredrv_AlgebraMatrixDestroy(kind, NULL);
+   }
+
+   /* The Struct/SStruct operations refuse IJ handles. */
+   HYPRE_Vector created = (HYPRE_Vector)sys.b;
+   ASSERT_NE(
+      hypredrv_AlgebraVectorCreateLike(HYPREDRV_INTERFACE_IJ, objects[0].v, &created), 0);
+   ASSERT_NULL(created);
+   ASSERT_NE(hypredrv_AlgebraVectorFill(HYPREDRV_INTERFACE_IJ, objects[0].v, 1.0), 0);
+   ASSERT_NE(hypredrv_AlgebraVectorCopy(HYPREDRV_INTERFACE_IJ, objects[0].v,
+                                        (HYPRE_Vector)sys.x),
+             0);
+
+   double norm = 0.0;
+   hypredrv_ErrorStateReset();
+   hypredrv_AlgebraVectorNormL2(HYPREDRV_INTERFACE_STRUCT, NULL, &norm);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_HYPRE_INTERNAL);
+   ASSERT_EQ_DOUBLE(norm, -1.0, 0.0);
+   hypredrv_ErrorStateReset();
+   test_sstruct_system_destroy(&two);
+   test_struct_system_destroy(&sys);
+}
+
+/* Calls that need an IJ system say so on a Struct object. */
+static void
+test_struct_rejects_ij_calls(void)
+{
+   HYPREDRV_t     obj  = structured_create(YAML_STRUCT("solver:\n  pfmg:\n"));
+   HYPRE_Complex *data = NULL, value = 0.0;
+   HYPRE_BigInt   length = 0;
+   double         norm   = 0.0;
+#define NEEDS_IJ(call)                            \
+   do                                             \
+   {                                              \
+      ASSERT_TRUE((call) & ERROR_UNEXPECTED_VAL); \
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());    \
+   } while (0)
+   NEEDS_IJ(HYPREDRV_StateVectorSet(obj, 0, NULL));
+   NEEDS_IJ(HYPREDRV_StateVectorGetValues(obj, 0, &data));
+   NEEDS_IJ(HYPREDRV_StateVectorCopy(obj, 0, 0));
+   NEEDS_IJ(HYPREDRV_StateVectorUpdateAll(obj));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, NULL));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, NULL));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetCoordinates(obj, NULL, NULL, NULL));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 1, 1));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, 1, 1));
+   NEEDS_IJ(HYPREDRV_LinearSystemReadDofmap(obj));
+   NEEDS_IJ(HYPREDRV_LinearSystemPrintDofmap(obj, "unused"));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, &value));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetNullSpace(obj, 1, 1, &value));
+   NEEDS_IJ(HYPREDRV_LinearSystemCopySolutionValues(obj, 1, &value));
+   NEEDS_IJ(HYPREDRV_LinearSystemGetSolutionLength(obj, &length));
+#undef NEEDS_IJ
+   /* No solution is installed yet, and only the L2 norm exists for one. */
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L2", &norm));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L1", &norm));
+   structured_destroy(&obj);
+}
+
+static void
+test_struct_object_checks(void)
+{
+   const hypredrv_Interface kind = HYPREDRV_INTERFACE_STRUCT;
+   TestStructSystem         sys, same, other;
+   test_struct_system_create(8, &sys);
+   test_struct_system_create(8, &same);
+   test_struct_system_create(12, &other);
+   HYPRE_Matrix        A = (HYPRE_Matrix)sys.A;
+   HYPRE_Vector        v = (HYPRE_Vector)sys.b;
+   hypre_StructMatrix *M = sys.A;
+   hypre_StructVector *b = sys.b;
+
+   /* Equal boxes in separate grid objects match; other extents do not. */
+   ASSERT_NULL(hypredrv_AlgebraMatricesMismatch(kind, A, (HYPRE_Matrix)same.A));
+   ASSERT_NULL(hypredrv_AlgebraVectorsMismatch(kind, v, (HYPRE_Vector)same.b));
+   PROBLEM_HAS(hypredrv_AlgebraMatricesMismatch(kind, A, (HYPRE_Matrix)other.A),
+               "different grids");
+   PROBLEM_HAS(hypredrv_AlgebraMatrixVectorMismatch(kind, A, (HYPRE_Vector)other.b),
+               "different grids");
+
+   hypre_StructGrid *grid           = hypre_StructMatrixGrid(M);
+   HYPRE_BigInt      rows           = hypre_StructGridGlobalSize(grid);
+   hypre_StructGridGlobalSize(grid) = rows + 1;
+   PROBLEM_HAS(hypredrv_AlgebraMatricesMismatch(kind, A, (HYPRE_Matrix)same.A),
+               "different grids");
+   hypre_StructGridGlobalSize(grid)                = rows;
+   hypre_IndexD(hypre_StructGridPeriodic(grid), 0) = 8;
+   PROBLEM_HAS(hypredrv_AlgebraMatricesMismatch(kind, A, (HYPRE_Matrix)same.A),
+               "different grids");
+   hypre_IndexD(hypre_StructGridPeriodic(grid), 0) = 0;
+
+   MPI_Comm comm             = hypre_StructMatrixComm(M);
+   hypre_StructMatrixComm(M) = MPI_COMM_NULL;
+   PROBLEM_HAS(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A), "communicator");
+   hypre_StructMatrixComm(M) = comm;
+   hypre_StructMatrixGrid(M) = NULL;
+   PROBLEM_HAS(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A), "no grid");
+   PROBLEM_HAS(hypredrv_AlgebraMatricesMismatch(kind, A, (HYPRE_Matrix)same.A),
+               "different grids");
+   PROBLEM_HAS(hypredrv_AlgebraMatricesMismatch(kind, (HYPRE_Matrix)same.A, A),
+               "different grids");
+   hypre_StructMatrixGrid(M) = grid;
+   for (int d = 0; d < 2; d++)
+   {
+      /* A coarse range or domain grid makes the operator rectangular. */
+      HYPRE_Int *stride =
+         d ? hypre_StructMatrixDomStride(M) : hypre_StructMatrixRanStride(M);
+      HYPRE_Int saved = stride[0];
+      stride[0]       = 2;
+      PROBLEM_HAS(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A), "square");
+      stride[0] = saved;
+   }
+   ASSERT_NULL(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A));
+
+   comm                      = hypre_StructVectorComm(b);
+   hypre_StructVectorComm(b) = MPI_COMM_NULL;
+   PROBLEM_HAS(hypredrv_AlgebraVectorProblem(kind, MPI_COMM_WORLD, v), "communicator");
+   hypre_StructVectorComm(b) = comm;
+   grid                      = hypre_StructVectorGrid(b);
+   hypre_StructVectorGrid(b) = NULL;
+   PROBLEM_HAS(hypredrv_AlgebraVectorProblem(kind, MPI_COMM_WORLD, v), "no grid");
+   hypre_StructVectorGrid(b) = grid;
+   HYPRE_Complex *data       = hypre_StructVectorData(b);
+   hypre_StructVectorData(b) = NULL;
+   PROBLEM_HAS(hypredrv_AlgebraVectorProblem(kind, MPI_COMM_WORLD, v), "initialized");
+   hypre_StructVectorData(b) = data;
+   ASSERT_NULL(hypredrv_AlgebraVectorProblem(kind, MPI_COMM_WORLD, v));
+
+   /* Owned Struct matrices are released through the same entry point as IJ ones. */
+   hypre_StructMatrix *extra = hypre_StructMatrixRef(M);
+   hypredrv_AlgebraMatrixDestroy(kind, (HYPRE_Matrix)extra);
+   test_struct_system_destroy(&other);
+   test_struct_system_destroy(&same);
+   test_struct_system_destroy(&sys);
+}
+
+static void
+test_sstruct_object_checks(void)
+{
+   const hypredrv_Interface kind = HYPREDRV_INTERFACE_SSTRUCT;
+   TestSStructSystem        two, same, coupled;
+   test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &two);
+   test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &same);
+   test_sstruct_coupled_create(8, &coupled);
+   HYPRE_Matrix         A = (HYPRE_Matrix)two.A, C = (HYPRE_Matrix)coupled.A;
+   HYPRE_Vector         v = (HYPRE_Vector)two.b, w = (HYPRE_Vector)same.b;
+   hypre_SStructMatrix *M = two.A;
+   hypre_SStructVector *b = two.b;
+
+   ASSERT_NULL(hypredrv_AlgebraMatricesMismatch(kind, A, (HYPRE_Matrix)same.A));
+   ASSERT_NULL(hypredrv_AlgebraVectorsMismatch(kind, v, w));
+   PROBLEM_HAS(hypredrv_AlgebraMatricesMismatch(kind, A, C), "different grids");
+
+   /* Grids that differ in one property: size, variable count, variable type. */
+   hypre_SStructGrid  *grid  = hypre_SStructGraphGrid(hypre_SStructMatrixGraph(M));
+   hypre_SStructPGrid *pgrid = hypre_SStructGridPGrid(grid, 0);
+   HYPRE_BigInt        rows  = hypre_SStructGridGlobalSize(grid);
+   hypre_SStructGridGlobalSize(grid) = rows + 1;
+   PROBLEM_HAS(hypredrv_AlgebraVectorsMismatch(kind, v, w), "different grids");
+   hypre_SStructGridGlobalSize(grid) = rows;
+   hypre_SStructPGridNVars(pgrid)    = 0;
+   PROBLEM_HAS(hypredrv_AlgebraVectorsMismatch(kind, v, w), "different grids");
+   hypre_SStructPGridNVars(pgrid)      = 1;
+   hypre_SStructPGridVarType(pgrid, 0) = HYPRE_SSTRUCT_VARIABLE_NODE;
+   PROBLEM_HAS(hypredrv_AlgebraVectorsMismatch(kind, v, w), "different grids");
+   PROBLEM_HAS(hypredrv_AlgebraSSAMGProblem(A), "cell-centered");
+   hypre_SStructPGridVarType(pgrid, 0) = HYPRE_SSTRUCT_VARIABLE_CELL;
+   ASSERT_NULL(hypredrv_AlgebraVectorsMismatch(kind, v, w));
+
+   /* Method admission. */
+   ASSERT_NULL(hypredrv_AlgebraSSAMGProblem(A));
+   PROBLEM_HAS(hypredrv_AlgebraSSAMGProblem(C), "one variable");
+   PROBLEM_HAS(hypredrv_AlgebraSysPFMGProblem(A), "single part");
+   ASSERT_NULL(hypredrv_AlgebraSysPFMGProblem(C));
+   pgrid                               = hypre_SStructGridPGrid(coupled.grid, 0);
+   hypre_SStructPGridVarType(pgrid, 1) = HYPRE_SSTRUCT_VARIABLE_NODE;
+   PROBLEM_HAS(hypredrv_AlgebraSysPFMGProblem(C), "cell-centered");
+   hypre_SStructPGridVarType(pgrid, 1) = HYPRE_SSTRUCT_VARIABLE_CELL;
+
+   /* Matrices without a communicator, graph or grid, and rectangular ones. */
+   MPI_Comm comm              = hypre_SStructMatrixComm(M);
+   hypre_SStructMatrixComm(M) = MPI_COMM_NULL;
+   PROBLEM_HAS(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A), "communicator");
+   hypre_SStructMatrixComm(M)  = comm;
+   hypre_SStructGraph *graph   = hypre_SStructMatrixGraph(M);
+   hypre_SStructMatrixGraph(M) = NULL;
+   PROBLEM_HAS(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A), "no grid");
+   PROBLEM_HAS(hypredrv_AlgebraMatrixVectorMismatch(kind, A, v), "different grids");
+   PROBLEM_HAS(hypredrv_AlgebraMatricesMismatch(kind, (HYPRE_Matrix)same.A, A),
+               "different grids");
+   PROBLEM_HAS(hypredrv_AlgebraSSAMGProblem(A), "one variable");
+   PROBLEM_HAS(hypredrv_AlgebraSysPFMGProblem(A), "single part");
+   hypre_SStructMatrixGraph(M)   = graph;
+   hypre_SStructGraphGrid(graph) = NULL;
+   PROBLEM_HAS(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A), "no grid");
+   hypre_SStructGraphGrid(graph)    = grid;
+   hypre_SStructGrid *domain        = hypre_SStructGraphDomGrid(graph);
+   hypre_SStructGraphDomGrid(graph) = coupled.grid;
+   PROBLEM_HAS(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A), "square");
+   hypre_SStructGraphDomGrid(graph) = domain;
+   ASSERT_NULL(hypredrv_AlgebraMatrixProblem(kind, MPI_COMM_WORLD, A));
+
+   /* Vectors without a communicator or grid, and other storage types. */
+   comm                       = hypre_SStructVectorComm(b);
+   hypre_SStructVectorComm(b) = MPI_COMM_NULL;
+   PROBLEM_HAS(hypredrv_AlgebraVectorProblem(kind, MPI_COMM_WORLD, v), "communicator");
+   hypre_SStructVectorComm(b) = comm;
+   grid                       = hypre_SStructVectorGrid(b);
+   hypre_SStructVectorGrid(b) = NULL;
+   PROBLEM_HAS(hypredrv_AlgebraVectorProblem(kind, MPI_COMM_WORLD, v), "no grid");
+   hypre_SStructVectorGrid(b)       = grid;
+   hypre_SStructVectorObjectType(b) = HYPRE_PARCSR;
+   hypre_SStructMatrixObjectType(M) = HYPRE_PARCSR;
+   PROBLEM_HAS(hypredrv_AlgebraVectorProblem(kind, MPI_COMM_WORLD, v), "HYPRE_SSTRUCT");
+   PROBLEM_HAS(hypredrv_AlgebraVectorsMismatch(kind, v, w), "HYPRE_SSTRUCT");
+   PROBLEM_HAS(hypredrv_AlgebraVectorsMismatch(kind, w, v), "HYPRE_SSTRUCT");
+   ASSERT_EQ(hypredrv_AlgebraVectorMemoryLocation(kind, v), HYPRE_MEMORY_UNDEFINED);
+   ASSERT_EQ(hypredrv_AlgebraMatrixMemoryLocation(kind, A), HYPRE_MEMORY_UNDEFINED);
+   PROBLEM_HAS(hypredrv_AlgebraMatrixVectorMismatch(kind, A, w), "memory locations");
+   PROBLEM_HAS(hypredrv_AlgebraMatricesMismatch(kind, A, (HYPRE_Matrix)same.A),
+               "memory locations");
+   hypre_SStructMatrixObjectType(M) = HYPRE_SSTRUCT;
+   hypre_SStructVectorObjectType(b) = HYPRE_SSTRUCT;
+
+   /* A part this rank has no data for on either or on one of the vectors. */
+   hypre_SStructPVector *mine = hypre_SStructVectorPVector(b, 0);
+   hypre_SStructPVector *peer =
+      hypre_SStructVectorPVector((hypre_SStructVector *)same.b, 0);
+   hypre_SStructVectorPVector(b, 0) = NULL;
+   PROBLEM_HAS(hypredrv_AlgebraVectorsMismatch(kind, v, w), "ghost");
+   hypre_SStructVectorPVector((hypre_SStructVector *)same.b, 0) = NULL;
+   ASSERT_NULL(hypredrv_AlgebraVectorsMismatch(kind, v, w));
+   hypre_SStructVectorPVector(b, 0)                             = mine;
+   hypre_SStructVectorPVector((hypre_SStructVector *)same.b, 0) = peer;
+   HYPRE_Int nvars                 = hypre_SStructPVectorNVars(mine);
+   hypre_SStructPVectorNVars(mine) = 0;
+   PROBLEM_HAS(hypredrv_AlgebraVectorsMismatch(kind, v, w), "ghost");
+   hypre_SStructPVectorNVars(mine) = nvars;
+   ASSERT_NULL(hypredrv_AlgebraVectorsMismatch(kind, v, w));
+
+   test_sstruct_system_destroy(&coupled);
+   test_sstruct_system_destroy(&same);
+   test_sstruct_system_destroy(&two);
+}
+
 static void
 test_sstruct_ssamg(void)
 {
@@ -1889,6 +2187,10 @@ main(int argc, char **argv)
    RUN_TEST(test_unsupported_entry_points);
    RUN_TEST(test_struct_incompatible_layouts);
    RUN_TEST(test_sstruct_layout_checks);
+   RUN_TEST(test_algebra_missing_handles);
+   RUN_TEST(test_struct_rejects_ij_calls);
+   RUN_TEST(test_struct_object_checks);
+   RUN_TEST(test_sstruct_object_checks);
    RUN_TEST(test_sstruct_admission);
    RUN_TEST(test_sstruct_unsupported_operators);
    RUN_TEST(test_struct_drops_null_space);

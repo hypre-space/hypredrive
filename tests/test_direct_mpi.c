@@ -9,6 +9,7 @@
 #include "_hypre_parcsr_mv.h"
 #include "object.h"
 
+#include <fenv.h>
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
@@ -102,8 +103,8 @@ CheckSolve(HYPREDRV_t obj, HYPRE_BigInt first, HYPRE_Int rows, const HYPRE_Real 
    REQUIRE(!HYPREDRV_LinearSystemGetSolutionValues(obj, &x_data, &location));
    REQUIRE(!HYPREDRV_LinearSystemGetRHSValues(obj, &b_data));
    REQUIRE(rows <= 2 && (!rows || (x_data && b_data)));
-   CopyToHost(obj->vec_x.handle, rows, x);
-   CopyToHost(obj->vec_b.handle, rows, b);
+   CopyToHost(hypredrv_VectorSlotIJ(&obj->vec_x), rows, x);
+   CopyToHost(hypredrv_VectorSlotIJ(&obj->vec_b), rows, b);
    REQUIRE(!HYPREDRV_LinearSolverGetNumIter(obj, &iterations));
    REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged));
    REQUIRE(!HYPREDRV_LinearSolverGetFinalRelativeResidualNorm(obj, &residual));
@@ -415,7 +416,11 @@ RunFailedApply(MPI_Comm comm, const char *method)
       for (HYPRE_BigInt row = first; row <= last; row++)
          SetVectorValue(b, row, rhs[attempt]);
       REQUIRE(!HYPRE_IJVectorAssemble(b));
+      /* Debug hypre builds trap floating-point exceptions; this overflow is wanted. */
+      fenv_t env;
+      REQUIRE(!feholdexcept(&env));
       uint32_t status = HYPREDRV_LinearSolverApply(obj);
+      REQUIRE(!fesetenv(&env));
       if (attempt == 0)
       {
          REQUIRE(status & ERROR_INVALID_SOLVER);
@@ -427,7 +432,7 @@ RunFailedApply(MPI_Comm comm, const char *method)
       REQUIRE(!status);
       REQUIRE(!HYPREDRV_LinearSolverGetConverged(obj, &converged) && converged == 1);
       REQUIRE(!HYPREDRV_LinearSystemGetSolutionValues(obj, &x_data, &location));
-      CopyToHost(obj->vec_x.handle, 2, x);
+      CopyToHost(hypredrv_VectorSlotIJ(&obj->vec_x), 2, x);
       for (int i = 0; i < 2; i++) REQUIRE(fabs((double)x[i] - 2.0) < 1e-12);
    }
    REQUIRE(!HYPREDRV_LinearSolverDestroy(obj));

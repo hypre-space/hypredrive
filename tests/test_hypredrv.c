@@ -485,6 +485,71 @@ cb_init_finalize(void *ctx)
 }
 #endif
 
+/* Every entry point rejects a missing object, and queries a missing output. */
+static void
+test_hypredrv_missing_objects_and_outputs(void)
+{
+   HYPRE_Complex *data = NULL, value = 0.0;
+   HYPRE_BigInt   length = 0;
+   double         norm   = 0.0;
+   int            count  = 0;
+   reset_state();
+   ASSERT_EQ(HYPREDRV_Initialize(), ERROR_NONE);
+   HYPREDRV_t obj = NULL;
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+#define REJECTED(call)           \
+   do                            \
+   {                             \
+      ASSERT_TRUE((call) != 0);  \
+      HYPREDRV_ErrorCodeClear(); \
+   } while (0)
+   REJECTED(HYPREDRV_StateVectorGetValues(NULL, 0, &data));
+   REJECTED(HYPREDRV_StateVectorCopy(NULL, 0, 0));
+   REJECTED(HYPREDRV_StateVectorUpdateAll(NULL));
+   REJECTED(HYPREDRV_StateVectorSet(NULL, 0, NULL));
+   REJECTED(HYPREDRV_InputArgsSetPreconVariant(NULL, 0));
+   REJECTED(HYPREDRV_InputArgsSetPreconPreset(NULL, "poisson"));
+   REJECTED(HYPREDRV_InputArgsSetSolverPreset(NULL, "poisson"));
+   REJECTED(HYPREDRV_LinearSystemSetDiscreteCurl(NULL, NULL));
+   REJECTED(HYPREDRV_LinearSystemReadDofmap(NULL));
+   REJECTED(HYPREDRV_LinearSystemCopySolutionValues(NULL, 0, NULL));
+   REJECTED(HYPREDRV_LinearSystemGetSolutionLength(NULL, &length));
+   REJECTED(HYPREDRV_LinearSystemPrintDofmap(NULL, "unused"));
+   REJECTED(HYPREDRV_LinearSystemPrint(NULL));
+   REJECTED(HYPREDRV_LinearSystemComputeEigenspectrum(NULL));
+
+   REJECTED(HYPREDRV_InputArgsGetNumRepetitions(obj, NULL));
+   REJECTED(HYPREDRV_InputArgsGetNumLinearSystems(obj, NULL));
+   REJECTED(HYPREDRV_InputArgsGetNumPreconVariants(obj, NULL));
+   REJECTED(HYPREDRV_InputArgsGetNumPreconVariants(obj, &count));
+   REJECTED(HYPREDRV_LinearSystemPrint(obj));
+   REJECTED(HYPREDRV_LinearSystemPrintDofmap(obj, "unused"));
+   REJECTED(HYPREDRV_LinearSystemGetSolutionLength(obj, NULL));
+   REJECTED(HYPREDRV_LinearSystemGetSolutionLength(obj, &length));
+   REJECTED(HYPREDRV_LinearSystemGetSolutionNorm(obj, NULL, &norm));
+   REJECTED(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L2", NULL));
+   REJECTED(HYPREDRV_LinearSystemCopySolutionValues(obj, -1, &value));
+   REJECTED(HYPREDRV_LinearSystemCopySolutionValues(obj, 1, NULL));
+   REJECTED(HYPREDRV_LinearSystemGetSolution(obj, NULL));
+   REJECTED(HYPREDRV_LinearSystemGetRHS(obj, NULL));
+   REJECTED(HYPREDRV_LinearSystemGetMatrix(obj, NULL));
+
+   HYPRE_IJVector states[2] = {create_test_ijvector_1x1(1.0),
+                               create_test_ijvector_1x1(2.0)};
+   ASSERT_EQ(HYPREDRV_StateVectorSet(obj, 2, states), ERROR_NONE);
+   static const int pairs[][2] = {{-1, 0}, {2, 0}, {0, -1}, {0, 2}};
+   for (int i = 0; i < 4; i++)
+      REJECTED(HYPREDRV_StateVectorCopy(obj, pairs[i][0], pairs[i][1]));
+   REJECTED(HYPREDRV_StateVectorGetValues(obj, -1, &data));
+   REJECTED(HYPREDRV_StateVectorGetValues(obj, 2, &data));
+   REJECTED(HYPREDRV_StateVectorGetValues(obj, 0, NULL));
+#undef REJECTED
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   HYPRE_IJVectorDestroy(states[0]);
+   HYPRE_IJVectorDestroy(states[1]);
+   ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
+}
+
 static void
 test_hypredrv_init_obj_guards_and_runtime(void)
 {
@@ -2928,6 +2993,7 @@ main(int argc, char **argv)
 {
    MPI_Init(&argc, &argv);
 
+   RUN_TEST(test_hypredrv_missing_objects_and_outputs);
    RUN_TEST(test_hypredrv_init_obj_guards_and_runtime);
    RUN_TEST(test_hypredrv_logging_and_traces);
    RUN_TEST(test_hypredrv_presets_variants_and_getters);

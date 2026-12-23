@@ -225,6 +225,10 @@ bool hypredrv_IJVectorLayoutsMatch(HYPRE_IJVector a, HYPRE_IJVector b, const cha
 HYPRE_ParCSRMatrix hypredrv_IJMatrixParCSR(HYPRE_IJMatrix);
 HYPRE_ParVector    hypredrv_IJVectorParVector(HYPRE_IJVector);
 HYPRE_ParVector    hypredrv_IJVectorRequireLocal(HYPRE_IJVector, const char *);
+HYPRE_Int          hypredrv_IJMatrixCreateTyped(MPI_Comm, HYPRE_BigInt, HYPRE_BigInt,
+                                                HYPRE_IJMatrix *);
+HYPRE_Int          hypredrv_IJVectorCreateTyped(MPI_Comm, HYPRE_BigInt, HYPRE_BigInt,
+                                                HYPRE_IJVector *);
 HYPRE_Int          hypredrv_IJVectorCreateParCSR(MPI_Comm, HYPRE_BigInt, HYPRE_BigInt,
                                                  HYPRE_MemoryLocation, HYPRE_IJVector *);
 HYPRE_Int          hypredrv_SyncDeviceStream(void);

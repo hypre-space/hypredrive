@@ -574,6 +574,79 @@ test_YAMLtreeExpandIncludes(void)
    hypredrv_ErrorStateReset();
 }
 
+/* Quoting, nesting and malformed text in flow mappings. */
+static void
+test_YAML_flow_edge_cases(void)
+{
+   static const struct
+   {
+      const char *text, *key, *val; /* key NULL: rejected */
+   } cases[] = {
+      {"m: {a: \"x, \\\" y\", b: 1}\n", "b", "1"},
+      {"m: {'a:b': 2}\n", "a:b", "2"},
+      {"m: {a: [1, {c: 2}], b: 3}\n", "b", "3"},
+      {"m: {a: 'it, is', b: 4}\n", "b", "4"},
+      {"m: { a: 5 , }\n", "a", "5"},
+      {"m: {a: 1]}\n", NULL, NULL},
+      {"m: {a: }1}\n", NULL, NULL},
+      {"m: {a: [1}\n", NULL, NULL},
+      {"m: {a: {b: 1}\n", NULL, NULL},
+      {"m: {'a: 1}\n", NULL, NULL},
+      {"m: {a: 'b}\n", NULL, NULL},
+      {"m: {a, b: 1}\n", NULL, NULL},
+      {"m: {[a]: 1}\n", NULL, NULL},
+      {"m: {a}\n", NULL, NULL},
+      {"m: {'': 1}\n", NULL, NULL},
+      {"m: {\n", NULL, NULL},
+      {"m: {a: 1\n", NULL, NULL},
+   };
+   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      YAMLtree *tree = NULL;
+      hypredrv_ErrorStateReset();
+      hypredrv_YAMLtreeBuild(2, cases[i].text, &tree);
+      if (cases[i].key)
+      {
+         ASSERT_FALSE(hypredrv_ErrorCodeActive());
+         ASSERT_STREQ(yaml_child_val(tree->root->children, cases[i].key), cases[i].val);
+      }
+      else ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      hypredrv_YAMLtreeDestroy(&tree);
+   }
+   hypredrv_ErrorStateReset();
+   ASSERT_NULL(hypredrv_YAMLnodeFindChildByKey(NULL, "a"));
+}
+
+/* Which arguments count as overrides, and the ones that end them. */
+static void
+test_YAMLtreeUpdate_argument_ranges(void)
+{
+   YAMLtree *tree         = hypredrv_YAMLtreeCreate(2);
+   char     *null_value[] = {"--a:b", NULL};
+   char     *stopped[]    = {"-a", "--a:b", "1", "--info", "--a:b", "2"};
+   char     *next_file[]  = {"-a", "--a:c", "3", "next.yml", "--a:c", "4"};
+   char     *missing[]    = {"-a", "--a:b", NULL};
+   char     *slashes[]    = {"--:::", "1"};
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtreeUpdate(0, null_value, tree);
+   hypredrv_YAMLtreeUpdate(2, null_value, tree);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NULL(tree->root->children);
+   hypredrv_YAMLtreeUpdate(6, stopped, tree);
+   hypredrv_YAMLtreeUpdate(6, next_file, tree);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   YAMLnode *a = hypredrv_YAMLnodeFindChildByKey(tree->root, "a");
+   ASSERT_STREQ(yaml_child_val(a, "b"), "1");
+   ASSERT_STREQ(yaml_child_val(a, "c"), "3");
+   hypredrv_YAMLtreeUpdate(3, missing, tree);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtreeUpdate(2, slashes, tree);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_KEY);
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtreeDestroy(&tree);
+}
+
 static void
 test_YAMLtreeUpdate_overrides_and_errors(void)
 {
@@ -808,6 +881,8 @@ main(void)
    RUN_TEST(test_YAMLtreePrint_and_validate_modes);
    RUN_TEST(test_YAMLtextRead_parsing_and_error_guards);
    RUN_TEST(test_YAMLtreeExpandIncludes);
+   RUN_TEST(test_YAML_flow_edge_cases);
+   RUN_TEST(test_YAMLtreeUpdate_argument_ranges);
    RUN_TEST(test_YAMLtreeUpdate_overrides_and_errors);
    RUN_TEST(test_YAML_schema_validation);
    return 0;

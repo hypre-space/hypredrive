@@ -638,7 +638,52 @@ test_precon_reuse_yaml_validation_errors(void)
       {"reuse:\n  enabled: yes\n  type: adaptive\n  adaptive:\n    components:\n      - "
        "history:\n          source: linear_solves\n          typo_key: 1\n",
        ERROR_INVALID_KEY},
+      {"reuse:\n  enabled: no\n  type: always\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: always\n  frequency: 2\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: always\n  linear_system_ids: [0]\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  frequency: 2\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  linear_system_ids: [0]\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  per_timestep: on\n", ERROR_INVALID_VAL},
+      {"reuse:\n  linear_system_ids: [0]\n  per_timestep: on\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: static\n  adaptive:\n    positive_floor: 1.0\n",
+       ERROR_INVALID_VAL},
+      {"reuse:\n  type: sometimes\n", ERROR_INVALID_VAL},
+      {"reuse:\n  linear_system_ids: [a, b]\n", ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  guards:\n    rebuild_on_new_level: junk\n",
+       ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  guards:\n    rebuild_on_new_level:\n      - 0\n"
+       "      - 99\n",
+       ERROR_INVALID_VAL},
+      {"reuse:\n  type: adaptive\n  guards:\n    max_iteration_ratio: 0.0\n",
+       ERROR_INVALID_VAL},
    };
+   hypredrv_PreconReuseSetArgsFromYAML(NULL, NULL);
+
+   /* Accepted forms next to the rejected ones. */
+   static const char *valid[] = {
+      "reuse:\n  type: always\n",
+      "reuse:\n  type: adaptive\n  guards:\n    rebuild_on_new_level: [0, 1]\n",
+      "reuse:\n  type: adaptive\n  guards:\n    rebuild_on_new_level:\n      - 0\n"
+      "      - level: 1\n    max_iteration_ratio: -1.0\n",
+      "reuse:\n  type: adaptive\n  adaptive:\n    components:\n      - mean: rms\n"
+      "        transform: raw\n",
+      "reuse:\n  enabled: no\n  frequency: 3\n"};
+   for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++)
+   {
+      PreconReuse_args args;
+      parse_reuse_yaml(valid[i], &args, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      if (i == 0) ASSERT_EQ(args.linear_system_ids->data[0], 0);
+      if (i == 1 || i == 2) ASSERT_EQ(args.guards.rebuild_on_new_level->size, 2);
+      if (i == 3)
+      {
+         ASSERT_EQ(args.adaptive.components[0].mean.kind, PRECON_REUSE_MEAN_RMS);
+         ASSERT_EQ(args.adaptive.components[0].transform.kind,
+                   PRECON_REUSE_TRANSFORM_RAW);
+      }
+      if (i == 4) ASSERT_EQ(args.frequency, 0);
+      hypredrv_PreconReuseDestroyArgs(&args);
+   }
 
    for (size_t i = 0; i < sizeof(err_cases) / sizeof(err_cases[0]); i++)
    {
@@ -2498,6 +2543,140 @@ precon_test_intarray_plain_data_only(int n, const int *vals)
    return a;
 }
 
+/* One reduction level whose settings satisfy the refined-interpolation, injection
+ * and matched-coupling requirements. */
+static void
+mgr_feature_args(MGR_args *mgr, IntArray *dofmap)
+{
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, mgr);
+   mgr->num_levels                                       = 2;
+   mgr->level[0].f_dofs.size                             = 1;
+   mgr->level[0].f_dofs.data[0]                          = 0;
+   mgr->level[0].prolongation_type                       = 2;
+   mgr->level[0].restriction_type                        = 0;
+   mgr->level[0].coarse_level_type                       = 0;
+   mgr->level[0].f_relaxation.type                       = 2;
+   mgr->level[0].f_relaxation.num_sweeps                 = 1;
+   mgr->level[0].f_relaxation.symmetric_diagonal_scaling = 1;
+   mgr->level[0].f_relaxation.amg.max_iter               = 1;
+   mgr->level[0].f_relaxation.amg.tolerance              = 0.0;
+   mgr->level[0].g_relaxation.type                       = -1;
+   hypredrv_MGRSetDofmap(mgr, dofmap);
+}
+
+/* Settings that no hypre build accepts, and settings that need a feature this
+ * hypre may lack: both must be reported, never ignored. */
+static void
+test_mgr_feature_requirements(void)
+{
+   IntArray *dofmap = NULL;
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 2, (int[]){0, 1}, &dofmap);
+   for (int c = 0; c < 26; c++)
+   {
+      MGR_args mgr;
+      mgr_feature_args(&mgr, dofmap);
+      MGRlvl_args       *lv = &mgr.level[0];
+      MGRComponent_args *fr = &lv->f_relaxation;
+      if (c < 11) lv->matched_f_backsolve = 1;
+      else if (c < 16) lv->matched_q = 1;
+      else if (c < 21) mgr.interp_sweeps = 1;
+      else if (c < 24) mgr.injection_upcycle = 1;
+      if (c >= 11 && c < 16) fr->type = 7;
+      switch (c)
+      {
+         case 0:
+            fr->type = 7;
+            break;
+         case 1:
+            fr->num_sweeps = 2;
+            break;
+         case 2:
+            fr->symmetric_diagonal_scaling = 0;
+            break;
+         case 3:
+            fr->amg.max_iter = 2;
+            break;
+         case 4:
+            fr->amg.tolerance = 0.1;
+            break;
+         case 5:
+            lv->g_relaxation.type = 7;
+            break;
+         case 6:
+            lv->g_relaxation.use_krylov = 1;
+            break;
+         case 7:
+            lv->restriction_type = 1;
+            break;
+         case 8:
+            lv->coarse_level_type = 1;
+            break;
+         case 9:
+            lv->prolongation_type = 0;
+            break;
+         case 10:
+            fr->reuse.present = 1;
+            break;
+         case 11:
+            fr->type = 2;
+            break;
+         case 12:
+            fr->num_sweeps = 2;
+            break;
+         case 13:
+            lv->g_relaxation.type = 7;
+            break;
+         case 14:
+            lv->restriction_type = 1;
+            break;
+         case 15:
+            mgr.pmax = 0;
+            break;
+         case 16:
+            lv->prolongation_type = 12;
+            break;
+         case 17:
+            lv->prolongation_type = 14;
+            break;
+         case 18:
+            lv->restriction_type = 1;
+            break;
+         case 19:
+            mgr.pmax = 0;
+            break;
+         case 20:
+            lv->prolongation_type = 15;
+            break;
+         case 21:
+            fr->num_sweeps = 0;
+            break;
+         case 22:
+            fr->type = -1;
+            break;
+         case 23:
+            lv->restriction_type = 1;
+            break;
+         case 24:
+            mgr.interp_sweeps = -1;
+            break;
+         case 25:
+            lv->matched_f_backsolve = 3;
+            break;
+         default:
+            break;
+      }
+      HYPRE_Solver precon = NULL;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_MGRCreate(MPI_COMM_SELF, &mgr, &precon, NULL, 0);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_NULL(precon);
+      hypredrv_MGRDestroyCachedSolvers(&mgr, 1);
+      free(mgr.point_marker_data);
+   }
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_IntArrayDestroy(&dofmap);
+}
+
 static void
 test_mgr_matched_schur_and_interp_validation(void)
 {
@@ -3997,6 +4176,7 @@ main(int argc, char **argv)
    RUN_TEST(test_mgr_frelax_ownership_binding_and_dispatch);
    RUN_TEST(test_mgr_grelax_runtime_and_cleanup);
    RUN_TEST(test_mgr_scaled_frelax_and_minimal_apply);
+   RUN_TEST(test_mgr_feature_requirements);
    RUN_TEST(test_mgr_matched_schur_and_interp_validation);
    RUN_TEST(test_mgr_coarsest_level_and_yaml_edges);
    RUN_TEST(test_mgr_nested_solvers_and_destroy_variants);

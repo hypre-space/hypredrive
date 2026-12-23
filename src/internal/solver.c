@@ -1058,6 +1058,7 @@ static bool
 UndoScalingIfNeeded(MPI_Comm comm, Scaling_context *ctx, HYPRE_IJVector ref,
                     bool ref_scaled)
 {
+   hypredrv_HypreConsumeErrors(comm); /* pending errors would hide the operands */
    if (ctx && hypredrv_ScalingIsApplied(ctx)) hypredrv_ScalingUndoOnSystem(ctx);
    if (ref_scaled && ref) hypredrv_ScalingUndoOnVector(ctx, ref, SCALING_VECTOR_UNKNOWN);
    return hypredrv_DistributedErrorStateSync(comm);
@@ -1086,21 +1087,20 @@ hypredrv_SolverApplyWithScaling(hypredrv_Solver *solver, HYPRE_Matrix A, HYPRE_V
    bool               ref_scaled = false;
    int                rc         = 0;
    hypredrv_AlgebraResidualNormL2(kind, A, b, x, &vec_r, &r0_norm);
-   if (scaling_ctx)
+   /* While hypre's error flag is set, IJ handles yield no ParCSR objects. */
+   hypredrv_HypreConsumeErrors(comm);
+   bool err = hypredrv_DistributedErrorStateSync(comm);
+   if (!err && scaling_ctx && reference)
    {
-      bool err = hypredrv_DistributedErrorStateSync(comm);
-      if (!err && reference)
-      {
-         hypredrv_ScalingApplyToVector(scaling_ctx, ij_ref, SCALING_VECTOR_UNKNOWN);
-         ref_scaled = (bool)!hypredrv_ErrorCodeActive();
-         err        = hypredrv_DistributedErrorStateSync(comm);
-      }
-      if (err)
-      {
-         UndoScalingIfNeeded(comm, scaling_ctx, ij_ref, ref_scaled);
-         goto cleanup;
-      }
-      ref_scaled = (bool)(reference != NULL);
+      hypredrv_ScalingApplyToVector(scaling_ctx, ij_ref, SCALING_VECTOR_UNKNOWN);
+      ref_scaled = (bool)!hypredrv_ErrorCodeActive();
+      err        = hypredrv_DistributedErrorStateSync(comm);
+   }
+   if (err)
+   {
+      HYPREDRV_LOGF(2, rank, name, ls_id, "solver apply failed before solve");
+      if (scaling_ctx) UndoScalingIfNeeded(comm, scaling_ctx, ij_ref, ref_scaled);
+      goto cleanup;
    }
    hypredrv_StatsAnnotate(stats, HYPREDRV_ANNOTATE_BEGIN, "solve");
    hypredrv_StatsInitialResNormSet(stats, r0_norm);
