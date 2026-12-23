@@ -600,8 +600,8 @@ MGRInstallUserCoarseMatrices(HYPRE_Solver precon, MGR_args *args,
       hypredrv_PrecisionMatrixDestroy(copy);
       if (hypre_ParCSRMatrixPrecision((hypre_ParCSRMatrix *)par) != args->precision)
       {
-         *copy = HYPRE_ParCSRMatrixClone_mp(par, args->precision);
-         if (!hypredrv_CommAllOk(args->comm, *copy != NULL))
+         *copy = hypredrv_PrecisionMatrixClone(args->comm, par, args->precision);
+         if (!*copy)
             return MGR_FAIL(false, ERROR_ALLOCATION,
                             "Failed to convert the application-provided MGR coarse "
                             "matrix for level %d to the preconditioner precision",

@@ -48,7 +48,7 @@ INTERNAL_HEADER_FILES = include/internal/algebra.h include/internal/amg.h includ
 			include/internal/linsys.h \
 			include/internal/lsseq.h include/internal/mgr.h include/internal/mgr_internal.h \
 			include/internal/object_fwd.h \
-			include/internal/precon.h \
+			include/internal/precision.h include/internal/precon.h \
 			include/internal/precon_reuse.h include/internal/presets.h \
 			include/internal/scaling.h include/internal/schwarz.h \
 			include/internal/slots.h include/internal/solver.h include/internal/stats.h \

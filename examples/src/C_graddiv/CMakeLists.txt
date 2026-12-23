@@ -46,7 +46,8 @@ if(HYPREDRV_ENABLE_TESTING)
     add_executable_test(graddiv_test_4proc graddiv 4
         ARGS -n 9 9 9 -P 2 2 1 -ns 1 -v 1
     )
-    if(HYPREDRV_HAVE_HYPRE_MIXED_PRECISION AND HYPREDRV_HAVE_HYPRE_30200_DEV0)
+    if(HYPREDRV_HAVE_HYPRE_MIXED_PRECISION AND HYPREDRV_HAVE_HYPRE_30200_DEV0
+       AND NOT HYPREDRV_HAVE_HYPRE_USING_GPU)
         # Regression for the ADS single-precision auxiliary-operator conversion
         # (discrete gradient + discrete curl + coordinate vectors are cloned to
         # the solver precision; see PreconAttachConvertedAuxOperators in

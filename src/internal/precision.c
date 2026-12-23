@@ -158,6 +158,32 @@ ParCSRSamePattern(hypre_ParCSRMatrix *a, hypre_ParCSRMatrix *b)
                          (size_t)ncols_offd * sizeof(HYPRE_BigInt)) == 0));
 }
 
+HYPRE_ParCSRMatrix
+hypredrv_PrecisionMatrixClone(MPI_Comm comm, HYPRE_ParCSRMatrix src,
+                              HYPRE_Precision precision)
+{
+   /* hypre's conversion reads the row pointers on the host. */
+   if (!hypredrv_CommAllOk(comm,
+                           hypre_GetActualMemLocation(hypre_ParCSRMatrixMemoryLocation(
+                              (hypre_ParCSRMatrix *)src)) != hypre_MEMORY_DEVICE))
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                         "hypre cannot convert a matrix in GPU memory to another "
+                         "precision: remove the preconditioner precision or set "
+                         "general.exec_policy to host");
+      return NULL;
+   }
+   HYPRE_ParCSRMatrix clone = HYPRE_ParCSRMatrixClone_mp(src, precision);
+   if (!hypredrv_CommAllOk(comm, clone != NULL))
+   {
+      hypredrv_PrecisionMatrixDestroy(&clone);
+      return NULL;
+   }
+   if (!hypre_ParCSRMatrixCommPkg((hypre_ParCSRMatrix *)clone))
+      hypre_MatvecCommPkgCreate((hypre_ParCSRMatrix *)clone);
+   return clone;
+}
+
 PrecisionRefresh
 hypredrv_PrecisionMatrixRefresh(MPI_Comm comm, HYPRE_ParCSRMatrix src,
                                 HYPRE_ParCSRMatrix *dst, HYPRE_ParCSRMatrix *retired)
@@ -169,18 +195,14 @@ hypredrv_PrecisionMatrixRefresh(MPI_Comm comm, HYPRE_ParCSRMatrix src,
       HYPRE_ParCSRMatrixCopy_mp(src, *dst);
       return PRECISION_REFRESH_COPIED;
    }
-   HYPRE_ParCSRMatrix clone = HYPRE_ParCSRMatrixClone_mp(
-      src, hypre_ParCSRMatrixPrecision((hypre_ParCSRMatrix *)*dst));
-   if (!hypredrv_CommAllOk(comm, clone != NULL))
-   {
-      hypredrv_PrecisionMatrixDestroy(&clone);
-      return PRECISION_REFRESH_FAILED;
-   }
+   HYPRE_ParCSRMatrix clone = hypredrv_PrecisionMatrixClone(
+      comm, src, hypre_ParCSRMatrixPrecision((hypre_ParCSRMatrix *)*dst));
+   if (!clone) return PRECISION_REFRESH_FAILED;
    if (retired)
    {
-      hypredrv_PrecisionMatrixDestroy(retired);
-      *retired = *dst;
-      *dst     = clone;
+      if (*retired) hypredrv_PrecisionMatrixDestroy(dst);
+      else *retired = *dst;
+      *dst = clone;
       return PRECISION_REFRESH_REBUILT;
    }
    /* The holder identifies `*dst` by address (hypre's MGR frees a coarse matrix whose

@@ -620,7 +620,8 @@ test_precision(void)
       bool        fixed  = !strcmp(method, "fsai"); /* always runs max_iter iterations */
       char        yaml[192];
       snprintf(yaml, sizeof(yaml),
-               YAML_HEAD "solver:\n  %s:\n    precision: %s\n    max_iter: 600\n"
+               YAML_HEAD "  exec_policy: host\n" /* hypre converts host matrices only */
+                         "solver:\n  %s:\n    precision: %s\n    max_iter: 600\n"
                          "    tolerance: 1e-2\n",
                method, precisions[c % 3]);
       System sys;

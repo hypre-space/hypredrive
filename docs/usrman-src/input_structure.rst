@@ -1356,7 +1356,8 @@ the solver; the Struct and SStruct methods do not:
   operators are then converted to the preconditioner precision as needed.
   With ``longdouble``, the ``print_level`` of the preconditioner and of the solvers
   nested in it is ignored, because HYPRE does not print its statistics correctly at
-  that precision.
+  that precision. HYPRE cannot convert matrices in GPU memory: GPU execution rejects any
+  precision other than the default.
 
 .. code-block:: yaml
 

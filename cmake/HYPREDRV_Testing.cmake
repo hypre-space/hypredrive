@@ -1061,6 +1061,7 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
     hypredrv_check_hypre_symbol(HYPRE_DEVELOP_NUMBER)
     hypredrv_check_hypre_symbol(HYPRE_USING_DSUPERLU)
     hypredrv_check_hypre_symbol(HYPRE_MIXED_PRECISION)
+    hypredrv_check_hypre_symbol(HYPRE_USING_GPU)
 
     # Must be called before add_subdirectory(tests) so that add_test() calls work
     enable_testing()

@@ -39,6 +39,12 @@ void hypredrv_PrecisionMatrixDestroy(HYPRE_ParCSRMatrix *);
 void hypredrv_PrecisionVectorDestroy(HYPRE_ParVector *);
 
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
+/* Clone of a matrix at a precision, with the communication package hypre's relaxation
+ * reads without creating it. NULL on every rank when it failed on any, or for a matrix
+ * in device memory, which hypre cannot convert. Collective. */
+HYPRE_ParCSRMatrix hypredrv_PrecisionMatrixClone(MPI_Comm, HYPRE_ParCSRMatrix,
+                                                 HYPRE_Precision);
+
 typedef enum
 {
    PRECISION_REFRESH_FAILED,
@@ -50,8 +56,9 @@ typedef enum
  * every rank the entries are copied in place. Otherwise the contents are rebuilt from a
  * new clone: without `retired`, `*dst` keeps its address (for holders that identify it
  * by address); with it, `*dst` becomes the clone and the old copy moves to `*retired`
- * (for holders that may still read it). Collective; FAILED leaves `*dst` as it was,
- * when a matrix is missing or a clone failed on any rank. */
+ * (for holders that may still read it). A copy already retired stays: it is the one the
+ * holders were set up on, and the one replaced now is dropped. Collective; FAILED leaves
+ * `*dst` as it was, when a matrix is missing or a clone failed on any rank. */
 PrecisionRefresh hypredrv_PrecisionMatrixRefresh(MPI_Comm, HYPRE_ParCSRMatrix src,
                                                  HYPRE_ParCSRMatrix *dst,
                                                  HYPRE_ParCSRMatrix *retired);

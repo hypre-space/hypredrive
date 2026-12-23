@@ -105,9 +105,10 @@ typedef struct precon_args_struct
 /* Operands converted to the preconditioner precision; all NULL while the system's
  * precision matches. hypre keeps the b/x of a setup, so setup_b/x live until the next
  * setup; b/x are per-apply buffers reused across Krylov iterations. A_retired keeps the
- * setup copy a sparsity change replaced: kept MGR components still read it. apply_A
- * converts a matrix other than the setup one (a separate preconditioning matrix) until
- * the next Krylov setup. The *_source members are identities, never dereferenced. */
+ * setup copy that sparsity changes replaced until the next setup: hypre may read it.
+ * apply_A converts a matrix other than the setup one (a separate preconditioning matrix)
+ * until the next Krylov setup. The *_source members are identities, never dereferenced.
+ */
 typedef struct
 {
    HYPRE_ParCSRMatrix A, A_retired, apply_A, G, C;

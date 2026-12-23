@@ -217,14 +217,14 @@ ApplyMatrix(HYPRE_Precon p, HYPRE_ParCSRMatrix A)
    if (A != c->apply_A_source)
    {
       hypredrv_PrecisionMatrixDestroy(&c->apply_A);
-      c->apply_A        = HYPRE_ParCSRMatrixClone_mp(A, p->precision);
+      c->apply_A        = hypredrv_PrecisionMatrixClone(p->comm, A, p->precision);
       c->apply_A_source = A;
    }
    return c->apply_A;
 }
 
-/* The setup copy is refreshed in place, never dropped: hypre skips the setup of kept
- * MGR components, which still read the copy they were built on. */
+/* The setup copy is refreshed in place or retired, not dropped: hypre may read the one
+ * of the previous setup until the next is done. */
 static bool
 ConvertSetupMatrix(HYPRE_Precon p, HYPRE_ParCSRMatrix *A)
 {
@@ -232,12 +232,13 @@ ConvertSetupMatrix(HYPRE_Precon p, HYPRE_ParCSRMatrix *A)
    if (!MatrixDiffers(p, *A))
    {
       hypredrv_PrecisionMatrixDestroy(&c->A);
+      c->A_source = NULL;
       return true;
    }
    if (c->A && hypredrv_PrecisionMatrixRefresh(p->comm, *A, &c->A, &c->A_retired) ==
                   PRECISION_REFRESH_FAILED)
       return false;
-   if (!c->A) c->A = HYPRE_ParCSRMatrixClone_mp(*A, p->precision);
+   if (!c->A) c->A = hypredrv_PrecisionMatrixClone(p->comm, *A, p->precision);
    c->A_source = *A;
    *A          = c->A;
    return c->A != NULL;
@@ -265,15 +266,25 @@ AllConverted(HYPRE_Precon p, int ok)
    return false;
 }
 
-/* Brings the converted operator up to date with A's entries before a reused or
- * standalone application, as the matching-precision path hands hypre the live matrix.
- * Collective. */
+/* Brings the converted operators up to date with the entries of A and of the MGR coarse
+ * matrices before a reused or standalone application, as the matching-precision path
+ * hands hypre the live matrices. Collective. */
 static bool
-SyncOperatorCopy(HYPRE_Precon p, HYPRE_ParCSRMatrix A)
+SyncOperatorCopies(HYPRE_Precon p, HYPRE_ParCSRMatrix A)
 {
    PreconCopies *c = &p->copies;
    DropApplyCopies(c);
-   if (!c->A || A != c->A_source) return true;
+   if (p->args->method == PRECON_MGR &&
+       !hypredrv_MGRRefreshCoarseSchurCopies(&p->args->mgr))
+      return false;
+   if (!c->A) return true;
+   /* A new matrix can get the address of a freed one, on some ranks only: agree on
+    * whether this is the setup matrix, and stop trusting the address once it is not. */
+   if (!hypredrv_CommAllOk(p->comm, A == c->A_source))
+   {
+      c->A_source = NULL;
+      return true;
+   }
    PrecisionRefresh r = hypredrv_PrecisionMatrixRefresh(p->comm, A, &c->A, &c->A_retired);
    if (r == PRECISION_REFRESH_FAILED)
    {
@@ -691,7 +702,7 @@ ConvertAuxMatrix(HYPRE_Precon p, HYPRE_ParCSRMatrix *A, HYPRE_ParCSRMatrix *slot
 {
    if (!MatrixDiffers(p, *A)) return true;
    hypredrv_PrecisionMatrixDestroy(slot); /* of an AMS/ADS object created before */
-   *slot = HYPRE_ParCSRMatrixClone_mp(*A, p->precision);
+   *slot = hypredrv_PrecisionMatrixClone(p->comm, *A, p->precision);
    *A    = *slot;
    return *slot != NULL;
 }
@@ -841,6 +852,13 @@ hypredrv_PreconCreate(MPI_Comm comm, precon_args *args, IntArray *dofmap,
 int
 hypredrv_PreconSupportsDevice(const precon_args *args, char *reason, size_t reason_size)
 {
+   if (args && PreconArgsPrecision(args) != HYPRE_OBJECT_PRECISION)
+   {
+      hypredrv_FormatReason(reason, reason_size,
+                            "hypre cannot convert matrices in GPU memory to another "
+                            "preconditioner precision");
+      return 0;
+   }
    if (args && args->method == PRECON_BOOMERAMG)
    {
       int it = (int)args->amg.interpolation.prolongation_type;
@@ -958,6 +976,7 @@ PreconNativeSetup(HYPRE_Precon precon, HYPRE_ParCSRMatrix par_A, HYPRE_ParVector
       pair[1]                 = c->setup_x;
       c->setup_b              = held[0];
       c->setup_x              = held[1];
+      hypredrv_PrecisionMatrixDestroy(&c->A_retired);
 #endif
    }
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
@@ -1010,10 +1029,7 @@ hypredrv_PreconKrylovReuse(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
    if (hypredrv_PreconStructured(precon->args->method, NULL)) return 0;
    /* A new linear system: its matrix may have new entries behind the same handle.
     * hypre's Krylov setup ignores this return value; failures are recorded as errors. */
-   if (!SyncOperatorCopy(precon, (HYPRE_ParCSRMatrix)A) ||
-       (precon->args->method == PRECON_MGR &&
-        !hypredrv_MGRRefreshCoarseSchurCopies(&precon->args->mgr)))
-      return HYPRE_ERROR_GENERIC;
+   if (!SyncOperatorCopies(precon, (HYPRE_ParCSRMatrix)A)) return HYPRE_ERROR_GENERIC;
 #else
    (void)solver;
    (void)A;
@@ -1132,7 +1148,7 @@ hypredrv_PreconApply(HYPRE_Precon precon, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_
       return;
    }
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
-   if (!SyncOperatorCopy(precon, hypredrv_IJMatrixParCSR((HYPRE_IJMatrix)A))) return;
+   if (!SyncOperatorCopies(precon, hypredrv_IJMatrixParCSR((HYPRE_IJMatrix)A))) return;
 #endif
    hypredrv_PreconKrylovSolve(
       (HYPRE_Solver)precon, (HYPRE_Matrix)hypredrv_IJMatrixParCSR((HYPRE_IJMatrix)A),
