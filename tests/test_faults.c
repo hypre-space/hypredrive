@@ -405,7 +405,11 @@ test_file_faults(void)
       }
       yaml[used]     = '\0';
       FileConfig cfg = {yaml, configs[i].num_systems};
+      /* MinGW links its fscanf statically, so --wrap redirects the malloc in there
+       * too, and that code crashes when it fails. */
+#ifndef __MINGW32__
       replay_with_faults(FAULT_ALLOC, solve_file_systems, &cfg);
+#endif
       replay_with_faults(FAULT_HYPRE, solve_file_systems, &cfg);
       free(yaml);
    }

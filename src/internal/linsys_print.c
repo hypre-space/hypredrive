@@ -250,12 +250,12 @@ ParseRangePair(const char *value, int *begin, int *end)
    const char *p = SKIP_SP(value);
    char       *e = NULL;
    if (*p == '[') p++;
-   long a = strtol(p, &e, 10);
+   long long a = strtoll(p, &e, 10); /* long is 32-bit on Windows */
    if (e == p) return false;
    p = SKIP_SP(e);
    if (*p != ',' && *p != '-' && *p != ':') return false;
-   p      = SKIP_SP(p + 1);
-   long b = strtol(p, &e, 10);
+   p           = SKIP_SP(p + 1);
+   long long b = strtoll(p, &e, 10);
    if (e == p) return false;
    p = SKIP_SP(e);
    if (*p == ']') p++;
