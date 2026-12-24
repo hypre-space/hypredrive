@@ -7,10 +7,12 @@
 
 #include "internal/fsai.h"
 #include "internal/gen_macros.h"
+#include "internal/precision.h"
 
 FIELD_MAP(k_fsai_algo, {"bj-afsai", 1}, {"bj-afsai-omp", 2}, {"bj-sfsai", 3});
 
 #define FSAI_FIELDS(_X, _s)                                     \
+   PRECISION_FIELD(_X, _s)                                      \
    _X(_s, max_iter, FIELD_INT, .i = 1)                          \
    _X(_s, print_level, FIELD_INT)                               \
    _X(_s, algo_type, FIELD_INT, .i = 1, .values = &k_fsai_algo) \
@@ -52,7 +54,7 @@ hypredrv_FSAICreate(const FSAI_args *args, HYPRE_Solver *precon_ptr)
 #endif
    HYPRE_FSAISetMaxIterations(precon, args->max_iter);
    HYPRE_FSAISetTolerance(precon, args->tolerance);
-   HYPRE_FSAISetPrintLevel(precon, args->print_level);
+   HYPRE_FSAISetPrintLevel(precon, hypredrv_PrecisionPrintLevel(args->print_level));
 
    *precon_ptr = precon;
 #endif

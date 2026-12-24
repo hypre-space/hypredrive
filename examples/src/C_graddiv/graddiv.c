@@ -1066,6 +1066,15 @@ main(int argc, char *argv[])
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverCreate(hypredrv));
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverSetup(hypredrv));
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverApply(hypredrv));
+
+      /* Report a solve that stopped short of its tolerance; the statistics
+         table alone does not distinguish it from a converged one. */
+      int converged = 0;
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverGetConverged(hypredrv, &converged));
+      if (!converged && !myid)
+      {
+         printf("Warning: linear solve %d did not converge\n", isolve + 1);
+      }
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverDestroy(hypredrv));
    }
 

@@ -165,6 +165,7 @@ CMake options reference
 - ``-DHYPREDRV_ENABLE_PYTHON=ON`` — Build the Python extension as part of the top-level CMake build. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_MATLAB=ON`` — Build the MATLAB/Octave MEX interface. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_JULIA=ON`` — Build the Julia interface. Default: ``OFF``.
+- ``-DHYPRE_ENABLE_MIXED_PRECISION=ON`` — HYPRE runtime mixed-precision support (automatic HYPRE build). Required, together with HYPRE 3.2.0 or newer, to run a preconditioner at a ``precision`` other than the linear system's. Default: ``OFF``.
 
 *Option interactions*
 

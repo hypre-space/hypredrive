@@ -27,6 +27,30 @@ extern HYPRE_PtrToParSolverFcn _imp__HYPRE_BoomerAMGSetup;
 #define MGR_AMG_SETUP HYPRE_BoomerAMGSetup
 #endif
 
+/* hypre recognizes a native coarse solver by comparing its setup callback with a
+ * function address of its own. A mixed-precision hypre compares with the
+ * precision-specific BoomerAMG/ILU setups its MGR was compiled with, not with the
+ * dispatching entry points applications link. */
+static HYPRE_PtrToParSolverFcn
+MGRCoarseSetup(HYPRE_Int type, HYPRE_PtrToParSolverFcn setup, HYPRE_Precision precision)
+{
+#if defined(HYPRE_MIXED_PRECISION) && !defined(HYPREDRV_HYPRE_DLL)
+   static const HYPRE_PtrToParSolverFcn amg[] = {
+      [HYPRE_REAL_SINGLE]     = HYPRE_BoomerAMGSetup_flt,
+      [HYPRE_REAL_DOUBLE]     = HYPRE_BoomerAMGSetup_dbl,
+      [HYPRE_REAL_LONGDOUBLE] = HYPRE_BoomerAMGSetup_long_dbl};
+   static const HYPRE_PtrToParSolverFcn ilu[] = {[HYPRE_REAL_SINGLE] = HYPRE_ILUSetup_flt,
+                                                 [HYPRE_REAL_DOUBLE] = HYPRE_ILUSetup_dbl,
+                                                 [HYPRE_REAL_LONGDOUBLE] =
+                                                    HYPRE_ILUSetup_long_dbl};
+   if (type == 32) return ilu[precision];
+   return type == 0 ? amg[precision] : setup;
+#else
+   (void)precision;
+   return type == 0 ? MGR_AMG_SETUP : setup;
+#endif
+}
+
 void
 hypredrv_MGRComponentReuseSetDefaultArgs(MGRComponentReuse_args *reuse)
 {
@@ -229,8 +253,8 @@ hypredrv_MGRCoarseSolverAttach(MGR_args *args, HYPRE_Solver parent, int refresh,
       HYPREDRV_LOG_COMMF(2, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats), next_ls_id,
                          "reusing cached MGR coarsest solver handle");
    }
-   HYPRE_MGRSetCoarseSolver(parent, spec->solve, type == 0 ? MGR_AMG_SETUP : spec->setup,
-                            cand);
+   HYPRE_MGRSetCoarseSolver(parent, spec->solve,
+                            MGRCoarseSetup(type, spec->setup, args->precision), cand);
    if (rebuild) MGRCoarseSolverDestroy(args);
    args->csolver      = cand;
    args->csolver_type = cfg->type = type;
@@ -248,11 +272,70 @@ MGRHasNestedFRelaxWrapper(const MGR_args *args)
    return false;
 }
 
-static int
-MGRReuseShouldKeep(const MGRComponentReuse_args *r, const IntArray *starts,
-                   const Stats *stats, int next_ls_id)
+/* hypre solves read the matrix they are given, except two that read the matrix of their
+ * setup: rap-mod-ilu0 and the v(1,0) F-relaxation of an MGR. The parent or the
+ * application may have freed or replaced it by the time a kept component runs. */
+enum
 {
-   return r && r->present && r->args.policy == PRECON_REUSE_POLICY_STATIC &&
+   MGR_FRLX_TYPE_VCYCLE  = 1,
+   ILU_TYPE_RAP_MOD_ILU0 = 50,
+   AMG_SMOOTHER_ILU      = 5
+};
+
+static bool
+ILUReadsSetupMatrix(const ILU_args *ilu)
+{
+   return (bool)(ilu->type == ILU_TYPE_RAP_MOD_ILU0);
+}
+
+static bool
+AMGReadsSetupMatrix(const AMG_args *amg)
+{
+   return (bool)(amg->smoother.type == AMG_SMOOTHER_ILU && amg->smoother.num_levels > 0 &&
+                 ILUReadsSetupMatrix(&amg->smoother.ilu));
+}
+
+static bool MGRNodeReadsSetupMatrix(const MGR_args *, void *);
+
+static bool
+MGRComponentReadsSetupMatrix(MGRComponentKind kind, const MGRComponent_args *cfg)
+{
+   if (cfg->use_krylov && cfg->krylov)
+   {
+      const precon_args *precon = &cfg->krylov->precon;
+      if (!cfg->krylov->has_precon) return false;
+      return (bool)((precon->method == PRECON_ILU && ILUReadsSetupMatrix(&precon->ilu)) ||
+                    (precon->method == PRECON_BOOMERAMG &&
+                     AMGReadsSetupMatrix(&precon->amg)) ||
+                    (precon->method == PRECON_MGR &&
+                     hypredrv_MGRWalkTree(&precon->mgr, MGRNodeReadsSetupMatrix, NULL)));
+   }
+   MGRManagedMethod method = hypredrv_MGRResolveMethod(kind, cfg->type);
+   return (bool)((method == MGR_METHOD_ILU && ILUReadsSetupMatrix(&cfg->ilu)) ||
+                 (method == MGR_METHOD_AMG && AMGReadsSetupMatrix(&cfg->amg)));
+}
+
+static bool
+MGRNodeReadsSetupMatrix(const MGR_args *args, void *ctx)
+{
+   (void)ctx;
+   for (int l = 0, fine = hypredrv_MGRNumFineLevels(args); l < fine; l++)
+      if (args->level[l].f_relaxation.type == MGR_FRLX_TYPE_VCYCLE ||
+          MGRComponentReadsSetupMatrix(MGR_COMPONENT_FRELAX,
+                                       &args->level[l].f_relaxation) ||
+          MGRComponentReadsSetupMatrix(MGR_COMPONENT_GRELAX,
+                                       &args->level[l].g_relaxation))
+         return true;
+   return MGRComponentReadsSetupMatrix(MGR_COMPONENT_COARSE, &args->coarsest_level);
+}
+
+static int
+MGRReuseShouldKeep(const MGRComponent *c, const IntArray *starts, const Stats *stats,
+                   int next_ls_id)
+{
+   const MGRComponentReuse_args *r = &c->config->reuse;
+   return r->present && r->args.policy == PRECON_REUSE_POLICY_STATIC &&
+          !MGRComponentReadsSetupMatrix(c->kind, c->config) &&
           !hypredrv_PreconReuseShouldRebuildStatic(&r->args, starts, stats, next_ls_id);
 }
 
@@ -338,18 +421,31 @@ hypredrv_MGRComponentReuseSetupMode(MGR_args *args, const Stats *stats, int next
                       "managed MGR component reuse");
 #else
       if (!can_refresh)
+      {
          MGRReuseLogOnce(&r->warned_type_unsupported, stats, next_ls_id, label,
                          "is ignored because the current MGR configuration includes "
                          "solver handles that cannot be safely refreshed yet");
+      }
       else if (r->args.policy != PRECON_REUSE_POLICY_STATIC)
+      {
          MGRReuseLogOnce(&r->warned_policy_unsupported, stats, next_ls_id, label,
                          "accepts adaptive reuse syntax, but only static/scheduled "
                          "component reuse is supported today");
-      else if (c->managed) return 1;
+      }
+      else if (c->managed)
+      {
+         if (MGRComponentReadsSetupMatrix(c->kind, c->config))
+            MGRReuseLogOnce(&r->warned_type_unsupported, stats, next_ls_id, label,
+                            "sets the component up every time: it reads the matrix it "
+                            "was set up on, which may no longer exist");
+         return 1;
+      }
       else
+      {
          MGRReuseLogOnce(&r->warned_type_unsupported, stats, next_ls_id, label,
                          "is ignored because this component does not expose a reusable "
                          "hypredrive-managed handle");
+      }
 #endif
    }
    return 0;
@@ -362,20 +458,20 @@ hypredrv_MGRRefreshComponentsForSetup(MGR_args *args, HYPRE_Solver precon,
 {
 #if HYPRE_CHECK_MIN_VERSION(30100, 50)
    if (!args || !precon || MGRHasNestedFRelaxWrapper(args)) return;
-   MGRComponent comps[MGR_MAX_COMPONENTS];
+   MGRComponent    comps[MGR_MAX_COMPONENTS];
+   HYPRE_Precision previous = hypredrv_PrecisionPush(args->precision);
    for (int i = 0, n = hypredrv_MGRListComponents(args, comps); i < n; i++)
    {
       const MGRComponent *c = &comps[i];
       if (!c->managed) continue;
       HYPRE_Solver s =
          (c->krylov && c->krylov->runtime) ? (HYPRE_Solver)c->krylov : *c->native;
-      bool reused =
-         (bool)(MGRReuseShouldKeep(&c->config->reuse, starts, stats, next_ls_id) &&
-                MGRSetSetupReuseFlag(s, 1));
+      bool reused = (bool)(MGRReuseShouldKeep(c, starts, stats, next_ls_id) &&
+                           MGRSetSetupReuseFlag(s, 1));
       if (!reused)
       {
          MGRRefreshOneComponent(args, precon, c);
-         if (hypredrv_ErrorCodeActive()) return;
+         if (hypredrv_ErrorCodeActive()) break;
       }
       if (c->kind == MGR_COMPONENT_COARSE)
          HYPREDRV_LOG_COMMF(4, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats),
@@ -387,6 +483,7 @@ hypredrv_MGRRefreshComponentsForSetup(MGR_args *args, HYPRE_Solver precon,
                             c->kind == MGR_COMPONENT_FRELAX ? "F-relax" : "G-relax",
                             c->original_level, (int)reused);
    }
+   hypredrv_PrecisionPop(previous);
 #else
    (void)args;
    (void)precon;
@@ -448,7 +545,7 @@ hypredrv_MGRSelectCachedSolversToKeep(MGR_args *args, const IntArray *starts,
       MGRComponent *c = &comps[i];
       if (!c->managed) continue;
       MGRComponentReuse_args *r = &c->config->reuse;
-      *c->keep                  = MGRReuseShouldKeep(r, starts, stats, next_ls_id);
+      *c->keep                  = MGRReuseShouldKeep(c, starts, stats, next_ls_id);
       if (!r->present) continue;
       HYPREDRV_LOG_COMMF(4, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats), next_ls_id,
                          "MGR component reuse decision: component=%s level=%d "
@@ -472,6 +569,7 @@ hypredrv_MGRDestroyCachedSolvers(MGR_args *args, int hypre_destroyed)
 #else
    const int explicit_keep = 0;
 #endif
+   HYPRE_Precision previous = hypredrv_PrecisionPush(args->precision);
    if (!explicit_keep || !args->keep_csolver)
    {
       if (args->coarsest_level.krylov)
@@ -496,6 +594,7 @@ hypredrv_MGRDestroyCachedSolvers(MGR_args *args, int hypre_destroyed)
       }
    }
    MGRResetKeepFlags(args);
+   hypredrv_PrecisionPop(previous);
 }
 
 void
@@ -521,6 +620,9 @@ hypredrv_MGRDestroy(MGR_args *args, HYPRE_Solver *solver_ptr, int was_setup)
       free(args->point_marker_data);
       args->point_marker_data = NULL;
       args->point_marker_size = 0;
+      /* Likewise borrowed by the parent just destroyed. */
+      for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
+         hypredrv_PrecisionMatrixDestroy(&args->coarse_schur_copy[i]);
    }
 }
 

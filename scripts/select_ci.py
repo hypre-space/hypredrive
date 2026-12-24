@@ -15,22 +15,27 @@ HYPRE_RELEASE = (Path(__file__).resolve().parents[1] / ".github/hypre-release").
 
 def matrix(expanded):
     baseline = [
-        ("ubuntu-latest", "gcc", "Release", HYPRE_RELEASE, "OFF", "ON"),
-        ("ubuntu-latest", "clang", "Debug", HYPRE_RELEASE, "ON", "OFF"),
-        ("macos-latest", "clang", "Debug", HYPRE_RELEASE, "ON", "OFF"),
-        ("ubuntu-latest", "gcc", "Debug", "v2.20.0", "ON", "OFF"),
+        ("ubuntu-latest", "gcc", "Release", HYPRE_RELEASE, "OFF", "ON", "OFF"),
+        ("ubuntu-latest", "clang", "Debug", HYPRE_RELEASE, "ON", "OFF", "OFF"),
+        ("macos-latest", "clang", "Debug", HYPRE_RELEASE, "ON", "OFF", "OFF"),
+        ("ubuntu-latest", "gcc", "Debug", "v2.20.0", "ON", "OFF", "OFF"),
+        # Runtime preconditioner precision needs a mixed-precision HYPRE build.
+        ("ubuntu-latest", "gcc", "Debug", HYPRE_RELEASE, "OFF", "OFF", "ON"),
     ]
     if expanded:
         baseline.extend(
-            (os_name, compiler, "Debug", version, "ON", "OFF")
+            (os_name, compiler, "Debug", version, "ON", "OFF", "OFF")
             for os_name, compiler in [
                 ("ubuntu-latest", "gcc"), ("ubuntu-latest", "clang"),
                 ("macos-latest", "clang"),
             ]
             for version in ["master", HYPRE_RELEASE, "v2.20.0"]
-            if (os_name, compiler, "Debug", version, "ON", "OFF") not in baseline
+            if (os_name, compiler, "Debug", version, "ON", "OFF", "OFF") not in baseline
         )
-    keys = ("os", "compiler", "build_type", "hypre_version", "shared", "cpu_features")
+    keys = (
+        "os", "compiler", "build_type", "hypre_version", "shared", "cpu_features",
+        "mixed_precision",
+    )
     return [dict(zip(keys, entry)) for entry in baseline]
 
 

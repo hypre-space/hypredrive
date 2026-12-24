@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 
+#include "internal/precision.h"
 #include "internal/utils.h"
 
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
@@ -21,6 +22,7 @@ FIELD_MAP(k_schwarz_local, {"iluk", 0}, {"ilut", 1}, {"amg", 2}, {"spdirect", 3}
           {"superlu", 3});
 
 #define Schwarz_FIELDS(_X, _s)                                       \
+   PRECISION_FIELD(_X, _s)                                           \
    _X(_s, variant, FIELD_INT, .i = 10, .values = &k_schwarz_variant) \
    _X(_s, overlap, FIELD_INT, .i = 1)                                \
    _X(_s, domain_type, FIELD_INT, .i = 2)                            \
@@ -56,7 +58,7 @@ hypredrv_SchwarzCreate(const Schwarz_args *args, HYPRE_Solver *precon_ptr)
    HYPRE_SchwarzSetILUTDroptol(precon, args->ilut_droptol);
    HYPRE_SchwarzSetMaxIter(precon, args->max_iter);
    HYPRE_SchwarzSetTol(precon, args->tolerance);
-   HYPRE_SchwarzSetPrintLevel(precon, args->print_level);
+   HYPRE_SchwarzSetPrintLevel(precon, hypredrv_PrecisionPrintLevel(args->print_level));
    HYPRE_SchwarzSetLogging(precon, args->logging);
 
    *precon_ptr = precon;

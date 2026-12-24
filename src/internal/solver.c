@@ -18,6 +18,9 @@
 #include "krylov.h"
 #endif
 #include "_hypre_parcsr_mv.h"
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+#include "HYPRE_parcsr_mv_mp.h"
+#endif
 #if !HYPRE_CHECK_MIN_VERSION(30100, 1)
 #include "_hypre_utilities.h"
 #endif
@@ -30,8 +33,7 @@
 
 #define SOLVER_FAIL(ret, code, ...) (hypredrv_ErrorFail((code), __VA_ARGS__), (ret))
 
-/* The multi-precision C API promotes scalar inputs and selects output
- * storage from hypre's active precision. Match both callback signatures. */
+/* The multi-precision C API selects output storage from hypre's active precision. */
 #ifdef HYPRE_MIXED_PRECISION
 typedef void SolverNormValue;
 #else
@@ -79,6 +81,7 @@ typedef struct NestedKrylovRuntime_struct
    hypredrv_Solver *solver;
    HYPRE_Precon     precon;
    HYPRE_Matrix     setup_matrix;
+   HYPRE_Precision  precision; /* active when created */
 } NestedKrylovRuntime;
 
 #define SOLVER_BASE_FIELDS(_X, _s, _max)                      \
@@ -130,16 +133,6 @@ BiCGSTABGetConverged(HYPRE_Solver s, HYPRE_Int *c)
 }
 
 static HYPRE_Int
-PreconSetupNoop(HYPRE_Solver s, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x)
-{
-   (void)s;
-   (void)A;
-   (void)b;
-   (void)x;
-   return 0;
-}
-
-static HYPRE_Int
 NestedKrylovDestroyThunk(HYPRE_Solver s)
 {
    hypredrv_NestedKrylovDestroy((NestedKrylov_args *)s);
@@ -164,11 +157,11 @@ NestedKrylovDestroyThunk(HYPRE_Solver s)
    {                                            \
       HYPRE_ParCSR##hp##Create(comm, &s);       \
    }
-#define SOLVER_COMMON(hp)                        \
-   SOLVER_CREATE(hp);                            \
-   HYPRE_##hp##SetMaxIter(s, a->max_iter);       \
-   HYPRE_##hp##SetPrintLevel(s, a->print_level); \
-   HYPRE_##hp##SetTol(s, a->relative_tol);       \
+#define SOLVER_COMMON(hp)                                                      \
+   SOLVER_CREATE(hp);                                                          \
+   HYPRE_##hp##SetMaxIter(s, a->max_iter);                                     \
+   HYPRE_##hp##SetPrintLevel(s, hypredrv_PrecisionPrintLevel(a->print_level)); \
+   HYPRE_##hp##SetTol(s, a->relative_tol);                                     \
    HYPRE_##hp##SetAbsoluteTol(s, a->absolute_tol)
 #define SOLVER_STOP(hp)                      \
    HYPRE_##hp##SetStopCrit(s, a->stop_crit); \
@@ -291,6 +284,15 @@ SolverMUMPSParse(solver_args *args, YAMLnode *body, const YAMLnode *ignored)
    return hypredrv_MUMPSParse(&args->mumps, body, ignored);
 }
 
+/* A method as the solver runs once per solve, possibly with a kept setup: an operator
+ * converted to its precision follows the current entries first. */
+static HYPRE_Int
+SolverMethodSolve(HYPRE_Solver s, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x)
+{
+   HYPRE_Int ierr = hypredrv_PreconKrylovReuse(s, A, b, x);
+   return ierr ? ierr : hypredrv_PreconKrylovSolve(s, A, b, x);
+}
+
 static const SolverOps solver_ops[] = {
    SOLVER_OPS_ENTRY(SOLVER_PCG, PCG, PCG, NULL, HYPRE_PCGGetConverged),
    SOLVER_OPS_ENTRY(SOLVER_GMRES, GMRES, GMRES, GMRES_REF_SOLUTION,
@@ -314,8 +316,7 @@ static const SolverOps solver_ops[] = {
    [SOLVER_SYSPFMG]  = {.schema = &hypredrv_SysPFMGSchema},
    [SOLVER_SPLIT]    = {.schema = &hypredrv_SplitSchema},
    [SOLVER_SSAMG]    = {.schema = &hypredrv_SSAMGSchema},
-   [SOLVER_PRECON]   = {.setup = hypredrv_PreconKrylovSetup,
-                        .solve = hypredrv_PreconKrylovSolve}};
+   [SOLVER_PRECON]   = {.setup = hypredrv_PreconKrylovSetup, .solve = SolverMethodSolve}};
 
 #undef GMRES_REF_SOLUTION
 #undef SOLVER_OPS_ENTRY
@@ -623,9 +624,10 @@ SolverBindPrecon(hypredrv_Solver *solver, HYPRE_Precon precon, bool skip_setup)
 {
    if (!precon || precon->args->method == PRECON_NONE || !solver->ops->set_precond)
       return 0;
-   return solver->ops->set_precond(
-      solver->native, hypredrv_PreconKrylovSolve,
-      skip_setup ? PreconSetupNoop : hypredrv_PreconKrylovSetup, (HYPRE_Solver)precon);
+   return solver->ops->set_precond(solver->native, hypredrv_PreconKrylovSolve,
+                                   skip_setup ? hypredrv_PreconKrylovReuse
+                                              : hypredrv_PreconKrylovSetup,
+                                   (HYPRE_Solver)precon);
 }
 
 static bool
@@ -1251,6 +1253,11 @@ NestedKrylovCreateSetupVector(HYPRE_Matrix A, HYPRE_ParVector *vec_ptr)
       rc |= hypre_ParVectorInitialize_v2(
          (hypre_ParVector *)*vec_ptr,
          hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)A));
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+      /* hypre_ParVectorInitialize_v2 allocates at the compile-time precision whatever
+       * the active one is: convert the vector to the active precision. */
+      if (!rc) rc |= HYPRE_ParVectorConvert_mp(*vec_ptr, hypredrv_PrecisionActive());
+#endif
    }
    if (rc && *vec_ptr)
    {
@@ -1374,6 +1381,7 @@ hypredrv_NestedKrylovCreate(MPI_Comm comm, NestedKrylov_args *args, IntArray *do
       free(rt);
       return false;
    }
+   rt->precision = hypredrv_PrecisionActive();
    if (args->has_precon && !hypredrv_SolverIsDirect(args->solver.method))
    {
       hypredrv_PreconCreate(comm, &args->precon, dofmap, vec_nn, &rt->precon, NULL, 0,
@@ -1532,8 +1540,11 @@ hypredrv_NestedKrylovDestroy(NestedKrylov_args *args)
    if (!args) return;
    if (args->runtime)
    {
+      /* Configuration teardown reaches this outside the hierarchy's precision guard. */
+      HYPRE_Precision previous = hypredrv_PrecisionPush(args->runtime->precision);
       hypredrv_SolverDestroy(&args->runtime->solver);
       if (args->runtime->precon) hypredrv_PreconDestroy(&args->runtime->precon, NULL, 0);
+      hypredrv_PrecisionPop(previous);
       free(args->runtime);
       args->runtime = NULL;
    }

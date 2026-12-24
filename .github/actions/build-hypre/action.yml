@@ -33,6 +33,10 @@ inputs:
     description: 'Enable long double precision (ON or OFF)'
     required: false
     default: 'OFF'
+  hypre_mixed_precision:
+    description: 'Enable runtime mixed precision (ON or OFF)'
+    required: false
+    default: 'OFF'
   os:
     description: 'Operating system (ubuntu-latest or macos-latest)'
     required: false
@@ -86,7 +90,7 @@ runs:
       id: hypre-cache
       with:
         path: ${{ runner.tool_cache }}/hypre/${{ steps.resolve-sha.outputs.install_suffix }}
-        key: hypre-v2-${{ steps.resolve-sha.outputs.install_suffix }}-${{ inputs.os }}-${{ inputs.compiler }}-${{ inputs.build_type }}-${{ steps.cache-key.outputs.libtype }}-mixedint-${{ inputs.hypre_mixedint }}-${{ inputs.mpi_flavor }}${{ inputs.hypre_bigint == 'ON' && '-bigint' || '' }}${{ inputs.hypre_single == 'ON' && '-single' || '' }}${{ inputs.hypre_long_double == 'ON' && '-long-double' || '' }}
+        key: hypre-v2-${{ steps.resolve-sha.outputs.install_suffix }}-${{ inputs.os }}-${{ inputs.compiler }}-${{ inputs.build_type }}-${{ steps.cache-key.outputs.libtype }}-mixedint-${{ inputs.hypre_mixedint }}-${{ inputs.mpi_flavor }}${{ inputs.hypre_bigint == 'ON' && '-bigint' || '' }}${{ inputs.hypre_single == 'ON' && '-single' || '' }}${{ inputs.hypre_long_double == 'ON' && '-long-double' || '' }}${{ inputs.hypre_mixed_precision == 'ON' && '-mixedprec' || '' }}
 
     - name: Build & install HYPRE
       id: build
@@ -186,6 +190,9 @@ runs:
               CMAKE_ARGS+=(-DHYPRE_SINGLE=ON -DHYPRE_ENABLE_SINGLE=ON)
             elif [ "${{ inputs.hypre_long_double }}" = "ON" ]; then
               CMAKE_ARGS+=(-DHYPRE_LONG_DOUBLE=ON -DHYPRE_ENABLE_LONG_DOUBLE=ON)
+            fi
+            if [ "${{ inputs.hypre_mixed_precision }}" = "ON" ]; then
+              CMAKE_ARGS+=(-DHYPRE_ENABLE_MIXED_PRECISION=ON)
             fi
             if [ "${{ inputs.os }}" = "ubuntu-latest" ]; then
               if [ "${{ inputs.mpi_flavor }}" = "openmpi" ]; then

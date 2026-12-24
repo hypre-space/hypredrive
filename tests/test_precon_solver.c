@@ -593,6 +593,67 @@ test_set_relative_tol(void)
    system_destroy(&sys);
 }
 
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+static void
+matrix_scale(HYPRE_IJMatrix matrix, HYPRE_Real factor)
+{
+   void *object = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(matrix, &object), 0);
+   hypre_CSRMatrix *blocks[] = {hypre_ParCSRMatrixDiag((hypre_ParCSRMatrix *)object),
+                                hypre_ParCSRMatrixOffd((hypre_ParCSRMatrix *)object)};
+   for (int k = 0; k < 2; k++)
+      for (HYPRE_Int i = 0; i < hypre_CSRMatrixNumNonzeros(blocks[k]); i++)
+         hypre_CSRMatrixData(blocks[k])[i] *= factor;
+}
+
+/* A method at another precision than the system's: its options and counters go to the
+ * object at that precision, the residual is verified at the system's, and an apply
+ * reads the current entries of the matrix. */
+static void
+test_precision(void)
+{
+   const char *precisions[] = {"single", "double", "longdouble"};
+   const char *methods[]    = {"amg", "ilu", "fsai", "schwarz"};
+   for (size_t c = 0; c < 3 * sizeof(methods) / sizeof(methods[0]); c++)
+   {
+      const char *method = methods[c / 3];
+      bool        fixed  = !strcmp(method, "fsai"); /* always runs max_iter iterations */
+      char        yaml[192];
+      snprintf(yaml, sizeof(yaml),
+               YAML_HEAD "  exec_policy: host\n" /* hypre converts host matrices only */
+                         "solver:\n  %s:\n    precision: %s\n    max_iter: 600\n"
+                         "    tolerance: 1e-2\n",
+               method, precisions[c % 3]);
+      System sys;
+      system_create(24, &sys);
+      HYPREDRV_t obj = object_create(yaml);
+      attach(obj, &sys);
+      solve(obj);
+      Result loose = query(obj);
+      ASSERT_TRUE(loose.converged);
+      ASSERT_TRUE(fixed ? loose.iters == 600 : loose.iters >= 1 && loose.iters < 600);
+      ASSERT_EQ_DOUBLE(loose.norm, system_residual(&sys, sys.x), 1.0e-12);
+
+      OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-4));
+      set_guess(&sys, 0.0);
+      OK(HYPREDRV_LinearSolverApply(obj));
+      Result tight = query(obj);
+      ASSERT_TRUE(tight.converged);
+      ASSERT_TRUE(fixed ? tight.iters == 600 : tight.iters > loose.iters);
+
+      /* New entries behind the same handle, with the setup kept. */
+      matrix_scale(sys.A, (HYPRE_Real)0.95);
+      set_guess(&sys, 0.0);
+      OK(HYPREDRV_LinearSolverApply(obj));
+      Result scaled = query(obj);
+      ASSERT_TRUE(scaled.converged);
+      ASSERT_EQ_DOUBLE(scaled.norm, system_residual(&sys, sys.x), 1.0e-12);
+      finish(&obj);
+      system_destroy(&sys);
+   }
+}
+#endif
+
 /* The method iterates from the caller's guess: the exact solution is accepted
  * at once, and a better guess does not need more iterations than a zero one. */
 static void
@@ -936,6 +997,9 @@ main(int argc, char **argv)
    RUN_TEST(test_one_iteration_matches_preconditioner);
    RUN_TEST(test_status_and_stopping);
    RUN_TEST(test_set_relative_tol);
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   RUN_TEST(test_precision);
+#endif
    RUN_TEST(test_initial_guess);
    RUN_TEST(test_repeated_setup);
    RUN_TEST(test_scaling);

@@ -8,6 +8,7 @@
 #include "internal/ams.h"
 #include "internal/gen_macros.h"
 #include "internal/linsys.h"
+#include "internal/precision.h"
 
 /* Hypre's host AMS defaults use interpolation and relaxation paths that are not
  * device-capable. Match the GPU settings used by hypre's AMS driver so a CUDA/HIP
@@ -30,6 +31,7 @@
 #endif
 
 #define AMS_FIELDS(_X, _s)                                                            \
+   PRECISION_FIELD(_X, _s)                                                            \
    _X(_s, dimension, FIELD_INT, .i = 3)                                               \
    _X(_s, max_iter, FIELD_INT, .i = 1)                                                \
    _X(_s, print_level, FIELD_INT)                                                     \
@@ -66,7 +68,7 @@ hypredrv_AMSCreate(const AMS_args *args, HYPRE_Solver *precon_ptr)
    HYPRE_AMSSetMaxIter(precon, args->max_iter);
    HYPRE_AMSSetTol(precon, args->tolerance);
    HYPRE_AMSSetCycleType(precon, args->cycle_type);
-   HYPRE_AMSSetPrintLevel(precon, args->print_level);
+   HYPRE_AMSSetPrintLevel(precon, hypredrv_PrecisionPrintLevel(args->print_level));
    HYPRE_AMSSetSmoothingOptions(precon, args->relax_type, args->relax_times,
                                 args->relax_weight, args->omega);
    HYPRE_AMSSetAlphaAMGOptions(precon, args->alpha_coarsen_type, args->alpha_agg_levels,
@@ -79,18 +81,4 @@ hypredrv_AMSCreate(const AMS_args *args, HYPRE_Solver *precon_ptr)
    HYPRE_AMSSetBetaAMGCoarseRelaxType(precon, args->beta_coarse_relax_type);
    HYPRE_AMSSetProjectionFrequency(precon, args->proj_freq);
    *precon_ptr = precon;
-}
-
-int
-hypredrv_AMSSetOperators(HYPRE_Solver solver, HYPRE_IJMatrix G, HYPRE_IJVector x,
-                         HYPRE_IJVector y, HYPRE_IJVector z)
-{
-   HYPRE_ParCSRMatrix grad        = hypredrv_IJMatrixParCSR(G);
-   HYPRE_ParVector    px          = hypredrv_IJVectorParVector(x);
-   HYPRE_ParVector    py          = hypredrv_IJVectorParVector(y);
-   HYPRE_ParVector    pz          = hypredrv_IJVectorParVector(z);
-   int                have_coords = (px && py && pz);
-   if (grad) HYPRE_AMSSetDiscreteGradient(solver, grad);
-   if (have_coords) HYPRE_AMSSetCoordinateVectors(solver, px, py, pz);
-   return (grad && have_coords);
 }

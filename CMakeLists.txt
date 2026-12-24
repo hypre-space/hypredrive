@@ -168,6 +168,12 @@ configure_file(
     "${CMAKE_CURRENT_BINARY_DIR}/HYPREDRV_config.h"
 )
 
+# A mixed-precision HYPRE (seen up to 3.2.1) does not install this header, which its
+# HYPRE_struct_mv.h includes. It only declares GPU helpers that hypredrive does not
+# call, so an empty one serves; HYPRE's own is found first when it is there.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_hypre_struct_mv_mup.hpp"
+    "/* Stand-in for a header missing from HYPRE's installation. */\n")
+
 # Include the generated config header
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 
@@ -200,6 +206,7 @@ set(SOURCE_FILES
     src/internal/mgr_reuse.c
     src/internal/mgr_construct.c
     src/internal/precon.c
+    src/internal/precision.c
     src/internal/precon_reuse.c
     src/internal/presets.c
     src/internal/direct.c

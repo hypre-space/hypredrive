@@ -19,6 +19,7 @@
 #include "internal/ilu.h"
 #include "internal/mgr.h"
 #include "internal/object_fwd.h"
+#include "internal/precision.h"
 #include "internal/precon_reuse.h"
 #include "internal/slots.h"
 #include "internal/utils.h"
@@ -101,6 +102,20 @@ typedef struct precon_args_struct
    };
 } precon_args;
 
+/* Operands converted to the preconditioner precision; all NULL while the system's
+ * precision matches. hypre keeps the b/x of a setup, so setup_b/x live until the next
+ * setup; b/x are per-apply buffers reused across Krylov iterations. A_retired keeps the
+ * setup copy that sparsity changes replaced until the next setup: hypre may read it.
+ * apply_A converts a matrix other than the setup one (a separate preconditioning matrix)
+ * until the next Krylov setup. The *_source members are identities, never dereferenced.
+ */
+typedef struct
+{
+   HYPRE_ParCSRMatrix A, A_retired, apply_A, G, C;
+   HYPRE_ParCSRMatrix A_source, apply_A_source;
+   HYPRE_ParVector    coord[3], b, x, setup_b, setup_x;
+} PreconCopies;
+
 struct PreconOps_struct;
 
 typedef struct hypre_Precon_struct
@@ -109,8 +124,10 @@ typedef struct hypre_Precon_struct
    MPI_Comm                       comm;
    const struct PreconOps_struct *ops;
    HYPRE_Int                      setup_called, operators_ok;
+   HYPRE_Precision                precision;
    precon_args                   *args;
    struct Stats_struct           *stats;
+   PreconCopies                   copies;
    /* Struct/SStruct methods: the preconditioning matrix of the last setup. A Krylov
     * solver hands its own operator to the callbacks, and a Struct/SStruct multigrid
     * apply would rebind its finest level to it, so both use this one. Borrowed. */
@@ -145,6 +162,10 @@ int hypredrv_PreconValidateSetup(HYPRE_Precon, HYPRE_Matrix matrix);
 HYPRE_Int hypredrv_PreconKrylovSetup(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
                                      HYPRE_Vector);
 HYPRE_Int hypredrv_PreconKrylovSolve(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
+                                     HYPRE_Vector);
+/* Setup callback of a reused preconditioner: hypre's solves read the operator they are
+ * handed, so a converted operator must follow the current system's entries. */
+HYPRE_Int hypredrv_PreconKrylovReuse(HYPRE_Solver, HYPRE_Matrix, HYPRE_Vector,
                                      HYPRE_Vector);
 /* Standalone setup and application on attached handles (IJ for ParCSR methods).
  * A Struct/SStruct setup reads the layouts of b and x; an application starts from a

@@ -1175,13 +1175,20 @@ MGRFRelaxCreateCandidate(MGR_args *args, MGRComponent_args *cfg, MGRManagedMetho
 }
 
 static void
-MGRFRelaxValidateScaling(const MGRComponent_args *cfg, HYPRE_IJVector vec_nn)
+MGRFRelaxValidateScaling(const MGRComponent_args *cfg, HYPRE_IJVector vec_nn,
+                         HYPRE_Precision precision)
 {
 #if !HYPRE_CHECK_MIN_VERSION(30100, 0)
    (void)vec_nn;
 #endif
    if (cfg && cfg->symmetric_diagonal_scaling)
    {
+      /* The scaling wrapper reads and writes the F-block operands as HYPRE_Complex. */
+      if (precision != HYPRE_OBJECT_PRECISION)
+         hypredrv_ErrorFail(
+            ERROR_INVALID_PRECON,
+            "MGR symmetric_diagonal_scaling is not supported when the MGR "
+            "precision differs from the linear system's");
 #if !HYPRE_CHECK_MIN_VERSION(30100, 0)
       hypredrv_ErrorFail(ERROR_INVALID_PRECON,
                          "MGR symmetric_diagonal_scaling requires hypre >= 3.1.0");
@@ -1213,7 +1220,7 @@ MGRFRelaxValidateAttach(MGR_args *args, int active_lvl, int refresh, int orig,
       hypredrv_ErrorFail(ERROR_INVALID_PRECON,
                          "Unsupported managed MGR F-solver at active level %d",
                          active_lvl);
-   MGRFRelaxValidateScaling(cfg, args->vec_nn);
+   MGRFRelaxValidateScaling(cfg, args->vec_nn, args->precision);
    if (hypredrv_MGRHypreErrorOutstanding())
       hypredrv_ErrorFail(ERROR_INVALID_PRECON,
                          "Cannot replace MGR F-solver with an outstanding hypre error");

@@ -1,5 +1,6 @@
 #include <math.h>
 #include <mpi.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,7 @@
 #include "internal/ilu.h"
 #include "internal/mgr.h"
 #include "internal/mgr_internal.h"
+#include "internal/precision.h"
 #include "internal/precon.h"
 #include "internal/solver.h"
 #include "internal/yaml.h"
@@ -1539,18 +1541,23 @@ test_amg_dof_func_air_rbms_and_destroy_paths(void)
    /* 3. AMG destroy paths: smoothers without setup, RBMs loop, log dispatch with no RBMs
     */
    {
+      /* hypre lays out its AMG data per precision: the teardown guard has to work for
+       * objects of every precision, not only the build's own. */
       const int smoothers[] = {4, 5};
-      for (size_t i = 0; i < sizeof(smoothers) / sizeof(smoothers[0]); i++)
-      {
-         precon_args args;
-         hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
-         args.amg.smoother.type       = smoothers[i];
-         args.amg.smoother.num_levels = 1;
-         HYPRE_Precon precon          = NULL;
-         hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
-         hypredrv_PreconDestroy(&precon, NULL, 0);
-         ASSERT_NULL(precon);
-      }
+      for (size_t p = 0; p < hypredrv_PrecisionMap.size; p++)
+         for (size_t i = 0; i < sizeof(smoothers) / sizeof(smoothers[0]); i++)
+         {
+            precon_args args;
+            hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+            args.amg.precision     = (HYPRE_Precision)hypredrv_PrecisionMap.data[p].num;
+            args.amg.smoother.type = smoothers[i];
+            args.amg.smoother.num_levels = 1;
+            HYPRE_Precon precon          = NULL;
+            hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0,
+                                  NULL);
+            hypredrv_PreconDestroy(&precon, NULL, 0);
+            ASSERT_NULL(precon);
+         }
 
       precon_args args;
       hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
@@ -1812,6 +1819,19 @@ test_precon_supports_device(void)
 {
    precon_args args;
    char        reason[160];
+
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   /* hypre converts matrices on the host only. */
+   const precon_t methods[] = {PRECON_BOOMERAMG, PRECON_MGR, PRECON_ILU, PRECON_AMS};
+   for (size_t m = 0; m < sizeof(methods) / sizeof(methods[0]); m++)
+   {
+      hypredrv_PreconArgsSetDefaultsForMethod(methods[m], &args);
+      ASSERT_TRUE(hypredrv_PreconSupportsDevice(&args, reason, sizeof(reason)));
+      args.amg.precision = HYPRE_REAL_SINGLE;
+      ASSERT_FALSE(hypredrv_PreconSupportsDevice(&args, reason, sizeof(reason)));
+      ASSERT_NOT_NULL(strstr(reason, "precision"));
+   }
+#endif
 
    hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
    ASSERT_TRUE(hypredrv_PreconSupportsDevice(&args, reason, sizeof(reason)));
@@ -3563,6 +3583,71 @@ test_mgr_nested_solvers_and_destroy_variants(void)
    hypredrv_IntArrayDestroy(&dofmap1);
 }
 
+/* A component whose hypre solve reads the matrix of its setup is never kept. */
+static void
+test_mgr_component_reuse_needs_no_setup_matrix(void)
+{
+#if HYPRE_CHECK_MIN_VERSION(30100, 50)
+   for (int c = 0; c < 10; c++)
+   {
+      bool     reads = (bool)(c % 2);
+      MGR_args mgr;
+      hypredrv_FieldDefaults(&hypredrv_MGRSchema, &mgr);
+      mgr.num_levels          = 2;
+      mgr.num_active_levels   = 1;
+      mgr.active_level_map[0] = 0;
+      MGRcls_args *coarse     = &mgr.coarsest_level;
+      precon_test_set_static_mgr_component_reuse(&coarse->reuse, 100);
+      NestedKrylov_args *krylov = NULL;
+      if (c / 2 >= 2)
+      {
+         krylov = (NestedKrylov_args *)calloc(1, sizeof(*krylov));
+         hypredrv_NestedKrylovSetDefaultArgs(krylov);
+         krylov->has_precon = 1;
+         coarse->use_krylov = 1;
+         coarse->krylov     = krylov;
+      }
+      switch (c / 2)
+      {
+         case 0: /* ILU */
+            coarse->type = 32;
+            hypredrv_FieldDefaults(&hypredrv_ILUSchema, &coarse->ilu);
+            coarse->ilu.type = reads ? 50 : 0;
+            break;
+         case 1: /* AMG with an ILU smoother */
+            coarse->type = 0;
+            hypredrv_FieldDefaults(&hypredrv_AMGSchema, &coarse->amg);
+            coarse->amg.smoother.type       = 5;
+            coarse->amg.smoother.num_levels = 1;
+            coarse->amg.smoother.ilu.type   = reads ? 50 : 0;
+            break;
+         case 2: /* the same two under a nested Krylov solver */
+            hypredrv_PreconArgsSetDefaultsForMethod(PRECON_ILU, &krylov->precon);
+            krylov->precon.ilu.type = reads ? 50 : 0;
+            break;
+         case 3:
+            hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &krylov->precon);
+            krylov->precon.amg.smoother.type       = 5;
+            krylov->precon.amg.smoother.num_levels = 1;
+            krylov->precon.amg.smoother.ilu.type   = reads ? 50 : 0;
+            break;
+         default: /* nested MGR with v(1,0) F-relaxation */
+            hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &krylov->precon);
+            krylov->precon.mgr.num_levels                 = 2;
+            krylov->precon.mgr.level[0].f_relaxation.type = reads ? 1 : 7;
+            break;
+      }
+      ASSERT_EQ(hypredrv_MGRComponentReuseSetupMode(&mgr, NULL, 1), 1);
+      ASSERT_EQ(coarse->reuse.warned_type_unsupported, reads);
+      hypredrv_MGRSelectCachedSolversToKeep(&mgr, NULL, NULL, 1);
+      ASSERT_EQ(mgr.keep_csolver != 0, !reads);
+      coarse->krylov     = NULL;
+      coarse->use_krylov = 0;
+      free(krylov);
+   }
+#endif
+}
+
 static void
 test_mgr_component_reuse_refresh_and_failed_setup(void)
 {
@@ -4147,6 +4232,926 @@ test_amg_subblock_args_and_schema(void)
    }
 }
 
+static void
+test_PreconPrecision_valid_values_and_defaults(void)
+{
+   /* The map lists the precisions this build can run. */
+   StrIntMapArray map   = hypredrv_PrecisionMap;
+   int            value = -1;
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   ASSERT_EQ(map.size, 3);
+   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "single", &value));
+   ASSERT_EQ(value, HYPRE_REAL_SINGLE);
+   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "double", &value));
+   ASSERT_EQ(value, HYPRE_REAL_DOUBLE);
+   ASSERT_TRUE(hypredrv_StrIntMapArrayLookup(map, "longdouble", &value));
+   ASSERT_EQ(value, HYPRE_REAL_LONGDOUBLE);
+#else
+   ASSERT_EQ(map.size, 1);
+   ASSERT_EQ(map.data[0].num, HYPRE_OBJECT_PRECISION);
+#endif
+   ASSERT_FALSE(hypredrv_StrIntMapArrayLookup(map, "half", &value));
+
+   AMG_args  amg;
+   ILU_args  ilu;
+   FSAI_args fsai;
+   MGR_args  mgr;
+   AMS_args  ams;
+   ADS_args  ads;
+   hypredrv_FieldDefaults(&hypredrv_AMGSchema, &amg);
+   hypredrv_FieldDefaults(&hypredrv_ILUSchema, &ilu);
+   hypredrv_FieldDefaults(&hypredrv_FSAISchema, &fsai);
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &mgr);
+   hypredrv_FieldDefaults(&hypredrv_AMSSchema, &ams);
+   hypredrv_FieldDefaults(&hypredrv_ADSSchema, &ads);
+   ASSERT_EQ(amg.precision, HYPRE_OBJECT_PRECISION);
+   ASSERT_EQ(ilu.precision, HYPRE_OBJECT_PRECISION);
+   ASSERT_EQ(fsai.precision, HYPRE_OBJECT_PRECISION);
+   ASSERT_EQ(mgr.precision, HYPRE_OBJECT_PRECISION);
+   ASSERT_EQ(ams.precision, HYPRE_OBJECT_PRECISION);
+   ASSERT_EQ(ads.precision, HYPRE_OBJECT_PRECISION);
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+   Schwarz_args schwarz;
+   hypredrv_FieldDefaults(&hypredrv_SchwarzSchema, &schwarz);
+   ASSERT_EQ(schwarz.precision, HYPRE_OBJECT_PRECISION);
+#endif
+   hypredrv_MGRDestroyNestedSolverArgs(&mgr);
+}
+
+static void
+test_PreconSetArgsFromYAML_precision_rejects_invalid_value(void)
+{
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+
+   YAMLnode *parent         = hypredrv_YAMLnodeCreate("preconditioner", "", 0);
+   YAMLnode *amg_node       = add_child(parent, "amg", "", 1);
+   YAMLnode *precision_node = add_child(amg_node, "precision", "half", 2);
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_PreconSetMethodArgs(PRECON_BOOMERAMG, &args, amg_node);
+
+   ASSERT_EQ(precision_node->valid, YAML_NODE_INVALID_VAL);
+   ASSERT_EQ(args.amg.precision, HYPRE_OBJECT_PRECISION);
+
+   hypredrv_YAMLnodeDestroy(parent);
+}
+
+#ifndef HYPREDRV_HAVE_MIXED_PRECISION
+/* Name of the precision this hypre build creates objects at; the only value a
+ * build without runtime-precision support accepts. */
+static const char *
+precon_test_object_precision_name(void)
+{
+   return HYPRE_OBJECT_PRECISION == HYPRE_REAL_SINGLE       ? "single"
+          : HYPRE_OBJECT_PRECISION == HYPRE_REAL_LONGDOUBLE ? "longdouble"
+                                                            : "double";
+}
+#endif
+
+/* A nested component keeps the precision it was given at parse time (it is
+ * coerced to the hierarchy precision later, by hypredrv_MGRCreate). With
+ * runtime-precision support the parent and the nested value both differ from
+ * the default and from each other, so neither assertion holds by accident. */
+static void
+test_PreconSetArgsFromYAML_mgr_nested_precision(void)
+{
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &args);
+
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   const char     *mgr_name = "single", *ilu_name = "longdouble";
+   HYPRE_Precision mgr_precision = HYPRE_REAL_SINGLE;
+   HYPRE_Precision ilu_precision = HYPRE_REAL_LONGDOUBLE;
+   if (HYPRE_OBJECT_PRECISION != HYPRE_REAL_DOUBLE)
+   {
+      mgr_name      = "double";
+      mgr_precision = HYPRE_REAL_DOUBLE;
+      ilu_name = HYPRE_OBJECT_PRECISION == HYPRE_REAL_SINGLE ? "longdouble" : "single";
+      ilu_precision = HYPRE_OBJECT_PRECISION == HYPRE_REAL_SINGLE ? HYPRE_REAL_LONGDOUBLE
+                                                                  : HYPRE_REAL_SINGLE;
+   }
+#else
+   const char     *mgr_name = precon_test_object_precision_name(), *ilu_name = mgr_name;
+   HYPRE_Precision mgr_precision = HYPRE_OBJECT_PRECISION;
+   HYPRE_Precision ilu_precision = HYPRE_OBJECT_PRECISION;
+#endif
+
+   YAMLnode *parent   = hypredrv_YAMLnodeCreate("preconditioner", "", 0);
+   YAMLnode *mgr_node = add_child(parent, "mgr", "", 1);
+   add_child(mgr_node, "precision", mgr_name, 2);
+   YAMLnode *levels = add_child(mgr_node, "level", "", 2);
+   YAMLnode *lvl0   = add_child(levels, "0", "", 3);
+   add_child(lvl0, "f_dofs", "[0]", 4);
+   YAMLnode *frelax = add_child(lvl0, "f_relaxation", "", 4);
+   YAMLnode *ilu    = add_child(frelax, "ilu", "", 5);
+   add_child(ilu, "precision", ilu_name, 6);
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_PreconSetMethodArgs(PRECON_MGR, &args, mgr_node);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(args.mgr.precision, mgr_precision);
+   ASSERT_EQ(args.mgr.level[0].f_relaxation.ilu.precision, ilu_precision);
+
+   hypredrv_YAMLnodeDestroy(parent);
+}
+
+/* Without runtime-precision support, any precision other than the build's own
+ * is rejected at parse time instead of being silently ignored. */
+static void
+test_PreconSetArgsFromYAML_precision_requires_mixed_build(void)
+{
+#ifndef HYPREDRV_HAVE_MIXED_PRECISION
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+
+   YAMLnode *parent   = hypredrv_YAMLnodeCreate("preconditioner", "", 0);
+   YAMLnode *amg_node = add_child(parent, "amg", "", 1);
+   YAMLnode *node =
+      add_child(amg_node, "precision",
+                HYPRE_OBJECT_PRECISION == HYPRE_REAL_SINGLE ? "double" : "single", 2);
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_PreconSetMethodArgs(PRECON_BOOMERAMG, &args, amg_node);
+   ASSERT_EQ(node->valid, YAML_NODE_INVALID_VAL);
+   ASSERT_EQ(args.amg.precision, HYPRE_OBJECT_PRECISION);
+   hypredrv_ErrorCodeResetAll();
+
+   hypredrv_YAMLnodeDestroy(parent);
+#endif
+}
+
+/* hypre runs a solver hierarchy at a single precision; a nested solver created at
+ * a different precision than its enclosing solver segfaults at solve time. Verify
+ * hypredrv_MGRArgsForcePrecision (invoked by hypredrv_MGRCreate) coerces every
+ * nested component -- F/G-relaxation, coarsest solver, and a nested MGR -- to the
+ * top-level precision. HYPRE_REAL_* exist in all builds, so this runs regardless
+ * of HYPREDRV_HAVE_MIXED_PRECISION. */
+static void
+test_MGRArgsForcePrecision_coerces_nested_components(void)
+{
+   MGR_args mgr;
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, &mgr);
+
+   MGR_args *nested = (MGR_args *)malloc(sizeof(MGR_args));
+   hypredrv_FieldDefaults(&hypredrv_MGRSchema, nested);
+
+   /* A hierarchy that deliberately mixes precisions everywhere. */
+   mgr.precision                               = HYPRE_REAL_SINGLE;
+   mgr.level[0].f_relaxation.amg.precision     = HYPRE_REAL_DOUBLE;
+   mgr.level[0].g_relaxation.amg.precision     = HYPRE_REAL_LONGDOUBLE;
+   mgr.level[1].f_relaxation.mgr               = nested; /* nested MGR F-relaxation */
+   nested->precision                           = HYPRE_REAL_DOUBLE;
+   nested->level[0].f_relaxation.amg.precision = HYPRE_REAL_DOUBLE;
+   nested->coarsest_level.amg.precision        = HYPRE_REAL_LONGDOUBLE;
+   mgr.coarsest_level.amg.precision            = HYPRE_REAL_DOUBLE;
+
+   hypredrv_MGRArgsForcePrecision(&mgr, mgr.precision);
+
+   ASSERT_EQ(mgr.precision, HYPRE_REAL_SINGLE);
+   ASSERT_EQ(mgr.level[0].f_relaxation.amg.precision, HYPRE_REAL_SINGLE);
+   ASSERT_EQ(mgr.level[0].g_relaxation.amg.precision, HYPRE_REAL_SINGLE);
+   ASSERT_EQ(mgr.coarsest_level.amg.precision, HYPRE_REAL_SINGLE);
+   /* Recursion reaches the nested MGR and its components. */
+   ASSERT_EQ(nested->precision, HYPRE_REAL_SINGLE);
+   ASSERT_EQ(nested->level[0].f_relaxation.amg.precision, HYPRE_REAL_SINGLE);
+   ASSERT_EQ(nested->coarsest_level.amg.precision, HYPRE_REAL_SINGLE);
+
+   mgr.level[1].f_relaxation.mgr = NULL;
+   free(nested);
+}
+
+/* A standalone setup+apply on a single-precision preconditioner must convert its
+ * operands (hypredrv_PreconApply does not go through a Krylov solver). A 1x1
+ * block diagonal system is solved exactly by AMG's coarsest-level solve, so the
+ * single-precision result matches b/diag to single-precision accuracy. */
+static void
+test_PreconApply_single_precision_standalone(void)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   TEST_HYPRE_INIT();
+
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+   args.amg.precision = HYPRE_REAL_SINGLE;
+
+   HYPRE_Precon precon = NULL;
+   hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
+   ASSERT_NOT_NULL(precon);
+   ASSERT_EQ(precon->precision, HYPRE_REAL_SINGLE);
+
+   const HYPRE_Int n   = 6;
+   HYPRE_IJMatrix  mat = precon_test_ij_matrix_diag(n, 2.0);
+   HYPRE_IJVector  b = NULL, x = NULL;
+   HYPRE_IJVector *vecs[2] = {&b, &x};
+   for (int v = 0; v < 2; v++)
+   {
+      ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, n - 1, vecs[v]), 0);
+      ASSERT_EQ(HYPRE_IJVectorSetObjectType(*vecs[v], HYPRE_PARCSR), 0);
+      ASSERT_EQ(HYPRE_IJVectorInitialize(*vecs[v]), 0);
+      for (HYPRE_Int i = 0; i < n; i++)
+      {
+         HYPRE_BigInt row   = (HYPRE_BigInt)i;
+         double       value = (v == 0) ? 1.0 : 0.0;
+         ASSERT_EQ(HYPRE_IJVectorSetValues(*vecs[v], 1, &row, &value), 0);
+      }
+      ASSERT_EQ(HYPRE_IJVectorAssemble(*vecs[v]), 0);
+   }
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+
+   for (HYPRE_Int i = 0; i < n; i++)
+   {
+      HYPRE_BigInt  row   = (HYPRE_BigInt)i;
+      HYPRE_Complex value = 0.0;
+      ASSERT_EQ(HYPRE_IJVectorGetValues(x, 1, &row, &value), 0);
+      ASSERT_EQ_DOUBLE((double)value, 0.5, 1e-5);
+   }
+
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(mat), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(x), 0);
+   hypredrv_PreconDestroy(&precon, NULL, 0);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+/* Assemble a constant ParCSR IJ vector of `n` entries. */
+static HYPRE_IJVector
+precon_test_ij_vector_constant(HYPRE_Int n, double value)
+{
+   HYPRE_IJVector vec = NULL;
+   ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, n - 1, &vec), 0);
+   ASSERT_EQ(HYPRE_IJVectorSetObjectType(vec, HYPRE_PARCSR), 0);
+   ASSERT_EQ(HYPRE_IJVectorInitialize(vec), 0);
+   for (HYPRE_Int i = 0; i < n; i++)
+   {
+      HYPRE_BigInt  row   = (HYPRE_BigInt)i;
+      HYPRE_Complex entry = (HYPRE_Complex)value;
+      ASSERT_EQ(HYPRE_IJVectorSetValues(vec, 1, &row, &entry), 0);
+   }
+   ASSERT_EQ(HYPRE_IJVectorAssemble(vec), 0);
+   return vec;
+}
+
+static void
+precon_test_assert_ij_vector_constant(HYPRE_IJVector vec, HYPRE_Int n, double expected)
+{
+   for (HYPRE_Int i = 0; i < n; i++)
+   {
+      HYPRE_BigInt  row   = (HYPRE_BigInt)i;
+      HYPRE_Complex value = 0.0;
+      ASSERT_EQ(HYPRE_IJVectorGetValues(vec, 1, &row, &value), 0);
+      ASSERT_EQ_DOUBLE((double)value, expected, 1e-5);
+   }
+}
+#endif
+
+/* A benign error left in hypre's sticky global flag (here the convergence code
+ * an inner solver raises at max_iter) must not make the precision adapter skip
+ * the apply: the converted-operand copies report that flag as their status. */
+static void
+test_PreconApply_non_double_ignores_stale_hypre_error(void)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   TEST_HYPRE_INIT();
+
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+   args.amg.precision = HYPRE_REAL_SINGLE;
+
+   HYPRE_Precon precon = NULL;
+   hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
+   ASSERT_NOT_NULL(precon);
+
+   const HYPRE_Int n   = 6;
+   HYPRE_IJMatrix  mat = precon_test_ij_matrix_diag(n, 2.0);
+   HYPRE_IJVector  b   = precon_test_ij_vector_constant(n, 1.0);
+   HYPRE_IJVector  x   = precon_test_ij_vector_constant(n, 0.0);
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+
+   /* Two applies: the first also builds the cached work vectors, the second
+    * goes through the per-apply copy. */
+   for (int apply = 0; apply < 2; apply++)
+   {
+      ASSERT_EQ(HYPRE_IJVectorDestroy(x), 0);
+      x = precon_test_ij_vector_constant(n, 0.0);
+      hypre_error(HYPRE_ERROR_CONV);
+      ASSERT_TRUE(HYPRE_GetError() != 0);
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
+      /* hypre's getters report the sticky flag too; clear it before reading. */
+      HYPRE_ClearAllErrors();
+      precon_test_assert_ij_vector_constant(x, n, 0.5);
+   }
+   hypredrv_ErrorCodeResetAll();
+
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(mat), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(x), 0);
+   hypredrv_PreconDestroy(&precon, NULL, 0);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+/* Systems AMG installs its dof_func after the preconditioner is created, i.e.
+ * outside the precision guard used to create it; the setter must still reach
+ * the object at its own precision or setup crashes on a mislaid pointer. */
+static void
+test_AMGSetDofFunc_non_double_precision(void)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   TEST_HYPRE_INIT();
+   const HYPRE_Precision precisions[] = {HYPRE_REAL_SINGLE, HYPRE_REAL_LONGDOUBLE};
+
+   for (size_t p = 0; p < sizeof(precisions) / sizeof(precisions[0]); p++)
+   {
+      precon_args args;
+      hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+      args.amg.precision                = precisions[p];
+      args.amg.coarsening.num_functions = 2;
+
+      HYPRE_Precon precon = NULL;
+      hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
+      ASSERT_NOT_NULL(precon);
+
+      const HYPRE_Int n      = 6;
+      HYPRE_IJMatrix  mat    = precon_test_ij_matrix_diag(n, 2.0);
+      HYPRE_IJVector  b      = precon_test_ij_vector_constant(n, 1.0);
+      HYPRE_IJVector  x      = precon_test_ij_vector_constant(n, 0.0);
+      IntArray       *dofmap = NULL;
+      hypredrv_IntArrayBuildPattern(MPI_COMM_SELF, 3, 2, false, &dofmap);
+
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_AMGSetDofFunc(&args.amg, dofmap, precon->main, mat);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      precon_test_assert_ij_vector_constant(x, n, 0.5);
+
+      hypredrv_IntArrayDestroy(&dofmap);
+      ASSERT_EQ(HYPRE_IJMatrixDestroy(mat), 0);
+      ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
+      ASSERT_EQ(HYPRE_IJVectorDestroy(x), 0);
+      hypredrv_PreconDestroy(&precon, NULL, 0);
+   }
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+/* hypre setup routines keep the b/x handles they are given (hypre_ILUSolve even
+ * writes to the stored x), so the converted setup vectors must stay alive after
+ * setup returns, stay separate from the per-apply cache, and be replaced by the
+ * next setup. */
+static void
+test_PreconKrylovSetup_keeps_converted_setup_vectors(void)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   TEST_HYPRE_INIT();
+
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_ILU, &args);
+   args.ilu.precision = HYPRE_REAL_SINGLE;
+
+   HYPRE_Precon precon = NULL;
+   hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
+   ASSERT_NOT_NULL(precon);
+
+   const HYPRE_Int n     = 6;
+   HYPRE_IJMatrix  mat   = precon_test_ij_matrix_diag(n, 2.0);
+   HYPRE_IJVector  b     = precon_test_ij_vector_constant(n, 1.0);
+   HYPRE_IJVector  x     = precon_test_ij_vector_constant(n, 0.0);
+   void           *par_A = NULL, *par_b = NULL, *par_x = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(mat, &par_A), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(b, &par_b), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(x, &par_x), 0);
+
+   for (int setup = 0; setup < 2; setup++)
+   {
+      hypredrv_ErrorCodeResetAll();
+      ASSERT_EQ(hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                                           (HYPRE_Vector)par_b, (HYPRE_Vector)par_x),
+                0);
+      ASSERT_NOT_NULL(precon->copies.A);
+      ASSERT_NOT_NULL(precon->copies.setup_b);
+      ASSERT_NOT_NULL(precon->copies.setup_x);
+      ASSERT_EQ(hypre_ParVectorPrecision((hypre_ParVector *)precon->copies.setup_x),
+                HYPRE_REAL_SINGLE);
+      /* Setup invalidates the per-apply cache; the first apply rebuilds it. */
+      ASSERT_NULL(precon->copies.b);
+      ASSERT_NULL(precon->copies.x);
+
+      ASSERT_EQ(hypredrv_PreconKrylovSolve((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                                           (HYPRE_Vector)par_b, (HYPRE_Vector)par_x),
+                0);
+      ASSERT_NOT_NULL(precon->copies.x);
+      ASSERT_TRUE(precon->copies.x != precon->copies.setup_x);
+      ASSERT_TRUE(precon->copies.b != precon->copies.setup_b);
+      precon_test_assert_ij_vector_constant(x, n, 0.5);
+   }
+
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(mat), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(x), 0);
+   hypredrv_PreconDestroy(&precon, NULL, 0);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+/* Operands that already match the preconditioner precision are used as they
+ * are: no converted matrix and no work vectors. */
+static void
+test_PreconApply_matching_precision_makes_no_copies(void)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   TEST_HYPRE_INIT();
+
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+   ASSERT_EQ(args.amg.precision, HYPRE_OBJECT_PRECISION);
+
+   HYPRE_Precon precon = NULL;
+   hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
+   ASSERT_NOT_NULL(precon);
+
+   const HYPRE_Int n   = 6;
+   HYPRE_IJMatrix  mat = precon_test_ij_matrix_diag(n, 2.0);
+   HYPRE_IJVector  b   = precon_test_ij_vector_constant(n, 1.0);
+   HYPRE_IJVector  x   = precon_test_ij_vector_constant(n, 0.0);
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat, NULL, NULL);
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat, (HYPRE_Vector)b, (HYPRE_Vector)x);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NULL(precon->copies.A);
+   ASSERT_NULL(precon->copies.b);
+   ASSERT_NULL(precon->copies.x);
+   ASSERT_NULL(precon->copies.setup_b);
+   ASSERT_NULL(precon->copies.setup_x);
+   precon_test_assert_ij_vector_constant(x, n, 0.5);
+
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(mat), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(x), 0);
+   hypredrv_PreconDestroy(&precon, NULL, 0);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+/* The copy hypre was set up on outlives any number of sparsity changes, until the next
+ * setup replaces it. A matrix that comes back after another one took its place is
+ * converted again: its address says nothing about its entries. */
+static void
+test_PreconKrylovReuse_converted_matrix_lifetime(void)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   TEST_HYPRE_INIT();
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+   args.amg.precision  = HYPRE_REAL_SINGLE;
+   HYPRE_Precon precon = NULL;
+   hypredrv_PreconCreate(MPI_COMM_SELF, &args, NULL, NULL, &precon, NULL, 0, NULL);
+   ASSERT_NOT_NULL(precon);
+
+   HYPRE_IJMatrix mats[3] = {precon_test_ij_matrix_diag(2, 2.0),
+                             precon_test_ij_matrix_2x2(),
+                             precon_test_ij_matrix_diag(2, 4.0)};
+   HYPRE_IJVector b       = precon_test_ij_vector_constant(2, 1.0);
+   HYPRE_IJVector x       = precon_test_ij_vector_constant(2, 0.0);
+   void          *par[3] = {NULL}, *par_b = NULL, *par_x = NULL;
+   for (int i = 0; i < 3; i++)
+      ASSERT_EQ(HYPRE_IJMatrixGetObject(mats[i], &par[i]), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(b, &par_b), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(x, &par_x), 0);
+   HYPRE_Solver  solver = (HYPRE_Solver)precon;
+   HYPRE_Vector  vb = (HYPRE_Vector)par_b, vx = (HYPRE_Vector)par_x;
+   PreconCopies *c  = &precon->copies;
+
+   hypredrv_ErrorCodeResetAll();
+   ASSERT_EQ(hypredrv_PreconKrylovSetup(solver, (HYPRE_Matrix)par[0], vb, vx), 0);
+   HYPRE_ParCSRMatrix setup_copy = c->A;
+   ASSERT_NOT_NULL(setup_copy);
+   for (int i = 1; i < 3; i++)
+   {
+      /* A matrix of another sparsity at the address of the freed setup matrix. */
+      c->A_source = (HYPRE_ParCSRMatrix)par[i];
+      ASSERT_EQ(hypredrv_PreconKrylovReuse(solver, (HYPRE_Matrix)par[i], vb, vx), 0);
+      ASSERT_TRUE(c->A != setup_copy);
+      ASSERT_PTR_EQ(c->A_retired, setup_copy);
+   }
+   ASSERT_EQ(hypredrv_PreconKrylovSetup(solver, (HYPRE_Matrix)par[1], vb, vx), 0);
+   ASSERT_NULL(c->A_retired);
+   ASSERT_PTR_EQ(c->A_source, par[1]);
+
+   /* Another matrix, then the setup one with new entries. */
+   ASSERT_EQ(hypredrv_PreconKrylovReuse(solver, (HYPRE_Matrix)par[0], vb, vx), 0);
+   ASSERT_EQ(hypredrv_PreconKrylovSolve(solver, (HYPRE_Matrix)par[0], vb, vx), 0);
+   hypre_CSRMatrix *diag     = hypre_ParCSRMatrixDiag((hypre_ParCSRMatrix *)par[1]);
+   hypre_CSRMatrixData(diag)[0] = 7.0;
+   ASSERT_EQ(hypredrv_PreconKrylovReuse(solver, (HYPRE_Matrix)par[1], vb, vx), 0);
+   ASSERT_EQ(hypredrv_PreconKrylovSolve(solver, (HYPRE_Matrix)par[1], vb, vx), 0);
+   ASSERT_NOT_NULL(c->apply_A);
+   hypre_ParCSRMatrix *used = (hypre_ParCSRMatrix *)c->apply_A;
+   ASSERT_EQ_DOUBLE(
+      (double)((float *)hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(used)))[0], 7.0,
+      1e-6);
+   ASSERT_NOT_NULL(hypre_ParCSRMatrixCommPkg(used));
+
+   hypredrv_PreconDestroy(&precon, NULL, 0);
+   for (int i = 0; i < 3; i++) ASSERT_EQ(HYPRE_IJMatrixDestroy(mats[i]), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(x), 0);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+/* hypre hands the apply the matrix of the linear system. When that is not the
+ * matrix the preconditioner was set up with, it gets its own converted copy,
+ * which the next Krylov setup drops. */
+static void
+test_PreconApply_converts_apply_time_matrix(void)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   TEST_HYPRE_INIT();
+
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+   args.amg.precision = HYPRE_REAL_SINGLE;
+
+   HYPRE_Precon precon = NULL;
+   hypredrv_PreconCreate(MPI_COMM_WORLD, &args, NULL, NULL, &precon, NULL, 0, NULL);
+   ASSERT_NOT_NULL(precon);
+
+   const HYPRE_Int n     = 6;
+   HYPRE_IJMatrix  mat_M = precon_test_ij_matrix_diag(n, 2.0);
+   HYPRE_IJMatrix  mat_A = precon_test_ij_matrix_diag(n, 4.0);
+   HYPRE_IJVector  b     = precon_test_ij_vector_constant(n, 1.0);
+   HYPRE_IJVector  x     = precon_test_ij_vector_constant(n, 0.0);
+   void           *par_M = NULL, *par_A = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(mat_M, &par_M), 0);
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(mat_A, &par_A), 0);
+
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat_M, NULL, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(precon->copies.A);
+   ASSERT_PTR_EQ(precon->copies.A_source, par_M);
+   ASSERT_NULL(precon->copies.apply_A);
+
+   /* Same matrix as the setup: the setup copy serves the apply */
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat_M, (HYPRE_Vector)b, (HYPRE_Vector)x);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NULL(precon->copies.apply_A);
+
+   /* Another matrix: converted on first use, then cached */
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat_A, (HYPRE_Vector)b, (HYPRE_Vector)x);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(precon->copies.apply_A);
+   ASSERT_PTR_EQ(precon->copies.apply_A_source, par_A);
+   ASSERT_EQ(hypre_ParCSRMatrixPrecision((hypre_ParCSRMatrix *)precon->copies.apply_A),
+             HYPRE_REAL_SINGLE);
+   ASSERT_EQ_DOUBLE((double)((float *)hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(
+                       (hypre_ParCSRMatrix *)precon->copies.apply_A)))[0],
+                    4.0, 1e-6);
+   HYPRE_ParCSRMatrix apply_copy = precon->copies.apply_A;
+   void              *par_b = NULL, *par_x = NULL;
+   ASSERT_EQ(HYPRE_IJVectorGetObject(b, &par_b), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(x, &par_x), 0);
+   ASSERT_EQ(hypredrv_PreconKrylovSolve((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                                        (HYPRE_Vector)par_b, (HYPRE_Vector)par_x),
+             0);
+   ASSERT_PTR_EQ(precon->copies.apply_A, apply_copy);
+   ASSERT_NULL(precon->copies.A_source); /* until the next setup */
+
+   /* A second setup keeps the setup copy's address (kept MGR components still
+    * read it) and refreshes its entries */
+   HYPRE_ParCSRMatrix setup_copy = precon->copies.A;
+   {
+      HYPRE_Int    ncols = 1;
+      HYPRE_BigInt row   = 0;
+      double       value = 8.0;
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(mat_M, 1, &ncols, &row, &row, &value), 0);
+      ASSERT_EQ(HYPRE_IJMatrixAssemble(mat_M), 0);
+   }
+   hypredrv_PreconSetup(precon, (HYPRE_Matrix)mat_M, NULL, NULL);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_PTR_EQ(precon->copies.A, setup_copy);
+   ASSERT_EQ_DOUBLE((double)((float *)hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(
+                       (hypre_ParCSRMatrix *)precon->copies.A)))[0],
+                    8.0, 1e-6);
+
+   /* Standalone apply sees entries changed since the setup */
+   {
+      HYPRE_Int    ncols = 1;
+      HYPRE_BigInt row   = 0;
+      double       value = 16.0;
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(mat_M, 1, &ncols, &row, &row, &value), 0);
+      ASSERT_EQ(HYPRE_IJMatrixAssemble(mat_M), 0);
+   }
+   hypredrv_PreconApply(precon, (HYPRE_Matrix)mat_M, (HYPRE_Vector)b, (HYPRE_Vector)x);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_PTR_EQ(precon->copies.A, setup_copy);
+   ASSERT_EQ_DOUBLE((double)((float *)hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(
+                       (hypre_ParCSRMatrix *)precon->copies.A)))[0],
+                    16.0, 1e-6);
+
+   /* The next linear system may change the entries behind the same handle */
+   ASSERT_EQ(
+      hypredrv_PreconKrylovReuse((HYPRE_Solver)precon, (HYPRE_Matrix)par_M, NULL, NULL),
+      0);
+   ASSERT_NULL(precon->copies.apply_A);
+   ASSERT_NOT_NULL(precon->copies.A);
+
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(mat_M), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(mat_A), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(x), 0);
+   hypredrv_PreconDestroy(&precon, NULL, 0);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+/* Assemble a 3x3 ParCSR IJ matrix with a full diagonal of `diag` and one extra
+ * entry of 1 at (extra_row, extra_col). */
+static HYPRE_IJMatrix
+precon_test_ij_matrix_diag_plus_one(double diag, HYPRE_BigInt extra_row,
+                                    HYPRE_BigInt extra_col)
+{
+   HYPRE_IJMatrix mat = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 2, 0, 2, &mat), 0);
+   ASSERT_EQ(HYPRE_IJMatrixSetObjectType(mat, HYPRE_PARCSR), 0);
+   ASSERT_EQ(HYPRE_IJMatrixInitialize(mat), 0);
+   for (HYPRE_BigInt i = 0; i < 3; i++)
+   {
+      HYPRE_Int ncols = 1;
+      double    value = diag;
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(mat, 1, &ncols, &i, &i, &value), 0);
+   }
+   {
+      HYPRE_Int ncols = 1;
+      double    value = 1.0;
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(mat, 1, &ncols, &extra_row, &extra_col, &value),
+                0);
+   }
+   ASSERT_EQ(HYPRE_IJMatrixAssemble(mat), 0);
+   return mat;
+}
+
+static HYPRE_ParCSRMatrix
+precon_test_par_object(HYPRE_IJMatrix mat)
+{
+   void *object = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(mat, &object), 0);
+   return (HYPRE_ParCSRMatrix)object;
+}
+
+static void
+precon_test_destroy_single_matrix(HYPRE_ParCSRMatrix matrix)
+{
+   HYPRE_Precision previous = hypredrv_PrecisionPush(HYPRE_REAL_SINGLE);
+   HYPRE_ParCSRMatrixDestroy(matrix);
+   hypredrv_PrecisionPop(previous);
+}
+#endif
+
+/* Refreshing a converted copy keeps the object only when the sparsity pattern
+ * is the same. Equal row, column and nonzero counts are not enough: hypre's
+ * copy overwrites the index arrays without rebuilding what depends on them. */
+static void
+test_PreconMatrixRefresh_replaces_copy_on_new_pattern(void)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   TEST_HYPRE_INIT();
+
+   HYPRE_IJMatrix first      = precon_test_ij_matrix_diag_plus_one(2.0, 0, 1);
+   HYPRE_IJMatrix new_values = precon_test_ij_matrix_diag_plus_one(5.0, 0, 1);
+   HYPRE_IJMatrix new_column = precon_test_ij_matrix_diag_plus_one(2.0, 0, 2);
+   HYPRE_IJMatrix new_row    = precon_test_ij_matrix_diag_plus_one(2.0, 1, 2);
+
+   HYPRE_ParCSRMatrix copy =
+      HYPRE_ParCSRMatrixClone_mp(precon_test_par_object(first), HYPRE_REAL_SINGLE);
+   HYPRE_ParCSRMatrix original = copy, retired = NULL;
+   ASSERT_NOT_NULL(copy);
+
+   /* Same pattern: entries copied into the same object */
+   ASSERT_EQ(hypredrv_PrecisionMatrixRefresh(
+                MPI_COMM_SELF, precon_test_par_object(new_values), &copy, &retired),
+             PRECISION_REFRESH_COPIED);
+   ASSERT_PTR_EQ(copy, original);
+   ASSERT_NULL(retired);
+   ASSERT_EQ_DOUBLE((double)((float *)hypre_CSRMatrixData(
+                       hypre_ParCSRMatrixDiag((hypre_ParCSRMatrix *)copy)))[0],
+                    5.0, 1e-6);
+
+   /* Same counts and row pointers, other column: a new object, the old one is
+    * handed back because hypre may still reference it */
+   ASSERT_EQ(hypredrv_PrecisionMatrixRefresh(
+                MPI_COMM_SELF, precon_test_par_object(new_column), &copy, &retired),
+             PRECISION_REFRESH_REBUILT);
+   ASSERT_TRUE(copy != original);
+   ASSERT_PTR_EQ(retired, original);
+   ASSERT_EQ(hypre_ParCSRMatrixPrecision((hypre_ParCSRMatrix *)copy), HYPRE_REAL_SINGLE);
+   ASSERT_EQ(hypre_CSRMatrixJ(hypre_ParCSRMatrixDiag((hypre_ParCSRMatrix *)copy))[1], 2);
+
+   /* Same counts, other row pointers: the copy in the retired slot is the one hypre was
+    * set up on, so it stays and the one replaced now is released */
+   ASSERT_EQ(hypredrv_PrecisionMatrixRefresh(
+                MPI_COMM_SELF, precon_test_par_object(new_row), &copy, &retired),
+             PRECISION_REFRESH_REBUILT);
+   ASSERT_PTR_EQ(retired, original);
+   ASSERT_EQ(hypre_CSRMatrixI(hypre_ParCSRMatrixDiag((hypre_ParCSRMatrix *)copy))[1], 1);
+
+   /* Without a retired slot the object is kept and takes the new contents */
+   HYPRE_ParCSRMatrix kept = copy;
+   ASSERT_EQ(hypredrv_PrecisionMatrixRefresh(
+                MPI_COMM_SELF, precon_test_par_object(new_column), &copy, NULL),
+             PRECISION_REFRESH_REBUILT);
+   ASSERT_PTR_EQ(copy, kept);
+   ASSERT_EQ(hypre_ParCSRMatrixPrecision((hypre_ParCSRMatrix *)copy), HYPRE_REAL_SINGLE);
+   ASSERT_EQ(hypre_CSRMatrixJ(hypre_ParCSRMatrixDiag((hypre_ParCSRMatrix *)copy))[1], 2);
+
+   /* A missing source changes nothing */
+   HYPRE_ParCSRMatrix before = copy;
+   ASSERT_EQ(hypredrv_PrecisionMatrixRefresh(MPI_COMM_SELF, NULL, &copy, &retired),
+             PRECISION_REFRESH_FAILED);
+   ASSERT_PTR_EQ(copy, before);
+
+   precon_test_destroy_single_matrix(copy);
+   precon_test_destroy_single_matrix(retired);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(first), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(new_values), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(new_column), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(new_row), 0);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+/* hypre prints unusable statistics for long double objects, so the print level
+ * handed to it is zero there and unchanged at the other precisions. */
+static void
+test_PreconPrintLevel_off_for_long_double(void)
+{
+   ASSERT_EQ(hypredrv_PrecisionPrintLevel(3), 3);
+   ASSERT_EQ(hypredrv_PrecisionActive(), HYPRE_OBJECT_PRECISION);
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   TEST_HYPRE_INIT();
+   HYPRE_Precision previous = hypredrv_PrecisionPush(HYPRE_REAL_SINGLE);
+   ASSERT_EQ(hypredrv_PrecisionActive(), HYPRE_REAL_SINGLE);
+   ASSERT_EQ(hypredrv_PrecisionPrintLevel(3), 3);
+   hypredrv_PrecisionPop(previous);
+
+   previous = hypredrv_PrecisionPush(HYPRE_REAL_LONGDOUBLE);
+   ASSERT_EQ(hypredrv_PrecisionPrintLevel(3), 0);
+   ASSERT_EQ(hypredrv_PrecisionPrintLevel(0), 0);
+   hypredrv_PrecisionPop(previous);
+   ASSERT_EQ(hypredrv_PrecisionPrintLevel(3), 3);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+/* Rigid-body modes are filled as HYPRE_Complex data and must reach hypre at the
+ * AMG precision: tagged and stored at that precision, with the source values. */
+static void
+test_AMGSetRBMs_converted_to_amg_precision(void)
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   static const HYPRE_Complex values[6][4] = {
+      {0.0, 1.0, 2.0, 3.0},     {10.0, 11.0, 12.0, 13.0}, {20.0, 21.0, 22.0, 23.0},
+      {30.0, 31.0, 32.0, 33.0}, {40.0, 41.0, 42.0, 43.0}, {50.0, 51.0, 52.0, 53.0},
+   };
+
+   TEST_HYPRE_INIT();
+   HYPRE_IJVector vec_nn = precon_test_ij_multivector(4, 6, &values[0][0]);
+
+   AMG_args args;
+   hypredrv_FieldDefaults(&hypredrv_AMGSchema, &args);
+   args.coarsening.nodal = 4;
+   args.precision        = HYPRE_REAL_SINGLE;
+
+   /* Callers create the modes under the AMG precision guard. */
+   HYPRE_Precision previous = hypredrv_PrecisionPush(args.precision);
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_AMGSetRBMs(&args, vec_nn);
+   hypredrv_PrecisionPop(previous);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(args.num_rbms, 3);
+
+   for (int mode = 0; mode < 3; mode++)
+   {
+      hypre_ParVector *rbm = (hypre_ParVector *)args.rbms[mode];
+      ASSERT_NOT_NULL(rbm);
+      ASSERT_EQ(hypre_ParVectorPrecision(rbm), HYPRE_REAL_SINGLE);
+      const float *data =
+         (const float *)hypre_VectorData(hypre_ParVectorLocalVector(rbm));
+      for (int i = 0; i < 4; i++)
+      {
+         ASSERT_EQ_DOUBLE((double)data[i], (double)values[3 + mode][i], 1e-6);
+      }
+   }
+
+   /* Destroyed from outside the guard, under each vector's own precision. */
+   hypredrv_AMGDestroyRBMs(&args);
+   ASSERT_EQ(args.num_rbms, 0);
+   HYPRE_IJVectorDestroy(vec_nn);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
+/* A single-precision MGR works on a converted copy of the application coarse
+ * matrix. A setup after the application changed that matrix's sparsity replaces
+ * the copy; a setup that cannot run keeps the vectors hypre still references. */
+static void
+test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision(void)
+{
+#if defined(HYPREDRV_HAVE_MIXED_PRECISION) && HYPRE_CHECK_MIN_VERSION(30100, 77)
+   TEST_HYPRE_INIT();
+
+   IntArray *dofmap = NULL;
+   const int map[3] = {0, 1, 2};
+   hypredrv_IntArrayBuild(MPI_COMM_SELF, 3, map, &dofmap);
+   ASSERT_NOT_NULL(dofmap);
+
+   HYPRE_IJMatrix mat_A  = precon_test_ij_matrix_diag(3, 2.0);
+   HYPRE_IJMatrix dense  = precon_test_ij_matrix_2x2();
+   HYPRE_IJMatrix sparse = precon_test_ij_matrix_diag(2, 3.0);
+   HYPRE_IJVector b      = precon_test_ij_vector_constant(3, 1.0);
+   HYPRE_IJVector x      = precon_test_ij_vector_constant(3, 0.0);
+   void          *par_A = NULL, *par_b = NULL, *par_x = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixGetObject(mat_A, &par_A), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(b, &par_b), 0);
+   ASSERT_EQ(HYPRE_IJVectorGetObject(x, &par_x), 0);
+
+   hypredrv_MatrixSlot slots[MAX_MGR_LEVELS - 1] = {0};
+   PreconOperators     ops                       = {0};
+   ops.coarse_schur                              = slots;
+   precon_args  args;
+   HYPRE_Precon precon = NULL;
+
+   precon_test_configure_compacted_coarse_mgr(&args, 6);
+   args.mgr.precision = HYPRE_REAL_SINGLE;
+   slots[1].handle    = (HYPRE_Matrix)dense;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_PreconCreate(MPI_COMM_WORLD, &args, dofmap, NULL, &precon, NULL, 0, &ops);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(precon);
+   HYPRE_ParCSRMatrix first_copy = args.mgr.coarse_schur_copy[1];
+   ASSERT_NOT_NULL(first_copy);
+
+   hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                              (HYPRE_Vector)par_b, (HYPRE_Vector)par_x);
+   HYPRE_ClearAllErrors();
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_PTR_EQ(args.mgr.coarse_schur_copy[1], first_copy);
+   HYPRE_ParVector setup_b = precon->copies.setup_b;
+   HYPRE_ParVector setup_x = precon->copies.setup_x;
+   ASSERT_NOT_NULL(setup_b);
+   ASSERT_NOT_NULL(setup_x);
+
+   /* The coarse matrix is gone: the native setup does not run, so hypre still
+    * holds the vectors of the previous setup and they must survive */
+   slots[1].handle = NULL;
+   ASSERT_TRUE(hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                                          (HYPRE_Vector)par_b, (HYPRE_Vector)par_x) != 0);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
+   ASSERT_PTR_EQ(precon->copies.setup_b, setup_b);
+   ASSERT_PTR_EQ(precon->copies.setup_x, setup_x);
+   ASSERT_PTR_EQ(args.mgr.coarse_schur_copy[1], first_copy);
+
+   /* Same slot, another sparsity pattern: the copy takes the new contents but
+    * keeps its address, which is how hypre recognises it as borrowed */
+   slots[1].handle = (HYPRE_Matrix)sparse;
+   hypredrv_ErrorCodeResetAll();
+   HYPRE_ClearAllErrors();
+   hypredrv_PreconKrylovSetup((HYPRE_Solver)precon, (HYPRE_Matrix)par_A,
+                              (HYPRE_Vector)par_b, (HYPRE_Vector)par_x);
+   HYPRE_ClearAllErrors();
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_PTR_EQ(args.mgr.coarse_schur_copy[1], first_copy);
+   ASSERT_EQ(hypre_CSRMatrixNumNonzeros(hypre_ParCSRMatrixDiag(
+                (hypre_ParCSRMatrix *)args.mgr.coarse_schur_copy[1])),
+             2);
+
+   hypredrv_PreconDestroy(&precon, NULL, 0);
+   HYPRE_IJMatrixDestroy(mat_A);
+   HYPRE_IJMatrixDestroy(dense);
+   HYPRE_IJMatrixDestroy(sparse);
+   HYPRE_IJVectorDestroy(b);
+   HYPRE_IJVectorDestroy(x);
+   hypredrv_IntArrayDestroy(&dofmap);
+   TEST_HYPRE_FINALIZE();
+#endif
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4181,6 +5186,7 @@ main(int argc, char **argv)
    RUN_TEST(test_mgr_coarsest_level_and_yaml_edges);
    RUN_TEST(test_mgr_nested_solvers_and_destroy_variants);
    RUN_TEST(test_mgr_component_reuse_refresh_and_failed_setup);
+   RUN_TEST(test_mgr_component_reuse_needs_no_setup_matrix);
 #if HYPRE_CHECK_MIN_VERSION(21900, 0)
    RUN_TEST(test_mgr_dofmap_resolution_and_validation);
 #endif
@@ -4190,6 +5196,23 @@ main(int argc, char **argv)
 
    RUN_TEST(test_ilu_fsai_schwarz_args_and_schema);
    RUN_TEST(test_amg_subblock_args_and_schema);
+
+   RUN_TEST(test_PreconPrecision_valid_values_and_defaults);
+   RUN_TEST(test_PreconSetArgsFromYAML_precision_rejects_invalid_value);
+   RUN_TEST(test_PreconSetArgsFromYAML_mgr_nested_precision);
+   RUN_TEST(test_PreconSetArgsFromYAML_precision_requires_mixed_build);
+   RUN_TEST(test_MGRArgsForcePrecision_coerces_nested_components);
+   RUN_TEST(test_PreconApply_single_precision_standalone);
+   RUN_TEST(test_PreconApply_non_double_ignores_stale_hypre_error);
+   RUN_TEST(test_AMGSetDofFunc_non_double_precision);
+   RUN_TEST(test_PreconKrylovSetup_keeps_converted_setup_vectors);
+   RUN_TEST(test_PreconApply_matching_precision_makes_no_copies);
+   RUN_TEST(test_PreconApply_converts_apply_time_matrix);
+   RUN_TEST(test_PreconKrylovReuse_converted_matrix_lifetime);
+   RUN_TEST(test_PreconMatrixRefresh_replaces_copy_on_new_pattern);
+   RUN_TEST(test_PreconPrintLevel_off_for_long_double);
+   RUN_TEST(test_AMGSetRBMs_converted_to_amg_precision);
+   RUN_TEST(test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision);
 
    TEST_HYPRE_FINALIZE();
    MPI_Finalize();

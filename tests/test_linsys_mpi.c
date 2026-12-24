@@ -1398,14 +1398,21 @@ test_nullspace_serial(void)
 static void
 test_aux_solver_replaced_matrix(void)
 {
-   const char *methods[] = {"ams", "ads"};
-   for (size_t m = 0; m < 2; m++)
+   const char *methods[]    = {"ams", "ads"};
+   const char *precisions[] = {"",
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+                               /* a new setup converts the operators again */
+                               "\n    precision: single", "\n    precision: longdouble"
+#endif
+   };
+   for (size_t c = 0; c < 2 * sizeof(precisions) / sizeof(precisions[0]); c++)
    {
-      HYPREDRV_t obj = create_operator_object(MPI_COMM_SELF, methods[m], 0);
-      char       yaml[128];
+      const char *method = methods[c % 2], *precision = precisions[c / 2];
+      HYPREDRV_t  obj = create_operator_object(MPI_COMM_SELF, method, 0);
+      char        yaml[128];
       snprintf(yaml, sizeof(yaml),
-               "general:\n  statistics: off\n  exec_policy: host\nsolver: %s\n",
-               methods[m]);
+               "general:\n  statistics: off\n  exec_policy: host\nsolver:%s%s%s%s\n",
+               precision[0] ? "\n  " : " ", method, precision[0] ? ":" : "", precision);
       char *argv[] = {yaml};
       ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
       /* Zero operators give the l1 smoothers of GPU builds a zero diagonal. */
@@ -1425,6 +1432,9 @@ test_aux_solver_replaced_matrix(void)
       clear_test_errors();
       ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+      ASSERT_EQ(obj->precon->copies.G != NULL, precision[0] != '\0');
+#endif
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
 }
@@ -2505,6 +2515,252 @@ test_dofmap_mpi_collective_and_invalidation(void)
    clear_test_errors();
 }
 
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+/* `dofs` interleaved unknowns on `nodes` points per rank, coupled to the previous and the
+ * next points and to `extra` farther ones. `matrix` is refilled when given. */
+static HYPRE_IJMatrix
+precision_matrix(int dofs, int nodes, int extra, double scale, HYPRE_IJMatrix matrix)
+{
+   int rank = 0, size = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   MPI_Comm_size(MPI_COMM_WORLD, &size);
+   HYPRE_BigInt n = (HYPRE_BigInt)dofs * nodes, first = rank * n, global = size * n;
+   if (!matrix)
+   {
+      ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_WORLD, first, first + n - 1, first,
+                                     first + n - 1, &matrix),
+                0);
+      ASSERT_EQ(HYPRE_IJMatrixSetObjectType(matrix, HYPRE_PARCSR), 0);
+   }
+   ASSERT_EQ(HYPRE_IJMatrixInitialize_v2(matrix, HYPRE_MEMORY_HOST), 0);
+   for (HYPRE_BigInt i = first; i < first + n; i++)
+   {
+      HYPRE_BigInt  cols[9];
+      HYPRE_Complex vals[9];
+      HYPRE_Int     k = 0;
+#define ENTRY(_col, _val) (cols[k] = (_col), vals[k++] = (HYPRE_Complex)(scale * (_val)))
+      ENTRY(i, 6.0);
+      if (i % dofs) ENTRY(i - 1, -0.5);
+      if (i % dofs != dofs - 1) ENTRY(i + 1, -0.5);
+      if (i >= dofs) ENTRY(i - dofs, -1.0);
+      if (i + dofs < global) ENTRY(i + dofs, -1.0);
+      for (int e = 2; e < 2 + extra; e++)
+         if (i + (HYPRE_BigInt)e * dofs < global) ENTRY(i + e * dofs, -0.1);
+#undef ENTRY
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(matrix, 1, &k, &i, cols, vals), 0);
+   }
+   ASSERT_EQ(HYPRE_IJMatrixAssemble(matrix), 0);
+   return matrix;
+}
+
+static HYPREDRV_t
+precision_object(const char *precon)
+{
+   char yaml[1024];
+   snprintf(yaml, sizeof(yaml),
+            "general:\n  statistics: off\n  exec_policy: host\nsolver:\n  fgmres:\n"
+            "    max_iter: 60\n    relative_tol: 1.0e-6\n    print_level: 0\n"
+            "preconditioner:\n%s",
+            precon);
+   char      *argv[] = {yaml};
+   HYPREDRV_t obj    = NULL;
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_WORLD, &obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
+   return obj;
+}
+
+static void
+precision_solve(HYPREDRV_t obj)
+{
+   int    iters = 0;
+   double norm  = 1.0;
+   ASSERT_EQ(HYPREDRV_LinearSolverSetup(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemResetInitialGuess(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverGetNumIter(obj, &iters), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSolverGetFinalRelativeResidualNorm(obj, &norm), ERROR_NONE);
+   ASSERT_TRUE(iters > 0 && iters < 60);
+   ASSERT_TRUE(norm < 1.0e-5);
+}
+
+static void
+precision_next_system(HYPREDRV_t obj)
+{
+   ASSERT_EQ(HYPREDRV_AnnotateBegin(obj, "system", -1), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_AnnotateEnd(obj, "system", -1), ERROR_NONE);
+}
+
+/* A reused preconditioner at another precision, with a new matrix that got the address
+ * of the freed setup one on a single rank, and smoothers that need the communication
+ * package of the matrix they are given. */
+static void
+test_precision_reuse_across_ranks(void)
+{
+   const char *smoothers[] = {"jacobi_non_mv", "chaotic-hgs"};
+   int         rank        = 0;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   for (int c = 0; c < 4; c++)
+   {
+      char precon[512];
+      snprintf(precon, sizeof(precon),
+               "  amg:\n    precision: %s\n    relaxation:\n      down_type: %s\n"
+               "      up_type: %s\n      weight: 0.8\n"
+               "  reuse:\n    enabled: on\n    frequency: 100\n",
+               c / 2 ? "longdouble" : "single", smoothers[c % 2], smoothers[c % 2]);
+      HYPREDRV_t     obj = precision_object(precon);
+      HYPRE_IJVector b   = create_const_vector(MPI_COMM_WORLD, rank * 60, 60, 1.0);
+      HYPRE_IJMatrix mats[3];
+      for (int s = 0; s < 3; s++)
+      {
+         mats[s]   = precision_matrix(1, 60, s, 1.0, NULL);
+         void *par = NULL;
+         ASSERT_EQ(HYPRE_IJMatrixGetObject(mats[s], &par), 0);
+         precision_next_system(obj);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)mats[s]),
+                   ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)b), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+         if (s && rank == 1) obj->precon->copies.A_source = (HYPRE_ParCSRMatrix)par;
+         precision_solve(obj);
+         ASSERT_EQ(HYPREDRV_LinearSolverDestroy(obj), ERROR_NONE);
+      }
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+      for (int s = 0; s < 3; s++) HYPRE_IJMatrixDestroy(mats[s]);
+      HYPRE_IJVectorDestroy(b);
+   }
+}
+
+/* rap-mod-ilu0 reads the matrix it was set up on: MGR sets such a component up again
+ * although its reuse is requested, since the converted matrix is replaced or freed. */
+static void
+test_precision_mgr_component_reuse(void)
+{
+   static const char *configs[] = {
+      /* The components: a level relaxation, the coarsest solver on a user matrix, a
+       * nested Krylov solver, and an AMG smoother. */
+      "    level:\n      0:\n        f_dofs: [2]\n        f_relaxation: jacobi\n"
+      "        g_relaxation:\n          ilu:\n            type: rap-mod-ilu0\n"
+      "          reuse: always\n        coarse_level_type: rap\n"
+      "    coarsest_level:\n      amg:\n        max_iter: 1\n",
+      "    level:\n      0:\n        f_dofs: [2]\n        f_relaxation: jacobi\n"
+      "        coarse_level_type: user\n    coarsest_level:\n      ilu:\n"
+      "        type: rap-mod-ilu0\n        max_iter: 1\n      reuse: always\n",
+      "    level:\n      0:\n        f_dofs: [2]\n        f_relaxation: jacobi\n"
+      "        coarse_level_type: user\n    coarsest_level:\n      gmres:\n"
+      "        max_iter: 2\n        preconditioner:\n          ilu:\n"
+      "            type: rap-mod-ilu0\n      reuse: always\n",
+      "    level:\n      0:\n        f_dofs: [2]\n        f_relaxation: jacobi\n"
+      "        coarse_level_type: user\n    coarsest_level:\n      amg:\n"
+      "        max_iter: 1\n        smoother:\n          type: ilu\n"
+      "          num_levels: 1\n          ilu:\n            type: rap-mod-ilu0\n"
+      "      reuse: always\n"};
+   const char *precisions[] = {"single", "double", "longdouble"};
+   int         rank = 0, dofmap[60];
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   for (int i = 0; i < 60; i++) dofmap[i] = i % 3;
+   HYPRE_IJMatrix schur = precision_matrix(2, 20, 0, 1.0, NULL), mats[4];
+   for (int s = 0; s < 4; s++) mats[s] = precision_matrix(3, 20, s, 1.0, NULL);
+   HYPRE_IJVector b = create_const_vector(MPI_COMM_WORLD, rank * 60, 60, 1.0);
+
+   /* `recreate`: a new hierarchy that is given the kept component, else a new setup of
+    * the same one with the matrices of changing sparsity. */
+   for (size_t c = 0; c < 2 * 3 * sizeof(configs) / sizeof(configs[0]); c++)
+   {
+      bool recreate = (bool)(c % 2);
+      char precon[768];
+      snprintf(precon, sizeof(precon), "  mgr:\n    precision: %s\n%s",
+               precisions[c / 2 % 3], configs[c / 6]);
+      HYPREDRV_t obj = precision_object(precon);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)mats[0]), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)b), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 60, dofmap), ERROR_NONE);
+      if (c / 6)
+         ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)schur),
+                   ERROR_NONE);
+      for (int s = 0; s < 4; s++)
+      {
+         precision_next_system(obj);
+         if (!recreate)
+            ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)mats[s]),
+                      ERROR_NONE);
+         if (!s || recreate)
+         {
+            ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
+            ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+         }
+         precision_solve(obj);
+         if (recreate)
+         {
+            ASSERT_EQ(HYPREDRV_PreconDestroy(obj), ERROR_NONE);
+            ASSERT_EQ(HYPREDRV_LinearSolverDestroy(obj), ERROR_NONE);
+         }
+      }
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   }
+   for (int s = 0; s < 4; s++) HYPRE_IJMatrixDestroy(mats[s]);
+   HYPRE_IJMatrixDestroy(schur);
+   HYPRE_IJVectorDestroy(b);
+}
+
+/* A standalone application reads the current entries of the user coarse matrix, at any
+ * precision. */
+static void
+test_precision_apply_updated_coarse_matrix(void)
+{
+   const char *precisions[] = {"double", "single", "longdouble"};
+   double      expected[2]  = {0.0, 0.0};
+   int         rank = 0, dofmap[60];
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   for (int i = 0; i < 60; i++) dofmap[i] = i % 3;
+   for (int p = 0; p < 3; p++)
+   {
+      char precon[512];
+      snprintf(precon, sizeof(precon),
+               "  mgr:\n    precision: %s\n    level:\n      0:\n"
+               "        f_dofs: [2]\n        f_relaxation: jacobi\n"
+               "        coarse_level_type: user\n      1:\n        f_dofs: [1]\n"
+               "        f_relaxation: jacobi\n        coarse_level_type: rap\n"
+               "    coarsest_level:\n      amg:\n        max_iter: 1\n",
+               precisions[p]);
+      HYPREDRV_t     obj    = precision_object(precon);
+      HYPRE_IJMatrix matrix = precision_matrix(3, 20, 0, 1.0, NULL);
+      HYPRE_IJMatrix schur  = precision_matrix(2, 20, 0, 1.0, NULL);
+      HYPRE_IJVector b      = create_const_vector(MPI_COMM_WORLD, rank * 60, 60, 1.0);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)matrix), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)b), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 60, dofmap), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)schur),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_PreconSetup(obj), ERROR_NONE);
+      for (int k = 0; k < 2; k++)
+      {
+         if (k) precision_matrix(2, 20, 0, 1.5, schur);
+         HYPRE_IJVector x   = create_const_vector(MPI_COMM_WORLD, rank * 60, 60, 0.0);
+         void          *par = NULL;
+         HYPRE_Real     dot = 0.0;
+         ASSERT_EQ(HYPREDRV_PreconApply(obj, (HYPRE_Vector)b, (HYPRE_Vector)x),
+                   ERROR_NONE);
+         ASSERT_EQ(HYPRE_IJVectorGetObject(x, &par), 0);
+         ASSERT_EQ(HYPRE_ParVectorInnerProd((HYPRE_ParVector)par, (HYPRE_ParVector)par,
+                                            &dot),
+                   0);
+         HYPRE_IJVectorDestroy(x);
+         if (!p) expected[k] = sqrt((double)dot);
+         ASSERT_EQ_DOUBLE(sqrt((double)dot), expected[k], 1.0e-4 * expected[k]);
+      }
+      ASSERT_TRUE(fabs(expected[1] - expected[0]) > 1.0e-3 * expected[0]);
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+      HYPRE_IJMatrixDestroy(matrix);
+      HYPRE_IJMatrixDestroy(schur);
+      HYPRE_IJVectorDestroy(b);
+   }
+}
+#endif
+
 int
 main(int argc, char **argv)
 {
@@ -2535,6 +2791,11 @@ main(int argc, char **argv)
    RUN_TEST(test_nullspace_mpi_empty_rank);
    RUN_TEST(test_aux_operators_mpi_registration);
    RUN_TEST(test_dofmap_mpi_collective_and_invalidation);
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   RUN_TEST(test_precision_reuse_across_ranks);
+   RUN_TEST(test_precision_mgr_component_reuse);
+   RUN_TEST(test_precision_apply_updated_coarse_matrix);
+#endif
 
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
    MPI_Finalize();

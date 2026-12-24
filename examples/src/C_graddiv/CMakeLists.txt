@@ -46,6 +46,21 @@ if(HYPREDRV_ENABLE_TESTING)
     add_executable_test(graddiv_test_4proc graddiv 4
         ARGS -n 9 9 9 -P 2 2 1 -ns 1 -v 1
     )
+    if(HYPREDRV_HAVE_HYPRE_MIXED_PRECISION AND HYPREDRV_HAVE_HYPRE_30200_DEV0
+       AND NOT HYPREDRV_HAVE_HYPRE_USING_GPU)
+        # Regression for the ADS single-precision auxiliary-operator conversion
+        # (discrete gradient + discrete curl + coordinate vectors are cloned to
+        # the solver precision; see PreconAttachConvertedAuxOperators in
+        # src/internal/precon.c). Without the conversion PCG needs about 150
+        # iterations instead of fewer than 10, so the input caps max_iter at 30
+        # and the driver's non-convergence warning fails the test.
+        add_executable_test(graddiv_test_mixed_precision graddiv 1
+            ARGS -i examples/src/C_graddiv/pcg-ads-single.yml -n 9 9 9 -ns 2 -v 1
+            REQUIRE_CONTAINS "STATISTICS SUMMARY"
+            FAIL_REGULAR_EXPRESSION "${HYPREDRV_FAIL_REGEX_DEFAULT}|did not converge"
+            RUN_SERIAL
+        )
+    endif()
     # ADS as the solver (no preconditioner section)
     add_executable_test(graddiv_ads_solver_1proc graddiv 1
         ARGS -n 9 9 9 -ns 1 -v 1 -i ${CMAKE_CURRENT_SOURCE_DIR}/ads-solver.yml

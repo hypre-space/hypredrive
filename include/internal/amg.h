@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include "HYPRE_parcsr_ls.h"
 #include "internal/cheby.h"
+#include "internal/compatibility.h"
 #include "internal/containers.h"
 #include "internal/fsai.h"
 #include "internal/ilu.h"
@@ -54,8 +55,10 @@ typedef struct AMGint_args_struct
 
 typedef struct AMG_args_struct
 {
-   HYPRE_Int       max_iter; /* max_iter and tolerance lead every method's arguments */
+   /* max_iter, tolerance and precision lead every method's arguments */
+   HYPRE_Int       max_iter;
    HYPRE_Real      tolerance;
+   HYPRE_Precision precision;
    AMGint_args     interpolation;
    AMGagg_args     aggressive;
    AMGcsn_args     coarsening;

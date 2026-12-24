@@ -8,6 +8,7 @@
 #include "internal/ads.h"
 #include "internal/gen_macros.h"
 #include "internal/linsys.h"
+#include "internal/precision.h"
 
 /* hypre's host ADS defaults use interpolation and relaxation paths that are not
  * device-capable. Use the same device-safe AMG choices as AMS for both auxiliary
@@ -27,6 +28,7 @@
 #endif
 
 #define ADS_FIELDS(_X, _s)                                                \
+   PRECISION_FIELD(_X, _s)                                                \
    _X(_s, max_iter, FIELD_INT, .i = 1)                                    \
    _X(_s, print_level, FIELD_INT)                                         \
    _X(_s, cycle_type, FIELD_INT, .i = 1)                                  \
@@ -61,7 +63,7 @@ hypredrv_ADSCreate(const ADS_args *args, HYPRE_Solver *precon_ptr)
    HYPRE_ADSSetMaxIter(precon, args->max_iter);
    HYPRE_ADSSetTol(precon, args->tolerance);
    HYPRE_ADSSetCycleType(precon, args->cycle_type);
-   HYPRE_ADSSetPrintLevel(precon, args->print_level);
+   HYPRE_ADSSetPrintLevel(precon, hypredrv_PrecisionPrintLevel(args->print_level));
    HYPRE_ADSSetSmoothingOptions(precon, args->relax_type, args->relax_times,
                                 args->relax_weight, args->omega);
    HYPRE_ADSSetChebySmoothingOptions(precon, args->cheby_order, args->cheby_fraction);
@@ -73,20 +75,4 @@ hypredrv_ADSCreate(const ADS_args *args, HYPRE_Solver *precon_ptr)
                           args->amg_relax_type, args->amg_strength_threshold,
                           args->amg_interp_type, args->amg_Pmax);
    *precon_ptr = precon;
-}
-
-int
-hypredrv_ADSSetOperators(HYPRE_Solver solver, HYPRE_IJMatrix G, HYPRE_IJMatrix C,
-                         HYPRE_IJVector x, HYPRE_IJVector y, HYPRE_IJVector z)
-{
-   HYPRE_ParCSRMatrix grad        = hypredrv_IJMatrixParCSR(G);
-   HYPRE_ParCSRMatrix curl        = hypredrv_IJMatrixParCSR(C);
-   HYPRE_ParVector    px          = hypredrv_IJVectorParVector(x);
-   HYPRE_ParVector    py          = hypredrv_IJVectorParVector(y);
-   HYPRE_ParVector    pz          = hypredrv_IJVectorParVector(z);
-   int                have_coords = (px && py && pz);
-   if (grad) HYPRE_ADSSetDiscreteGradient(solver, grad);
-   if (curl) HYPRE_ADSSetDiscreteCurl(solver, curl);
-   if (have_coords) HYPRE_ADSSetCoordinateVectors(solver, px, py, pz);
-   return (grad && curl && have_coords);
 }
