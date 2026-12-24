@@ -20,7 +20,7 @@ Unreleased
 - Allow ParCSR preconditioner methods as standalone solvers (#284)
 - Fix the jacobi preconditioner crash on GPUs (#284)
 - Reject option lists under a solver method instead of ignoring them (#284)
-- Add a runtime precision option to the HYPRE-backed preconditioners (requires HYPRE 3.2.0 or newer built with mixed precision)
+- Add a runtime precision option to the HYPRE-backed preconditioners (requires HYPRE 3.2.0 or newer built with mixed precision) (#286)
 
 #====================================
 
