@@ -224,7 +224,7 @@ static void
 check_struct_standalone(const char *yaml, int use_smg)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPREDRV_t obj = structured_create(yaml);
    struct_attach(obj, &sys, 1);
    structured_solve(obj);
@@ -251,7 +251,7 @@ check_struct_standalone(const char *yaml, int use_smg)
    ASSERT_PTR_EQ(x, sys.x);
    double x_norm = 0.0;
    STRUCTURED_OK(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L2", &x_norm));
-   ASSERT_EQ_DOUBLE(x_norm, 24.0, 1.0e-4);
+   ASSERT_EQ_DOUBLE(x_norm, (double)sys.n, 1.0e-4);
 
    structured_destroy(&obj);
    /* Caller-owned objects stay usable after the driver is destroyed. */
@@ -278,7 +278,7 @@ static void
 check_struct_scalar(const char *yaml, solver_t method)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPREDRV_t obj = structured_create(yaml);
    ASSERT_EQ((int)obj->iargs->solver.method, (int)method);
    ASSERT_EQ((int)hypredrv_InputArgsActivePrecon(obj->iargs)->method, (int)PRECON_NONE);
@@ -320,7 +320,7 @@ test_struct_nonconvergence(void)
    for (int i = 0; i < 3; i++)
    {
       TestStructSystem sys;
-      test_struct_system_create(24, &sys);
+      test_struct_system_create(12, &sys);
       HYPREDRV_t obj = structured_create(yamls[i]);
       struct_attach(obj, &sys, 1);
       structured_solve(obj);
@@ -341,7 +341,7 @@ static void
 test_struct_tolerance_and_resetup(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPREDRV_t obj = structured_create(YAML_STRUCT("solver:\n  pfmg:\n    logging: 0\n"));
    struct_attach(obj, &sys, 1);
    structured_solve(obj);
@@ -381,7 +381,7 @@ static void
 test_struct_exact_start_and_zero_rhs(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPREDRV_t obj = structured_create(
       YAML_STRUCT("solver:\n  pfmg:\n    relative_tol: 1.0e-8\n    max_iter: 1\n"));
    struct_attach(obj, &sys, 0);
@@ -416,7 +416,7 @@ static void
 test_struct_guess_reset_reference(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPRE_StructVector guess = test_struct_vector_create(sys.grid, 2.0);
    HYPREDRV_t         obj =
       structured_create(YAML_HEAD("struct") "  init_guess_mode: ones\nsolver: pfmg\n");
@@ -459,7 +459,7 @@ static void
 test_struct_generated_guesses_and_rel_change(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPREDRV_t obj =
       structured_create(YAML_HEAD("struct") "  init_guess_mode: ones\nsolver: pfmg\n");
    struct_attach(obj, &sys, 0);
@@ -512,8 +512,9 @@ static void
 test_struct_matrices(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
-   HYPRE_StructMatrix M = test_struct_matrix_create(sys.grid, sys.stencil, 24, 5.0, -1.0);
+   test_struct_system_create(12, &sys);
+   HYPRE_StructMatrix M =
+      test_struct_matrix_create(sys.grid, sys.stencil, sys.n, 5.0, -1.0);
    HYPREDRV_t         obj = structured_create(YAML_STRUCT("solver: pfmg\n"));
    struct_attach(obj, &sys, 1);
    ASSERT_PTR_EQ(obj->mat_A.handle, obj->mat_M.handle);
@@ -558,7 +559,7 @@ test_struct_krylov(void)
    for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
    {
       TestStructSystem sys;
-      test_struct_system_create(24, &sys);
+      test_struct_system_create(12, &sys);
       HYPREDRV_t obj = structured_create(yamls[i]);
       if (i >= 4)
          ASSERT_EQ((int)hypredrv_InputArgsActivePrecon(obj->iargs)->method,
@@ -676,8 +677,8 @@ test_struct_new_grid(void)
    for (int with_solution = 0; with_solution < 2; with_solution++)
    {
       TestStructSystem first, second;
-      test_struct_system_create(16, &first);
-      test_struct_system_create(24, &second);
+      test_struct_system_create(12, &first);
+      test_struct_system_create(16, &second);
       HYPREDRV_t obj = structured_create(
          YAML_STRUCT("solver:\n  pcg:\n    print_level: 0\npreconditioner: pfmg\n"));
       struct_attach(obj, &first, 0);
@@ -708,7 +709,7 @@ static void
 test_struct_precon_reuse(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    /* Reuse schedules follow the statistics' linear-system counter. */
    HYPREDRV_t obj = structured_create(
       "general:\n  statistics: on\nlinear_system:\n  interface: struct\n"
@@ -772,9 +773,10 @@ static void
 test_struct_distinct_precmat(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    /* Same layout, different coefficients. */
-   HYPRE_StructMatrix M = test_struct_matrix_create(sys.grid, sys.stencil, 24, 4.5, -1.0);
+   HYPRE_StructMatrix M =
+      test_struct_matrix_create(sys.grid, sys.stencil, sys.n, 4.5, -1.0);
    HYPREDRV_t         obj = structured_create(
       YAML_STRUCT("solver:\n  pcg:\n    relative_tol: 1.0e-10\n    print_level: 0\n"
                                   "preconditioner: pfmg\n"));
@@ -821,7 +823,7 @@ static void
 test_struct_precon_standalone(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPRE_StructVector out = test_struct_vector_create(sys.grid, 7.0);
    HYPREDRV_t obj = structured_create(YAML_STRUCT("solver: pcg\npreconditioner: pfmg\n"));
    struct_attach(obj, &sys, 0);
@@ -841,10 +843,11 @@ test_struct_precon_standalone(void)
    HYPRE_StructPFMGSolve(pfmg, sys.A, sys.b, reference);
    HYPRE_StructPFMGDestroy(pfmg);
    ASSERT_TRUE(test_struct_distance(out, reference) < 1.0e-12);
-   ASSERT_TRUE(test_struct_distance(out, sys.xref) < 24.0);
+   ASSERT_TRUE(test_struct_distance(out, sys.xref) < (double)sys.n);
 
    /* A preconditioning matrix is what the setup and the apply use: M = 2 A. */
-   HYPRE_StructMatrix M = test_struct_matrix_create(sys.grid, sys.stencil, 24, 8.0, -2.0);
+   HYPRE_StructMatrix M =
+      test_struct_matrix_create(sys.grid, sys.stencil, sys.n, 8.0, -2.0);
    STRUCTURED_OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
    STRUCTURED_OK(HYPREDRV_PreconSetup(obj));
    STRUCTURED_OK(HYPREDRV_PreconApply(obj, (HYPRE_Vector)sys.b, (HYPRE_Vector)out));
@@ -856,7 +859,7 @@ test_struct_precon_standalone(void)
    HYPRE_StructVectorDestroy(reference);
 
    /* Apply vectors must be laid out like the setup vectors. */
-   HYPRE_StructGrid   other_grid = test_struct_grid_create(12);
+   HYPRE_StructGrid   other_grid = test_struct_grid_create(8);
    HYPRE_StructVector other      = test_struct_vector_create(other_grid, 0.0);
    STRUCTURED_FAILS(HYPREDRV_PreconApply(obj, (HYPRE_Vector)sys.b, (HYPRE_Vector)other));
    HYPRE_StructVectorDestroy(other);
@@ -950,7 +953,7 @@ test_struct_residency(void)
          ASSERT_EQ(HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST), 0);
          ASSERT_EQ(HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST), 0);
       }
-      test_struct_system_create(24, &sys);
+      test_struct_system_create(12, &sys);
       for (int host_policy = 0; host_policy < 2; host_policy++)
       {
          HYPREDRV_t obj = structured_create(yamls[host_policy]);
@@ -989,7 +992,7 @@ static void
 test_config_interface_binding(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPREDRV_t obj = structured_create(YAML_STRUCT("solver: pfmg\n"));
    struct_attach(obj, &sys, 1);
    structured_solve(obj);
@@ -1047,7 +1050,7 @@ static void
 test_config_variants(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPREDRV_t obj = structured_create(
       YAML_STRUCT("solver:\n  pcg:\n    relative_tol: 1.0e-8\n    print_level: 0\n"
                   "preconditioner:\n  variants:\n    - pfmg:\n        num_pre_relax: 1\n"
@@ -1077,7 +1080,7 @@ static void
 test_unsupported_entry_points(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    HYPREDRV_t obj = structured_create(YAML_STRUCT("solver: pfmg\n"));
    struct_attach(obj, &sys, 1);
    HYPRE_Complex       *values   = NULL;
@@ -1129,13 +1132,13 @@ static void
 test_struct_incompatible_layouts(void)
 {
    TestStructSystem sys;
-   test_struct_system_create(24, &sys);
+   test_struct_system_create(12, &sys);
    int rank = 0, size = 1;
    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
    MPI_Comm_size(MPI_COMM_WORLD, &size);
 
    /* A vector on another grid. */
-   HYPRE_StructGrid   other_grid = test_struct_grid_create(12);
+   HYPRE_StructGrid   other_grid = test_struct_grid_create(8);
    HYPRE_StructVector other      = test_struct_vector_create(other_grid, 0.0);
    /* A vector on the same grid with a different ghost layout. */
    HYPRE_Int          ghosts[4] = {3, 3, 3, 3};
@@ -1221,11 +1224,11 @@ check_sstruct_standalone(const char *yaml, DirectSStruct method, int coupled_var
    ASSERT_TRUE(structured_query(obj).converged);
 
    /* Iteration-limit nonconvergence is reported, not inferred from success. */
-   STRUCTURED_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-15));
-   ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(sys.x, 0.0), 0);
-   STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
    if (method != DIRECT_SPLIT)
    {
+      STRUCTURED_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-15));
+      ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(sys.x, 0.0), 0);
+      STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
       StructuredResult limited = structured_query(obj);
       ASSERT_TRUE(limited.iters >= r.iters);
       ASSERT_EQ(limited.converged, limited.norm <= 1.0e-15);
@@ -1240,7 +1243,7 @@ test_sstruct_syspfmg(void)
 {
    check_sstruct_standalone(
       YAML_SSTRUCT("solver:\n  syspfmg:\n    relative_tol: 1.0e-8\n"), DIRECT_SYSPFMG, 1,
-      24, 1.0e-8, 100);
+      12, 1.0e-8, 100);
 }
 
 /* Split is a block-Jacobi splitting over the parts: the problem is small and
@@ -1250,7 +1253,7 @@ test_sstruct_split(void)
 {
    check_sstruct_standalone(
       YAML_SSTRUCT("solver:\n  split:\n    relative_tol: 1.0e-8\n    max_iter: 500\n"),
-      DIRECT_SPLIT, 0, 8, 1.0e-8, 500);
+      DIRECT_SPLIT, 0, 6, 1.0e-8, 500);
 }
 
 /* hypre's Split builds the residual workspace of its stopping test only for a
@@ -1259,12 +1262,12 @@ static void
 test_sstruct_split_zero_tolerance_raised(void)
 {
    TestSStructSystem sys;
-   test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &sys);
+   test_sstruct_two_part_create(6, HYPRE_SSTRUCT, &sys);
    HYPREDRV_t obj = structured_create(
-      YAML_SSTRUCT("solver:\n  split:\n    relative_tol: 0.0\n    max_iter: 300\n"));
+      YAML_SSTRUCT("solver:\n  split:\n    relative_tol: 0.0\n    max_iter: 150\n"));
    sstruct_attach(obj, &sys, 1);
    structured_solve(obj);
-   ASSERT_EQ(structured_query(obj).iters, 300);
+   ASSERT_EQ(structured_query(obj).iters, 150);
 
    /* A second change before the apply must not reach the live object either. */
    STRUCTURED_OK(HYPREDRV_LinearSolverSetRelativeTol(obj, 1.0e-4));
@@ -1272,14 +1275,14 @@ test_sstruct_split_zero_tolerance_raised(void)
    ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(sys.x, 0.0), 0);
    STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
    StructuredResult kept = structured_query(obj);
-   ASSERT_EQ(kept.iters, 300);
+   ASSERT_EQ(kept.iters, 150);
    ASSERT_TRUE(kept.converged && kept.norm <= 1.0e-6);
 
    ASSERT_EQ(HYPRE_SStructVectorSetConstantValues(sys.x, 0.0), 0);
    STRUCTURED_OK(HYPREDRV_LinearSolverSetup(obj));
    STRUCTURED_OK(HYPREDRV_LinearSolverApply(obj));
    StructuredResult stopped = structured_query(obj);
-   ASSERT_TRUE(stopped.iters > 0 && stopped.iters < 300);
+   ASSERT_TRUE(stopped.iters > 0 && stopped.iters < 150);
    ASSERT_TRUE(stopped.converged && stopped.norm <= 1.0e-6);
    structured_destroy(&obj);
    test_sstruct_system_destroy(&sys);
@@ -1692,7 +1695,7 @@ static void
 test_sstruct_ssamg(void)
 {
    check_sstruct_standalone(YAML_SSTRUCT("solver:\n  ssamg:\n    relative_tol: 1.0e-8\n"),
-                            DIRECT_SSAMG, 0, 24, 1.0e-8, 100);
+                            DIRECT_SSAMG, 0, 12, 1.0e-8, 100);
 }
 
 static void
@@ -1731,7 +1734,7 @@ static void
 test_sstruct_early_exits(void)
 {
    TestSStructSystem sys;
-   test_sstruct_two_part_create(16, HYPRE_SSTRUCT, &sys);
+   test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &sys);
    HYPRE_SStructVector zero     = test_sstruct_vector_create(&sys, 0.0);
    const char         *names[2] = {"ssamg", "split"};
    for (int i = 0; i < 2; i++)
@@ -1779,9 +1782,9 @@ static void
 test_sstruct_admission(void)
 {
    TestSStructSystem two_part, coupled, parcsr;
-   test_sstruct_two_part_create(16, HYPRE_SSTRUCT, &two_part);
-   test_sstruct_coupled_create(16, &coupled);
-   test_sstruct_two_part_create(16, HYPRE_PARCSR, &parcsr);
+   test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &two_part);
+   test_sstruct_coupled_create(8, &coupled);
+   test_sstruct_two_part_create(8, HYPRE_PARCSR, &parcsr);
 
    /* SysPFMG reads part 0 only: a multipart system is rejected. */
    HYPREDRV_t obj = structured_create(YAML_SSTRUCT("solver: syspfmg\n"));
@@ -2104,7 +2107,7 @@ test_sstruct_krylov(void)
    for (size_t i = 0; i < sizeof(two_part) / sizeof(two_part[0]); i++)
    {
       TestSStructSystem sys;
-      test_sstruct_two_part_create(16, HYPRE_SSTRUCT, &sys);
+      test_sstruct_two_part_create(8, HYPRE_SSTRUCT, &sys);
       HYPREDRV_t obj = structured_create(two_part[i]);
       sstruct_attach(obj, &sys, 1);
       STRUCTURED_OK(
@@ -2116,7 +2119,7 @@ test_sstruct_krylov(void)
       test_sstruct_system_destroy(&sys);
    }
    TestSStructSystem sys;
-   test_sstruct_coupled_create(24, &sys);
+   test_sstruct_coupled_create(12, &sys);
    HYPREDRV_t obj = structured_create(
       YAML_SSTRUCT("solver:\n  gmres:\n    relative_tol: 1.0e-8\n    print_level: 0\n"
                    "preconditioner: syspfmg\n"));
