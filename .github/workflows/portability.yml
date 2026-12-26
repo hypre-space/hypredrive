@@ -3,12 +3,9 @@ name: Code Portability
 on:
   workflow_call:
     inputs:
-      include_linux:
-        type: boolean
-        default: true
-      include_macos:
-        type: boolean
-        default: true
+      os:
+        type: string
+        default: all
   push:
     branches: [ master ]
     paths-ignore:
@@ -22,7 +19,7 @@ on:
   workflow_dispatch:    # Allow manual triggering
 
 concurrency:
-  group: portability-${{ github.ref }}
+  group: portability-${{ github.ref }}-${{ inputs.os || 'all' }}
   cancel-in-progress: true
 
 permissions:
@@ -33,7 +30,7 @@ jobs:
     # Job name is kept to the OS label so the check renders as
     # "Code Portability / Linux" (or "portability / Linux").
     name: Linux
-    if: github.event_name != 'workflow_call' || inputs.include_linux
+    if: inputs.os != 'macos'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -57,7 +54,7 @@ jobs:
 
   macos:
     name: MacOS
-    if: github.event_name != 'workflow_call' || inputs.include_macos
+    if: inputs.os != 'linux'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:

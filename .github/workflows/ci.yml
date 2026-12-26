@@ -1328,7 +1328,7 @@ jobs:
     if: github.event_name == 'pull_request' && needs.select.outputs.core == 'true'
     uses: ./.github/workflows/portability.yml
     with:
-      include_macos: false
+      os: linux
 
   # Advisory macOS portability check: runs on macos-latest without blocking Required CI.
   portability-macos:
@@ -1336,7 +1336,7 @@ jobs:
     if: github.event_name == 'pull_request' && needs.select.outputs.core == 'true'
     uses: ./.github/workflows/portability.yml
     with:
-      include_linux: false
+      os: macos
 
   docs:
     needs: select
