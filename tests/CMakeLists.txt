@@ -271,3 +271,11 @@ if(HYPREDRV_HAVE_LINKER_WRAP AND _hypredrv_hypre_type STREQUAL "SHARED_LIBRARY" 
     # Library diagnostics are expected here; only the test's own report counts.
     set_tests_properties(unit_test_faults PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL: ")
 endif()
+
+# Nested MGR Krylov option allocation uses libc calloc, so this failure path can
+# be injected with --wrap even when hypre is linked statically.
+if(HYPREDRV_HAVE_LINKER_WRAP)
+    setup_test_executable(test_alloc_fail test_alloc_fail.c)
+    target_link_options(test_alloc_fail PRIVATE "LINKER:--wrap=calloc")
+    add_unit_test(unit_test_alloc_fail test_alloc_fail)
+endif()

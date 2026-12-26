@@ -275,11 +275,15 @@ MGRComponentParse(const FieldSchema *schema, void *base, YAMLnode *parent)
          if (kind == MGR_COMPONENT_COARSE) args->type = -1;
          else if (kind == MGR_COMPONENT_GRELAX && args->type < 0) args->type = 0;
          args->krylov = (NestedKrylov_args *)calloc(1, sizeof(NestedKrylov_args));
-         if (args->krylov)
+         if (!args->krylov)
          {
-            hypredrv_NestedKrylovSetDefaultArgs(args->krylov);
-            hypredrv_NestedKrylovSetArgsFromYAML(args->krylov, child);
+            args->use_krylov = 0;
+            hypredrv_AllocationFailure("Failed to allocate nested MGR Krylov options");
+            YAML_NODE_SET_INVALID_KEY(child);
+            continue;
          }
+         hypredrv_NestedKrylovSetDefaultArgs(args->krylov);
+         hypredrv_NestedKrylovSetArgsFromYAML(args->krylov, child);
          continue;
       }
       size_t field = hypredrv_FieldValidate(schema, child);

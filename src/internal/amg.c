@@ -490,6 +490,15 @@ AMGApplyRelaxSchedule(HYPRE_Solver precon, const AMG_args *args)
       HYPRE_BoomerAMGSetCycleNumSweeps(precon, ns[c], c + 1);
    }
    if (r->points != 1) return;
+   for (HYPRE_Int c = 0; c < 3; c++)
+   {
+      if (ns[c] < 0)
+      {
+         hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                            "AMG relaxation sweep counts must be nonnegative");
+         return;
+      }
+   }
    HYPRE_Int **pts = hypre_CTAlloc(HYPRE_Int *, 4, HYPRE_MEMORY_HOST);
    for (HYPRE_Int c = 0; c < 3; c++)
       pts[c + 1] = hypre_CTAlloc(HYPRE_Int, ns[c], HYPRE_MEMORY_HOST);

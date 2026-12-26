@@ -1450,6 +1450,22 @@ test_precon_lifecycles_core_methods(void)
 }
 
 static void
+test_amg_negative_air_sweeps_are_rejected(void)
+{
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+   args.amg.relaxation.points     = 1;
+   args.amg.relaxation.num_sweeps = -2;
+   HYPRE_Solver amg               = NULL;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_AMGCreate(&args.amg, &amg);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   hypredrv_ErrorCodeResetAll();
+   HYPRE_ClearAllErrors();
+   if (amg) HYPRE_BoomerAMGDestroy(amg);
+}
+
+static void
 test_amg_dof_func_air_rbms_and_destroy_paths(void)
 {
    /* 1. AMGSetDofFunc labels, out-of-range skip, size mismatch */
@@ -5175,6 +5191,7 @@ main(int argc, char **argv)
    RUN_TEST(test_precon_create_setup_destroy_errors_and_none);
    RUN_TEST(test_precon_lifecycles_core_methods);
    RUN_TEST(test_amg_dof_func_air_rbms_and_destroy_paths);
+   RUN_TEST(test_amg_negative_air_sweeps_are_rejected);
    RUN_TEST(test_ams_ads_args_lifecycles_and_operator_checks);
    RUN_TEST(test_precon_supports_device);
 
