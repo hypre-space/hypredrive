@@ -2,6 +2,13 @@ name: Code Portability
 
 on:
   workflow_call:
+    inputs:
+      include_linux:
+        type: boolean
+        default: true
+      include_macos:
+        type: boolean
+        default: true
   push:
     branches: [ master ]
     paths-ignore:
@@ -22,20 +29,13 @@ permissions:
   contents: read
 
 jobs:
-  dryrun:
+  linux:
     # Job name is kept to the OS label so the check renders as
-    # "Code Portability / Linux" and "Code Portability / MacOS".
-    name: ${{ matrix.label }}
-    runs-on: ${{ matrix.os }}
+    # "Code Portability / Linux" (or "portability / Linux").
+    name: Linux
+    if: github.event_name != 'workflow_call' || inputs.include_linux
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            label: Linux
-          - os: macos-latest
-            label: MacOS
     steps:
       - uses: actions/checkout@v6
 
@@ -47,6 +47,27 @@ jobs:
       # Lightweight deps so the Python CLIs' --help can import and parse args.
       # The example postprocess scripts import pyvista/imageio lazily, so VTK is
       # intentionally not installed here.
+      - name: Install dry-run dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install numpy matplotlib pandas plotly anytree pyyaml
+
+      - name: Dry-run all repository scripts
+        run: bash scripts/check_portability.sh
+
+  macos:
+    name: MacOS
+    if: github.event_name != 'workflow_call' || inputs.include_macos
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
       - name: Install dry-run dependencies
         run: |
           python3 -m pip install --upgrade pip
