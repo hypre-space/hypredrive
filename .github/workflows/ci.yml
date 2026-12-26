@@ -102,7 +102,7 @@ jobs:
           key: datasets-v3-full-${{ hashFiles('cmake/HYPREDRV_Data.cmake') }}
 
       - name: Set up MinGW-w64
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           msystem: MINGW64
           update: true
@@ -889,7 +889,7 @@ jobs:
           ctest --test-dir "$BUILD_DIR" --no-tests=error --output-on-failure -R '^eigspec_mpi_[24]proc$'
 
       - name: Check library symbol prefixes
-        if: matrix.compiler == 'clang' && runner.os == 'Linux' && matrix.hypre_version == 'master'
+        if: matrix.compiler == 'clang' && runner.os == 'Linux' && matrix.build_type == 'Debug' && (matrix.hypre_version == needs.select.outputs.hypre_release || matrix.hypre_version == 'master')
         run: bash scripts/check_symbol_prefix.sh --build-dir "$BUILD_DIR"
 
       - name: Upload logs on failure
