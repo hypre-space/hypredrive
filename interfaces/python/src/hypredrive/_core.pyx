@@ -94,8 +94,9 @@ cdef inline void _check(uint32_t code, str what):
 # ---------------------------------------------------------------------------
 
 # Handles that have not been closed yet; _finalize() releases them before
-# tearing down the runtime.
+# tearing down the runtime, ordered deterministically by creation sequence.
 _live_cores = weakref.WeakSet()
+cdef long long _next_core_seq = 0
 
 
 def _initialize():
@@ -115,7 +116,10 @@ def _finalize():
     is shutting down and there is no useful action a caller could take.
     """
     cdef HypreDriveCore core
-    for core in list(_live_cores):
+    cdef list remaining = sorted(
+        list(_live_cores), key=lambda item: item._seq, reverse=True
+    )
+    for core in remaining:
         _live_cores.discard(core)
         core._release()
     cdef uint32_t code = _c.HYPREDRV_Finalize()
@@ -252,12 +256,18 @@ cdef class HypreDriveCore:
     cdef _c.HYPREDRV_t _handle
     cdef bint _solver_created
     cdef size_t _state_length
+    cdef readonly long long _seq
+    cdef object _comm
     cdef object __weakref__
 
     def __cinit__(self, object comm=None, bint library_mode=True):
+        global _next_core_seq
         self._handle = NULL
         self._solver_created = False
         self._state_length = 0
+        self._comm = comm
+        _next_core_seq += 1
+        self._seq = _next_core_seq
 
         _check(_create_driver(comm, &self._handle), "HYPREDRV_Create")
         _live_cores.add(self)
@@ -273,12 +283,14 @@ cdef class HypreDriveCore:
         cdef uint32_t first_code = 0
         cdef uint32_t code = 0
         if self._handle == NULL:
+            self._comm = None
             return 0
         if self._solver_created:
             first_code = _c.HYPREDRV_LinearSolverDestroy(self._handle)
             self._solver_created = False
         code = _c.HYPREDRV_Destroy(&self._handle)
         self._handle = NULL
+        self._comm = None
         if first_code == 0:
             first_code = code
         return first_code

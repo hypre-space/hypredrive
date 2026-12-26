@@ -63,6 +63,19 @@ HYPREDRV_FortranBigIntSize(void)
    return sizeof(HYPRE_BigInt);
 }
 
+void
+HYPREDRV_FortranAbort(int code)
+{
+   int initialized = 0;
+   int finalized   = 0;
+   if (MPI_Initialized(&initialized) == MPI_SUCCESS && initialized &&
+       MPI_Finalized(&finalized) == MPI_SUCCESS && !finalized)
+   {
+      (void)MPI_Abort(MPI_COMM_WORLD, code);
+   }
+   exit(code);
+}
+
 uint32_t
 HYPREDRV_FortranCreate(MPI_Fint fcomm, HYPREDRV_t *hypredrv_ptr)
 {

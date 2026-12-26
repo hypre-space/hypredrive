@@ -144,27 +144,42 @@ endif()
 find_package(Python COMPONENTS Interpreter Development.Module REQUIRED)
 find_package(MPI COMPONENTS C QUIET)
 
-# Discover NumPy headers via the interpreter (avoid relying on FindNumPy).
+# Discover NumPy headers and version via the interpreter (avoid relying on FindNumPy).
 execute_process(
     COMMAND "${Python_EXECUTABLE}" -c
-            "import numpy; print(numpy.get_include())"
-    OUTPUT_VARIABLE _numpy_include
+            "import numpy; print(numpy.get_include()); print(numpy.__version__)"
+    OUTPUT_VARIABLE _numpy_info
     OUTPUT_STRIP_TRAILING_WHITESPACE
     RESULT_VARIABLE _numpy_rc
 )
 if(NOT _numpy_rc EQUAL 0)
     message(FATAL_ERROR "Failed to locate NumPy include directory; is numpy installed?")
 endif()
+string(REPLACE "\n" ";" _numpy_info_lines "${_numpy_info}")
+list(GET _numpy_info_lines 0 _numpy_include)
+list(GET _numpy_info_lines 1 _numpy_version)
 
 # Cython is supplied via PEP 517 build requirements. Invoke it as a module from
 # the selected Python interpreter so isolated/venv builds do not accidentally use
 # an older system `cython` executable from PATH.
 execute_process(
-    COMMAND "${Python_EXECUTABLE}" -c "import Cython"
+    COMMAND "${Python_EXECUTABLE}" -c "import Cython; print(Cython.__version__)"
+    OUTPUT_VARIABLE _cython_version
+    OUTPUT_STRIP_TRAILING_WHITESPACE
     RESULT_VARIABLE _cython_rc
 )
 if(NOT _cython_rc EQUAL 0)
-    message(FATAL_ERROR "Failed to import Cython from ${Python_EXECUTABLE}; install cython>=3.0 to build the Python interface")
+    message(FATAL_ERROR "Failed to import Cython from ${Python_EXECUTABLE}; install cython>=3.0.10 to build the Python interface")
+endif()
+if(_cython_version VERSION_LESS "3.0.10")
+    if(_numpy_version VERSION_GREATER_EQUAL "2.0")
+        message(FATAL_ERROR
+            "Cython ${_cython_version} is incompatible with NumPy ${_numpy_version}; "
+            "install cython>=3.0.10 to build the Python interface")
+    else()
+        message(WARNING
+            "Cython ${_cython_version} is older than 3.0.10; upgrade Cython if using NumPy 2.x")
+    endif()
 endif()
 set(_cython_exe "${Python_EXECUTABLE};-m;cython")
 

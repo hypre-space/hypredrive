@@ -122,7 +122,8 @@ check(status code, const char *where)
    }
 }
 
-// Intended for direct HYPREDRV_* calls; #call is used as exception context.
+// Internal helper for HYPREDRV_* calls in this header; #call is used as
+// exception context and the macro is undefined at the end of this header.
 #define HYPREDRIVE_CXX_CHECK(call) ::hypredrive::check((call), #call)
 /// @brief C++ wrapper for HYPREDRV_Initialize.
 /// @see HYPREDRV_Initialize
@@ -488,7 +489,9 @@ class driver
    {
       HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetInitialGuess(handle_, v));
    }
-   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetInitialGuess.
+   /// @brief Build the initial guess using the configured @c init_guess_mode
+   /// (zero by default) by passing @c nullptr to
+   /// HYPREDRV_LinearSystemSetInitialGuess.
    /// @see HYPREDRV_LinearSystemSetInitialGuess
    void
    set_zero_initial_guess()

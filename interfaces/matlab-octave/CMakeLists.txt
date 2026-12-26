@@ -246,29 +246,47 @@ if(OCTAVE_MKOCTFILE_EXECUTABLE)
             endif()
         endif()
     endif()
-    # A static libHYPREDRV carries no dependencies. Its solver dispatch refers to
-    # the direct backends, so the MEX links their closures even when no direct
-    # solver runs. Octave resolves every symbol when it loads the MEX.
+    # A static libHYPREDRV carries no dependencies. Collect its full transitive
+    # link closure (direct solvers, compression codecs, hwloc, Caliper, LAPACK,
+    # etc.) so Octave can resolve every symbol when it loads the MEX.
     get_target_property(_hypredrv_octave_hypredrv_type HYPREDRV TYPE)
     if(_hypredrv_octave_hypredrv_type STREQUAL "STATIC_LIBRARY")
-        set(_hypredrv_direct_build_tree ON)
-        set(_hypredrv_octave_direct_links "")
-        foreach(_hypredrv_octave_backend IN ITEMS HYPREDRV::DSuperLU HYPREDRV::MUMPS)
-            if(TARGET ${_hypredrv_octave_backend})
-                _hypredrv_direct_external_links(_hypredrv_octave_backend_links
-                                                ${_hypredrv_octave_backend})
-                list(APPEND _hypredrv_octave_direct_links
-                     ${_hypredrv_octave_backend_links})
+        get_target_property(_hypredrv_octave_raw_links HYPREDRV LINK_LIBRARIES)
+        set(_hypredrv_octave_dep_targets "")
+        foreach(_item IN LISTS _hypredrv_octave_raw_links)
+            if(_item MATCHES "^\\$<BUILD_INTERFACE:(.*)>$")
+                set(_item "${CMAKE_MATCH_1}")
+            elseif(_item MATCHES "^\\$<INSTALL_INTERFACE:")
+                continue()
             endif()
+            if(_item STREQUAL "HYPRE::HYPRE" OR
+               _item STREQUAL "HYPRE" OR
+               _item STREQUAL "HYPREDRV_objects")
+                continue()
+            endif()
+            list(APPEND _hypredrv_octave_dep_targets "${_item}")
         endforeach()
+        set(_hypredrv_direct_build_tree ON)
+        set(_hypredrv_direct_visited "HYPRE::HYPRE;HYPRE;HYPREDRV_objects")
+        _hypredrv_direct_external_links(_hypredrv_octave_dep_links
+                                        ${_hypredrv_octave_dep_targets})
+        unset(_hypredrv_direct_visited)
         unset(_hypredrv_direct_build_tree)
-        foreach(_hypredrv_octave_item IN LISTS _hypredrv_octave_direct_links)
+        foreach(_hypredrv_octave_item IN LISTS _hypredrv_octave_dep_links)
             if(_hypredrv_octave_item MATCHES "^\\$<TARGET_LINKER_FILE:(.+)>$")
+                set(_hypredrv_octave_tgt "${CMAKE_MATCH_1}")
                 list(APPEND _hypredrv_octave_link_inputs
-                     "-L$<TARGET_LINKER_FILE_DIR:${CMAKE_MATCH_1}>"
-                     "-l$<TARGET_LINKER_FILE_BASE_NAME:${CMAKE_MATCH_1}>")
-            elseif(_hypredrv_octave_item MATCHES "::")
-                # MPI::MPI_C; the MPI libraries follow below.
+                     "-L$<TARGET_LINKER_FILE_DIR:${_hypredrv_octave_tgt}>"
+                     "-l$<TARGET_LINKER_FILE_BASE_NAME:${_hypredrv_octave_tgt}>")
+                if(TARGET "${_hypredrv_octave_tgt}")
+                    get_target_property(_hypredrv_octave_tgt_type "${_hypredrv_octave_tgt}" TYPE)
+                    if(_hypredrv_octave_tgt_type STREQUAL "SHARED_LIBRARY")
+                        list(APPEND _hypredrv_octave_rpath_flags
+                             "-Wl,-rpath,$<TARGET_FILE_DIR:${_hypredrv_octave_tgt}>")
+                    endif()
+                endif()
+            elseif(_hypredrv_octave_item MATCHES "::" OR _hypredrv_octave_item MATCHES "^\\$<")
+                # MPI::MPI_C (handled below) or unresolved generator expression.
                 continue()
             elseif(_hypredrv_octave_item MATCHES "^-")
                 list(APPEND _hypredrv_octave_link_inputs "${_hypredrv_octave_item}")
@@ -327,8 +345,17 @@ if(OCTAVE_MKOCTFILE_EXECUTABLE)
         COMMENT "Building hypredrive Octave MEX interface"
         VERBATIM
         COMMAND_EXPAND_LISTS)
-    add_custom_target(hypredrive-octave
-        DEPENDS "${_hypredrv_octave_output}")
+    if(OCTAVE_EXECUTABLE)
+        add_custom_target(hypredrive-octave
+            COMMAND ${OCTAVE_EXECUTABLE} --quiet --eval
+                    "addpath('${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/octave'); assert(~isempty(hypredrive_mex('commands')));"
+            DEPENDS "${_hypredrv_octave_output}"
+            COMMENT "Verifying Octave can load hypredrive_mex"
+            VERBATIM)
+    else()
+        add_custom_target(hypredrive-octave
+            DEPENDS "${_hypredrv_octave_output}")
+    endif()
 
     install(FILES "${_hypredrv_octave_output}" ${_hypredrv_matlab_mfiles}
             DESTINATION "${CMAKE_INSTALL_LIBDIR}/octave")
@@ -395,6 +422,10 @@ if(HYPREDRV_ENABLE_TESTING)
             LABELS "octave;matlab;interface;build"
             FIXTURES_SETUP octave_mex_built
             RESOURCE_LOCK hypredrv_build_tree)
+        if(HYPREDRV_TEST_RUNTIME_ENV_ASSIGNMENT)
+            set_tests_properties(octave_build_mex PROPERTIES
+                ENVIRONMENT "${HYPREDRV_TEST_RUNTIME_ENV_ASSIGNMENT}")
+        endif()
         add_test(NAME octave_laplacian_serial
                  COMMAND ${OCTAVE_EXECUTABLE} --quiet --eval
                          "addpath('${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/octave'); addpath('${CMAKE_CURRENT_SOURCE_DIR}/src'); addpath('${CMAKE_CURRENT_SOURCE_DIR}/examples'); addpath('${CMAKE_CURRENT_SOURCE_DIR}/tests'); test_hypredrive_mex; test_hypredrive_api")
