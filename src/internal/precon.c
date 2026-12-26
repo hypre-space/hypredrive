@@ -1166,10 +1166,11 @@ void
 hypredrv_PreconDestroy(HYPRE_Precon *precon_ptr, const Stats *stats, int ls_id)
 {
    if (!precon_ptr) return;
-   int  log_rank = hypredrv_LogEnabled(3) ? hypredrv_LogRankFromComm(MPI_COMM_WORLD) : -1;
-   char obj_buf[32];
+   HYPRE_Precon precon   = *precon_ptr;
+   MPI_Comm     comm     = precon ? precon->comm : MPI_COMM_WORLD;
+   int          log_rank = hypredrv_LogEnabled(3) ? hypredrv_LogRankFromComm(comm) : -1;
+   char         obj_buf[32];
    const char *obj_name = hypredrv_StatsGetLogObjectName(stats, obj_buf, sizeof(obj_buf));
-   HYPRE_Precon precon  = *precon_ptr;
    if (!precon)
    {
       HYPREDRV_LOGF(3, log_rank, obj_name, ls_id,

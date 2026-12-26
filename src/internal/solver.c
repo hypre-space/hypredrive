@@ -89,13 +89,13 @@ typedef struct NestedKrylovRuntime_struct
    _X(_s, print_level, FIELD_INT, .i = 1)                     \
    _X(_s, relative_tol, FIELD_REAL, .r = 1.0e-6)              \
    _X(_s, absolute_tol, FIELD_REAL)
-#define SOLVER_STOP_FIELDS(_X, _s) \
-   _X(_s, stop_crit, FIELD_INT)    \
+#define SOLVER_STOP_FIELDS(_X, _s)           \
+   _X(_s, stop_crit, FIELD_INT, FIELD_ONOFF) \
    _X(_s, conv_fac_tol, FIELD_REAL)
 #define SOLVER_KRYLOV_FIELDS(_X, _s, _max) \
    SOLVER_BASE_FIELDS(_X, _s, _max)        \
    _X(_s, min_iter, FIELD_INT)             \
-   _X(_s, logging, FIELD_INT, .i = 1)
+   _X(_s, logging, FIELD_INT, .i = 1, FIELD_ONOFF)
 
 #define PCG_FIELDS(_X, _s)                          \
    SOLVER_BASE_FIELDS(_X, _s, 100)                  \
@@ -103,7 +103,7 @@ typedef struct NestedKrylovRuntime_struct
    _X(_s, conv_fac_tol, FIELD_REAL)                 \
    _X(_s, two_norm, FIELD_INT, .i = 1, FIELD_ONOFF) \
    _X(_s, rel_change, FIELD_INT, FIELD_ONOFF)       \
-   _X(_s, recompute_res, FIELD_INT)                 \
+   _X(_s, recompute_res, FIELD_INT, FIELD_ONOFF)    \
    _X(_s, residual_tol, FIELD_REAL)
 
 #define GMRES_FIELDS(_X, _s)                                  \

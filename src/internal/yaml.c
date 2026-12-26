@@ -193,11 +193,19 @@ static void
 YAMLStripQuotes(char *s, bool allow_single)
 {
    size_t len = strlen(s);
-   if (len >= 2 && s[0] == s[len - 1] && (s[0] == '"' || (allow_single && s[0] == '\'')))
+   if (len < 2 || s[0] != s[len - 1]) return;
+   char q = s[0];
+   if (q != '"' && !(allow_single && q == '\'')) return;
+   size_t out = 0;
+   for (size_t i = 1; i + 1 < len; i++)
    {
-      s[len - 1] = '\0';
-      memmove(s, s + 1, len - 1);
+      if (q == '\'' && s[i] == '\'' && i + 2 < len && s[i + 1] == '\'') i++;
+      else if (q == '"' && s[i] == '\\' && i + 2 < len &&
+               (s[i + 1] == '"' || s[i + 1] == '\\'))
+         i++;
+      s[out++] = s[i];
    }
+   s[out] = '\0';
 }
 
 #define YAML_IS_SEQ(s) ((s)[0] == '-' && ((s)[1] == '\0' || (s)[1] == ' '))
@@ -867,7 +875,7 @@ YAMLscalarValueCreate(const char *key, const char *val, bool include_path)
    if (!(strstr(key, "name") || strstr(key, "_dir") || !strcmp(key, "output_prefix") ||
          !strcmp(key, "ooc_prefix")))
       hypredrv_StrToLowerCase(value);
-   YAMLStripQuotes(value, false);
+   YAMLStripQuotes(value, true);
    return value;
 }
 

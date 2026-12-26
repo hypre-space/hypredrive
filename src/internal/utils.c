@@ -27,6 +27,7 @@
 #include <io.h>
 #endif
 #include "internal/containers.h"
+#include "logging.h"
 
 bool
 hypredrv_ParseInt(const char *text, int *value)
@@ -144,8 +145,6 @@ hypredrv_HypreConsumeErrors(MPI_Comm comm)
 #if HYPRE_CHECK_MIN_VERSION(22900, 0)
    int local_report = hard_error || arg_error, global_report = 0;
    MPI_Allreduce(&local_report, &global_report, 1, MPI_INT, MPI_LOR, comm);
-#else
-   (void)comm;
 #endif
    if (hard_error)
    {
@@ -158,7 +157,7 @@ hypredrv_HypreConsumeErrors(MPI_Comm comm)
       hypredrv_ErrorMsgAddUnique("HYPRE reported error 0x%x: %s", (unsigned)hypre_error,
                                  msg);
    }
-   else if (arg_error)
+   else if (arg_error && hypredrv_LogRankFromComm(comm) <= 0)
    {
       fprintf(stderr,
               "WARNING: HYPRE reported an argument error (flags=0x%x); continuing\n",
