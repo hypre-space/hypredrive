@@ -881,6 +881,7 @@ MUMPSRouteIndices(MUMPSState *state, long long *send_indices)
 static bool
 MUMPSBuildRoute(MUMPSState *state)
 {
+   MUMPSClearRoute(state);
    int size  = state->size;
    int count = state->solution_count;
    state->send_counts =
@@ -903,10 +904,12 @@ MUMPSBuildRoute(MUMPSState *state)
    if (!hypredrv_CommAllOk(state->comm, ok))
    {
       free(send_indices);
+      MUMPSClearRoute(state);
       return false;
    }
    ok = MUMPSRouteCounts(state) && MUMPSRouteIndices(state, send_indices);
    free(send_indices);
+   if (!ok) MUMPSClearRoute(state);
    return ok;
 }
 

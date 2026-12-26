@@ -1243,6 +1243,11 @@ NestedKrylovCreateSetupVector(HYPRE_Matrix A, HYPRE_ParVector *vec_ptr)
    {
 #if defined(hypre_ParVectorOwnsPartitioning)
       HYPRE_BigInt *part = hypre_CTAlloc(HYPRE_BigInt, 2, HYPRE_MEMORY_HOST);
+      if (!part)
+      {
+         hypredrv_AllocationFailure("nested solver setup vector partitioning");
+         return 1;
+      }
 #else
       HYPRE_BigInt  local_part[2];
       HYPRE_BigInt *part = local_part;
@@ -1250,13 +1255,18 @@ NestedKrylovCreateSetupVector(HYPRE_Matrix A, HYPRE_ParVector *vec_ptr)
       part[0] = r0;
       part[1] = r1 + 1;
       rc |= HYPRE_ParVectorCreate(comm, nrows, part, vec_ptr);
-      rc |= hypre_ParVectorInitialize_v2(
-         (hypre_ParVector *)*vec_ptr,
-         hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)A));
+#if defined(hypre_ParVectorOwnsPartitioning)
+      if (!*vec_ptr) hypre_TFree(part, HYPRE_MEMORY_HOST);
+#endif
+      if (!rc && *vec_ptr)
+         rc |= hypre_ParVectorInitialize_v2(
+            (hypre_ParVector *)*vec_ptr,
+            hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)A));
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
       /* hypre_ParVectorInitialize_v2 allocates at the compile-time precision whatever
        * the active one is: convert the vector to the active precision. */
-      if (!rc) rc |= HYPRE_ParVectorConvert_mp(*vec_ptr, hypredrv_PrecisionActive());
+      if (!rc && *vec_ptr)
+         rc |= HYPRE_ParVectorConvert_mp(*vec_ptr, hypredrv_PrecisionActive());
 #endif
    }
    if (rc && *vec_ptr)

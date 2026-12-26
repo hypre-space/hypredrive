@@ -741,12 +741,17 @@ hypredrv_LinearSystemPrintData(MPI_Comm comm, LS_args *args, HYPRE_IJMatrix mat_
       if (HyprePrintNameFits(paths[0])) HYPRE_IJMatrixPrint(mat_A, paths[0]);
    }
    else
+   {
       hypredrv_ErrorFail(ERROR_FILE_NOT_FOUND, "Matrix not set; skipping matrix print.");
+   }
    if (vec_b)
    {
       if (HyprePrintNameFits(paths[1])) HYPRE_IJVectorPrint(vec_b, paths[1]);
    }
-   else hypredrv_ErrorFail(ERROR_FILE_NOT_FOUND, "RHS not set; skipping vector print.");
+   else
+   {
+      hypredrv_ErrorFail(ERROR_FILE_NOT_FOUND, "RHS not set; skipping vector print.");
+   }
    if (dofmap && dofmap->data) hypredrv_IntArrayWriteAsciiByRank(comm, dofmap, paths[2]);
 }
 

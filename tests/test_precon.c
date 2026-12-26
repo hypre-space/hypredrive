@@ -5168,6 +5168,37 @@ test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision(void)
 #endif
 }
 
+static void
+test_mgr_grelax_rejects_mixed_case_direct_solver_and_null_reuse(void)
+{
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &args);
+
+   YAMLnode *parent   = hypredrv_YAMLnodeCreate("preconditioner", "", 0);
+   YAMLnode *mgr_node = hypredrv_YAMLnodeCreate("mgr", "", 1);
+   YAMLnode *levels   = hypredrv_YAMLnodeCreate("level", "", 2);
+   YAMLnode *lvl0     = hypredrv_YAMLnodeCreate("0", "", 3);
+   YAMLnode *fdofs    = hypredrv_YAMLnodeCreate("f_dofs", "[0]", 4);
+   YAMLnode *grelax   = hypredrv_YAMLnodeCreate("g_relaxation", "", 4);
+   YAMLnode *direct   = hypredrv_YAMLnodeCreate("MUMPS", "", 5);
+   hypredrv_YAMLnodeAddChild(parent, mgr_node);
+   hypredrv_YAMLnodeAddChild(mgr_node, levels);
+   hypredrv_YAMLnodeAddChild(levels, lvl0);
+   hypredrv_YAMLnodeAddChild(lvl0, fdofs);
+   hypredrv_YAMLnodeAddChild(lvl0, grelax);
+   hypredrv_YAMLnodeAddChild(grelax, direct);
+
+   hypredrv_ErrorStateReset();
+   hypredrv_PreconSetMethodArgs(PRECON_MGR, &args, mgr_node);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
+   ASSERT_EQ(args.mgr.level[0].g_relaxation.use_krylov, 0);
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLnodeDestroy(parent);
+   hypredrv_PreconArgsDestroyOwnedConfig(&args);
+
+   ASSERT_EQ(hypredrv_PreconKrylovReuse(NULL, NULL, NULL, NULL), 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5230,6 +5261,7 @@ main(int argc, char **argv)
    RUN_TEST(test_PreconPrintLevel_off_for_long_double);
    RUN_TEST(test_AMGSetRBMs_converted_to_amg_precision);
    RUN_TEST(test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision);
+   RUN_TEST(test_mgr_grelax_rejects_mixed_case_direct_solver_and_null_reuse);
 
    TEST_HYPRE_FINALIZE();
    MPI_Finalize();

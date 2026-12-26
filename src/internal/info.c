@@ -894,7 +894,10 @@ ProbeLinuxCpuModels(char models[8][256])
                if (pending[0] && !models[current][0])
                   snprintf(models[current], 256, "%s", pending);
             }
-            else current = -1;
+            else
+            {
+               current = -1;
+            }
          }
          else if (!strncmp(line, "model name", 10))
          {

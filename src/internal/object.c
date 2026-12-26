@@ -1086,7 +1086,7 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
                                             hypredrv->stats, next_ls_id);
       if (hypredrv_DistributedErrorStateSync(hypredrv->comm))
       {
-         if (hypredrv->precon) hypredrv->precon_is_setup = false;
+         hypredrv->precon_is_setup = false;
          return RESTORE_FAIL(hypredrv);
       }
    }

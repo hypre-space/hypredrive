@@ -178,7 +178,7 @@ MGRComponentApplyTypeDefaults(MGRComponentKind kind, MGRComponent_args *args,
 }
 
 static bool
-MGRIsNestedKrylovKey(const char *key)
+MGRIsNestedKrylovKey(const char *key, int *selected)
 {
    if (!key) return false;
    key += strspn(key, " \t");
@@ -188,7 +188,8 @@ MGRIsNestedKrylovKey(const char *key)
    char buf[32];
    snprintf(buf, len + 1, "%s", key);
    hypredrv_StrToLowerCase(buf);
-   return hypredrv_StrIntMapArrayLookup(hypredrv_SolverGetValidTypeIntMap(), buf, NULL);
+   return hypredrv_StrIntMapArrayLookup(hypredrv_SolverGetValidTypeIntMap(), buf,
+                                        selected);
 }
 
 static void
@@ -256,11 +257,9 @@ MGRComponentParse(const FieldSchema *schema, void *base, YAMLnode *parent)
          if (!hypredrv_ErrorCodeGet()) YAML_NODE_SET_VALID(child);
          continue;
       }
-      if (MGRIsNestedKrylovKey(child->key))
+      int selected = 0;
+      if (MGRIsNestedKrylovKey(child->key, &selected))
       {
-         int selected = 0;
-         hypredrv_StrIntMapArrayLookup(hypredrv_SolverGetValidTypeIntMap(), child->key,
-                                       &selected);
          if (kind == MGR_COMPONENT_GRELAX && hypredrv_SolverIsDirect((solver_t)selected))
          {
             hypredrv_ErrorCodeSet(ERROR_INVALID_PRECON);
@@ -489,7 +488,7 @@ MGRSetOneLevelFromYAML(MGRlvl_args *lvl, YAMLnode *node)
       bool is_f = (bool)(!strcmp(child->key, "f_relaxation"));
       bool is_g = (bool)(!strcmp(child->key, "g_relaxation"));
       if ((is_f || is_g) && child->children &&
-          (MGRIsNestedKrylovKey(child->children->key) ||
+          (MGRIsNestedKrylovKey(child->children->key, NULL) ||
            (is_f && !strcmp(child->children->key, "mgr"))))
       {
          YAML_NODE_SET_VALID(child);

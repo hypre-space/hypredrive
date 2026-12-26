@@ -9,6 +9,7 @@
 
 Unreleased
 
+- Fix streaming zlib/zstd slice decompression when an intermediate step consumes header or skippable bytes without emitting output, fix dofmap scaling on empty ranks and 64-bit HYPRE_Int builds, and harden allocation/error checks across solver, preconditioner, MUMPS routing, YAML fields, and language bridges
 - Reject negative BoomerAMG AIR relaxation sweep counts instead of aborting on an oversized allocation, and report a failed nested MGR Krylov option allocation instead of silently dropping the nested solver
 - Add the Rust interface (#268)
 - Add public API to update the Krylov tolerance between solves (#269)

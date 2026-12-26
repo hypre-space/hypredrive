@@ -466,6 +466,7 @@ LSSeqReadSlice(const LSSeqData *seq, uint64_t blob_offset, uint64_t blob_size,
       if (st)
          return (bool)(hypredrv_SliceStreamRead(st, &src, (size_t)slice_offset,
                                                 (size_t)slice_size, output) != 0);
+      if (hypredrv_ErrorCodeActive()) return false;
    }
    return LSSeqReadCompressedBlob(seq, codec, blob_offset, blob_size, slice_offset,
                                   slice_size, whole_blob, output);

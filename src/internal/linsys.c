@@ -1066,7 +1066,10 @@ IJVectorReadFromFile(MPI_Comm comm, const char *filename, HYPRE_MemoryLocation m
          snprintf(part, sizeof(part), "%s.%05d%s", filename, rank,
                   use_hypre_bin ? ".bin" : "");
          FILE *fp = fopen(part, "r");
-         if (!fp) FileNotFound(filename);
+         if (!fp)
+         {
+            FileNotFound(filename);
+         }
          else
          {
             fclose(fp);

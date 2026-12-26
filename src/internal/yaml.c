@@ -341,7 +341,10 @@ YAMLreadFile(YAMLreader *rd, const YAMLfile *up, const char *dirname,
             const char *raw = content + 8 + strspn(content + 8, " ");
             if (*raw && !(inc = strdup(raw)))
                hypredrv_ErrorFail(ERROR_ALLOCATION, "Failed to copy YAML include path");
-            if (inc) YAMLincludePathNormalize(inc);
+            if (inc)
+            {
+               YAMLincludePathNormalize(inc);
+            }
             else if (hypredrv_ErrorCodeActive())
             {
                discard = true;
@@ -1015,7 +1018,7 @@ YAMLnodeCreate(const char *key, const char *val, int level, bool include_path)
 YAMLnode *
 hypredrv_YAMLnodeCreate(const char *key, const char *val, int level)
 {
-   return YAMLnodeCreate(key, val, level, !strcmp(key, "include"));
+   return YAMLnodeCreate(key, val, level, (bool)(!strcmp(key, "include")));
 }
 
 void
