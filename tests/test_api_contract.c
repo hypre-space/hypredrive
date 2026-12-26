@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 #include "HYPREDRV.h"
+#if defined(VERSION) || defined(PACKAGE) || defined(PACKAGE_NAME) || \
+   defined(PACKAGE_VERSION) || defined(PACKAGE_STRING) || defined(PACKAGE_TARNAME) || \
+   defined(PACKAGE_BUGREPORT)
+#error "HYPREDRV.h leaked Autoconf PACKAGE/VERSION macros into consumer namespace"
+#endif
 #include "_hypre_parcsr_mv.h"
 #include "internal/args.h"
 #include "internal/yaml.h"

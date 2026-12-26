@@ -84,6 +84,8 @@ if(NOT HYPREDRV_PYTHON_DIST_NAME)
         set(HYPREDRV_PYTHON_DIST_NAME "hypredrive-mpich")
     elseif(HYPREDRV_PYTHON_MPI_FLAVOR STREQUAL "openmpi")
         set(HYPREDRV_PYTHON_DIST_NAME "hypredrive-openmpi")
+    elseif(HYPREDRV_PYTHON_MPI_FLAVOR STREQUAL "msmpi")
+        set(HYPREDRV_PYTHON_DIST_NAME "hypredrive-msmpi")
     else()
         set(HYPREDRV_PYTHON_DIST_NAME "hypredrive")
     endif()
@@ -326,6 +328,26 @@ install(TARGETS _core
         RUNTIME DESTINATION "${_hypredrive_python_install_package_dir}"
 )
 
+set(_hypredrive_python_license_root "")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    set(_hypredrive_python_license_root "${CMAKE_CURRENT_SOURCE_DIR}")
+elseif(_hypredrive_python_has_repo_root AND EXISTS "${_hypredrive_python_repo_root}/LICENSE")
+    set(_hypredrive_python_license_root "${_hypredrive_python_repo_root}")
+endif()
+if(_hypredrive_python_license_root)
+    set(_hypredrive_python_license_files "")
+    foreach(_hypredrive_lic_file IN ITEMS LICENSE NOTICE COPYRIGHT)
+        if(EXISTS "${_hypredrive_python_license_root}/${_hypredrive_lic_file}")
+            list(APPEND _hypredrive_python_license_files
+                 "${_hypredrive_python_license_root}/${_hypredrive_lic_file}")
+        endif()
+    endforeach()
+    if(_hypredrive_python_license_files)
+        install(FILES ${_hypredrive_python_license_files}
+                DESTINATION "${_hypredrive_python_install_package_dir}/licenses/HYPREDRV")
+    endif()
+endif()
+
 if(_hypredrive_python_bundle_core)
     if(NOT TARGET HYPREDRV)
         message(FATAL_ERROR
@@ -341,6 +363,23 @@ if(_hypredrive_python_bundle_core)
     else()
         message(FATAL_ERROR
             "HYPREDRV_PYTHON_BUNDLE_CORE=${HYPREDRV_PYTHON_BUNDLE_CORE} requires auto-fetched/shared HYPRE")
+    endif()
+
+    get_directory_property(_hypredrive_python_hypre_src_dir
+                           DIRECTORY "${_hypredrive_python_repo_root}"
+                           DEFINITION hypre_SOURCE_DIR)
+    if(_hypredrive_python_hypre_src_dir AND EXISTS "${_hypredrive_python_hypre_src_dir}")
+        set(_hypredrive_python_hypre_license_files "")
+        foreach(_hypredrive_lic_file IN ITEMS LICENSE-MIT LICENSE-APACHE COPYRIGHT NOTICE)
+            if(EXISTS "${_hypredrive_python_hypre_src_dir}/${_hypredrive_lic_file}")
+                list(APPEND _hypredrive_python_hypre_license_files
+                     "${_hypredrive_python_hypre_src_dir}/${_hypredrive_lic_file}")
+            endif()
+        endforeach()
+        if(_hypredrive_python_hypre_license_files)
+            install(FILES ${_hypredrive_python_hypre_license_files}
+                    DESTINATION "${_hypredrive_python_install_package_dir}/licenses/HYPRE")
+        endif()
     endif()
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

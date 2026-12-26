@@ -17,6 +17,7 @@
 #   CONFIG_FILE      : optional YAML config (enables dataset checks)
 #   CONFIG_FILES     : optional '|' separated YAML configs for one batched run
 #   TARGET_ARGS      : optional '|' separated list of extra arguments
+#   REQUIRE_DATASET  : optional dataset directory that must exist and be non-empty
 #   REQUIRE_CONTAINS : optional '|' separated list of substrings that must appear in output
 #   REQUIRE_PATHS    : optional '|' separated list of files/directories that must exist after run
 #   PACKER_BIN       : optional linear-system sequence packer to run first
@@ -24,6 +25,20 @@
 #
 if(NOT DEFINED LAUNCH_DIR OR NOT DEFINED TARGET_BIN)
   message(FATAL_ERROR "HYPREDRV_RunScript.cmake: LAUNCH_DIR and TARGET_BIN must be defined")
+endif()
+if(DEFINED REQUIRE_DATASET AND NOT REQUIRE_DATASET STREQUAL "")
+  if(NOT EXISTS "${REQUIRE_DATASET}" OR NOT IS_DIRECTORY "${REQUIRE_DATASET}")
+    message(STATUS "[test] Skipping example: required dataset(s) not available: ${REQUIRE_DATASET} (missing)")
+    message(STATUS "[test] To fetch datasets: cmake --build . --target data")
+    return()
+  endif()
+  file(GLOB _req_ds_any "${REQUIRE_DATASET}/*")
+  list(LENGTH _req_ds_any _req_ds_n)
+  if(_req_ds_n EQUAL 0)
+    message(STATUS "[test] Skipping example: required dataset(s) not available: ${REQUIRE_DATASET} (empty)")
+    message(STATUS "[test] To fetch datasets: cmake --build . --target data")
+    return()
+  endif()
 endif()
 if(DEFINED PACKER_BIN AND NOT PACKER_BIN STREQUAL "" AND
    (NOT DEFINED SEQ_OUTPUT OR SEQ_OUTPUT STREQUAL "" OR

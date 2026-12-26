@@ -1965,7 +1965,7 @@ if(HYPREDRV_ENABLE_HWLOC)
     endif()
 
     if(HWLOC_FOUND)
-        set(HAVE_HWLOC 1 CACHE INTERNAL "Have hwloc")
+        set(HYPREDRV_HAVE_HWLOC 1 CACHE INTERNAL "Have hwloc")
         message(STATUS "Found hwloc:")
         message(STATUS "  include directories: ${HWLOC_INCLUDE_DIR}")
         message(STATUS "  libraries: ${HWLOC_LIBRARY}")

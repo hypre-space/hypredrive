@@ -1,3 +1,10 @@
+/******************************************************************************
+ * Copyright (c) 2026 Lawrence Livermore National Security, LLC and other
+ * HYPRE Project Developers. See the top-level COPYRIGHT file for details.
+ *
+ * SPDX-License-Identifier: MIT
+ ******************************************************************************/
+
 #define _GNU_SOURCE
 /*==========================================================================
  *   3D Transient Nonlinear Heat Conduction (Q1 Hexahedra) Example Driver

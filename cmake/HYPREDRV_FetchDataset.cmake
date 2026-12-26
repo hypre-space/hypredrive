@@ -20,11 +20,17 @@ endforeach()
 # exponential backoff: 2, 5, 15, 30 and 60 seconds between six attempts.
 set(_backoff_seconds 2 5 15 30 60)
 set(_verified FALSE)
+if(REQUIRED)
+    set(_inactivity_timeout 60)
+else()
+    set(_inactivity_timeout 20)
+endif()
 foreach(_attempt RANGE 1 6)
     file(REMOVE "${TARBALL}")
     file(DOWNLOAD "${URL}" "${TARBALL}"
         TLS_VERIFY ON
-        INACTIVITY_TIMEOUT 60
+        INACTIVITY_TIMEOUT ${_inactivity_timeout}
+        LOG _dl_log
         STATUS _status)
     list(GET _status 0 _code)
     if(_code EQUAL 0)
@@ -38,10 +44,17 @@ foreach(_attempt RANGE 1 6)
             "${_actual} != ${SHA256}")
     else()
         message(STATUS "Download attempt ${_attempt} of ${URL} failed: ${_status}")
-        # Do not sleep through all backoff retries when offline and datasets are optional
-        # (curl status 6: could not resolve host).
-        if(NOT REQUIRED AND _code EQUAL 6)
-            break()
+        # When datasets are optional, only retry clearly transient HTTP 429/5xx
+        # responses so offline, firewalled, or proxy-blocked builds do not spend
+        # minutes sleeping through backoff retries for every dataset.
+        if(NOT REQUIRED)
+            set(_transient FALSE)
+            if(_code EQUAL 22 AND _dl_log MATCHES "HTTP/[0-9.]+[ \t]+(429|5[0-9][0-9])")
+                set(_transient TRUE)
+            endif()
+            if(NOT _transient)
+                break()
+            endif()
         endif()
     endif()
     if(_attempt LESS 6)
@@ -53,11 +66,17 @@ endforeach()
 if(NOT _verified)
     file(REMOVE "${TARBALL}")
     if(NOT _code EQUAL 0 AND NOT REQUIRED)
+        # Touch the stamp so incremental builds do not re-attempt blocked
+        # downloads on every invocation; `data-clean` + `data` retries them.
+        if(STAMP)
+            file(TOUCH "${STAMP}")
+        endif()
         message(WARNING
             "Could not download ${URL}: ${_status}\n"
-            "Tests that need this dataset will be skipped. Build the 'data' target again "
-            "when the network is available, or configure with -DHYPREDRV_DATASETS= to "
-            "skip datasets.")
+            "Tests that need this dataset will be skipped. Run "
+            "'cmake --build . --target data-clean && cmake --build . --target data' "
+            "when the network is available, or configure with -DHYPREDRV_DATASETS= "
+            "to skip datasets.")
         return()
     elseif(NOT _code EQUAL 0)
         message(FATAL_ERROR "Failed to download ${URL}: ${_status}")

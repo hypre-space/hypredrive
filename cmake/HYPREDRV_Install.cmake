@@ -6,10 +6,25 @@
 # Installation rules
 include(${CMAKE_CURRENT_LIST_DIR}/HYPREDRV_ExportHelpers.cmake)
 
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE"
+        "${CMAKE_CURRENT_SOURCE_DIR}/COPYRIGHT"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/HYPREDRV)
 
 function(_hypredrv_install_hypre_public_headers_from_target target)
+    if(DEFINED hypre_SOURCE_DIR AND EXISTS "${hypre_SOURCE_DIR}/src/CMakeLists.txt")
+        get_directory_property(_hypre_subproject_headers
+                               DIRECTORY "${hypre_SOURCE_DIR}/src"
+                               DEFINITION HYPRE_HEADERS)
+        if(_hypre_subproject_headers)
+            # HYPRE's own CMakeLists.txt installs HYPRE_HEADERS flat into
+            # CMAKE_INSTALL_INCLUDEDIR; avoid walking the HYPRE source tree and
+            # copying internal, test, or example directories.
+            return()
+        endif()
+    endif()
+
     get_target_property(_hypre_include_dirs ${target} INTERFACE_INCLUDE_DIRECTORIES)
     if(NOT _hypre_include_dirs)
         return()
@@ -26,11 +41,13 @@ function(_hypredrv_install_hypre_public_headers_from_target target)
         if(EXISTS "${_hypre_include_dir}/HYPRE.h")
             list(FIND _hypre_installed_header_dirs "${_hypre_include_dir}" _hypre_header_dir_index)
             if(_hypre_header_dir_index EQUAL -1)
-                install(DIRECTORY "${_hypre_include_dir}/"
-                        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-                        FILES_MATCHING
-                        PATTERN "*.h"
-                        PATTERN "*.hpp")
+                file(GLOB _hypre_top_headers
+                     "${_hypre_include_dir}/*.h"
+                     "${_hypre_include_dir}/*.hpp")
+                if(_hypre_top_headers)
+                    install(FILES ${_hypre_top_headers}
+                            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+                endif()
                 list(APPEND _hypre_installed_header_dirs "${_hypre_include_dir}")
             endif()
         endif()
@@ -85,6 +102,18 @@ if(TARGET HYPRE::HYPRE)
                     PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
                     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
             _hypredrv_install_hypre_public_headers_from_target(${_hypre_concrete_target})
+            if(DEFINED hypre_SOURCE_DIR AND EXISTS "${hypre_SOURCE_DIR}")
+                set(_hypre_license_files "")
+                foreach(_hypre_lic IN ITEMS LICENSE-MIT LICENSE-APACHE COPYRIGHT NOTICE)
+                    if(EXISTS "${hypre_SOURCE_DIR}/${_hypre_lic}")
+                        list(APPEND _hypre_license_files "${hypre_SOURCE_DIR}/${_hypre_lic}")
+                    endif()
+                endforeach()
+                if(_hypre_license_files)
+                    install(FILES ${_hypre_license_files}
+                            DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/HYPRE)
+                endif()
+            endif()
         endif()
     endif()
 endif()
