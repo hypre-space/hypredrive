@@ -81,7 +81,10 @@ Use ``HYPRE_LIBRARY`` instead of ``HYPRE_LIBRARIES`` for one library file.
             -DCMAKE_INSTALL_PREFIX=${HYPREDRIVE_INSTALL_DIR} \
             -B build -S .
 
-This fetches HYPRE ``master`` by default. To pin a specific HYPRE revision:
+This fetches HYPRE ``master`` by default. ``master`` moves, so two configures of the
+same hypredrive commit can build different HYPRE sources; the configure output prints
+the commit it fetched (``HYPRE fetched from 'master' at commit ...``), and passing that
+commit as ``HYPRE_VERSION`` rebuilds the same sources. To pin a specific HYPRE revision:
 
 .. code-block:: bash
 
@@ -112,8 +115,13 @@ This fetches HYPRE ``master`` by default. To pin a specific HYPRE revision:
 
     $ cmake --build build --target data
 
-This fetches datasets from Zenodo needed for the :ref:`DriverExamples`. It runs
-automatically when ``HYPREDRV_ENABLE_TESTING=ON`` is set.
+This fetches datasets from Zenodo needed for the :ref:`DriverExamples`. With
+``HYPREDRV_ENABLE_DATA=ON`` (implied by testing) it is also part of the default build,
+but no executable depends on it, so building only ``hypredrive-cli`` or the library never
+downloads. When a download fails, for example offline, the build warns and goes on, and
+the tests that need that dataset report Skipped; build the ``data`` target again once
+the network is available, or configure with ``-DHYPREDRV_DATASETS=`` to select no
+datasets.
 
 CMake options reference
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -141,6 +149,7 @@ CMake options reference
 - ``-DHYPREDRV_ENABLE_COVERAGE=ON`` — Coverage instrumentation. This option also enables testing, examples, and data. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_ANALYSIS=ON`` — Sanitizers and optional ``clang-tidy`` / ``cppcheck`` targets. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_DATA=ON`` — Dataset download targets (implied by testing). Default: ``OFF``.
+- ``-DHYPREDRV_DATA_REQUIRED=ON`` — Fail the build when a dataset cannot be downloaded. Default: ``ON`` when the ``CI`` environment variable is set at configure time, ``OFF`` otherwise.
 - ``-DHYPREDRV_ENABLE_DOCS=ON`` — Documentation targets (``docs``, ``sphinx-doc``, ``sphinx-latexpdf``). Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_EXAMPLES=ON`` — Standalone example programs under ``examples/src``. Default: ``OFF``.
 - ``-DHYPREDRV_ENABLE_EXAMPLE_OMP=ON`` — OpenMP parallel assembly in the example drivers.  Default: ``OFF``.

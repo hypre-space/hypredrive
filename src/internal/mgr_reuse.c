@@ -156,6 +156,7 @@ hypredrv_MGRProjectNestedRemainingRBMs(NestedKrylov_args *krylov, MGR_args *mgr_
    size_t          nsrc = dm->unique_data ? dm->unique_size : dm->size;
    int            *rem =
       nsrc ? (int *)hypredrv_Malloc(nsrc * sizeof(*rem), "remaining MGR dofs") : NULL;
+   if (nsrc && !rem) return 0;
    size_t nrem = 0;
    if (rem)
       for (size_t i = 0; i < nsrc; i++)

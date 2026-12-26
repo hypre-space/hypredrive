@@ -204,6 +204,10 @@ HYPREDRV_FortranLinearSystemSetRHSFromArray(HYPREDRV_t hypredrv, int64_t row_sta
 uint32_t
 HYPREDRV_FortranLinearSystemGetSolutionLength(HYPREDRV_t hypredrv, int64_t *length_out)
 {
+   if (length_out == NULL)
+   {
+      return HYPREDRV_ErrorInvalidValue("solution length output pointer is NULL");
+   }
    HYPRE_BigInt length;
    uint32_t     ierr = HYPREDRV_LinearSystemGetSolutionLength(hypredrv, &length);
    if (ierr)

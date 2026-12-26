@@ -72,6 +72,7 @@ setup_ps3d10pt7_paths(char matrix_path[PATH_MAX], char rhs_path[PATH_MAX])
    if (access(matrix_check, F_OK) != 0 || access(rhs_check, F_OK) != 0)
    {
       fprintf(stderr, "SKIP: missing data files: %s or %s\n", matrix_path, rhs_path);
+      (*test_skip_count())++;
       return false;
    }
    return true;
@@ -92,6 +93,7 @@ setup_poromech2k_dir(char ls_dir[PATH_MAX])
       if (access(check, F_OK) != 0)
       {
          fprintf(stderr, "SKIP: missing poromech2k file %s\n", check);
+         (*test_skip_count())++;
          return false;
       }
    }
@@ -3012,5 +3014,5 @@ main(int argc, char **argv)
 
    cleanup_temp_files();
    MPI_Finalize();
-   return 0;
+   return TEST_EXIT_STATUS();
 }

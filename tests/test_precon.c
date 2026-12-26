@@ -1450,6 +1450,22 @@ test_precon_lifecycles_core_methods(void)
 }
 
 static void
+test_amg_negative_air_sweeps_are_rejected(void)
+{
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, &args);
+   args.amg.relaxation.points     = 1;
+   args.amg.relaxation.num_sweeps = -2;
+   HYPRE_Solver amg               = NULL;
+   hypredrv_ErrorCodeResetAll();
+   hypredrv_AMGCreate(&args.amg, &amg);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+   hypredrv_ErrorCodeResetAll();
+   HYPRE_ClearAllErrors();
+   if (amg) HYPRE_BoomerAMGDestroy(amg);
+}
+
+static void
 test_amg_dof_func_air_rbms_and_destroy_paths(void)
 {
    /* 1. AMGSetDofFunc labels, out-of-range skip, size mismatch */
@@ -5152,6 +5168,37 @@ test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision(void)
 #endif
 }
 
+static void
+test_mgr_grelax_rejects_mixed_case_direct_solver_and_null_reuse(void)
+{
+   precon_args args;
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &args);
+
+   YAMLnode *parent   = hypredrv_YAMLnodeCreate("preconditioner", "", 0);
+   YAMLnode *mgr_node = hypredrv_YAMLnodeCreate("mgr", "", 1);
+   YAMLnode *levels   = hypredrv_YAMLnodeCreate("level", "", 2);
+   YAMLnode *lvl0     = hypredrv_YAMLnodeCreate("0", "", 3);
+   YAMLnode *fdofs    = hypredrv_YAMLnodeCreate("f_dofs", "[0]", 4);
+   YAMLnode *grelax   = hypredrv_YAMLnodeCreate("g_relaxation", "", 4);
+   YAMLnode *direct   = hypredrv_YAMLnodeCreate("MUMPS", "", 5);
+   hypredrv_YAMLnodeAddChild(parent, mgr_node);
+   hypredrv_YAMLnodeAddChild(mgr_node, levels);
+   hypredrv_YAMLnodeAddChild(levels, lvl0);
+   hypredrv_YAMLnodeAddChild(lvl0, fdofs);
+   hypredrv_YAMLnodeAddChild(lvl0, grelax);
+   hypredrv_YAMLnodeAddChild(grelax, direct);
+
+   hypredrv_ErrorStateReset();
+   hypredrv_PreconSetMethodArgs(PRECON_MGR, &args, mgr_node);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_PRECON);
+   ASSERT_EQ(args.mgr.level[0].g_relaxation.use_krylov, 0);
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLnodeDestroy(parent);
+   hypredrv_PreconArgsDestroyOwnedConfig(&args);
+
+   ASSERT_EQ(hypredrv_PreconKrylovReuse(NULL, NULL, NULL, NULL), 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5175,6 +5222,7 @@ main(int argc, char **argv)
    RUN_TEST(test_precon_create_setup_destroy_errors_and_none);
    RUN_TEST(test_precon_lifecycles_core_methods);
    RUN_TEST(test_amg_dof_func_air_rbms_and_destroy_paths);
+   RUN_TEST(test_amg_negative_air_sweeps_are_rejected);
    RUN_TEST(test_ams_ads_args_lifecycles_and_operator_checks);
    RUN_TEST(test_precon_supports_device);
 
@@ -5213,6 +5261,7 @@ main(int argc, char **argv)
    RUN_TEST(test_PreconPrintLevel_off_for_long_double);
    RUN_TEST(test_AMGSetRBMs_converted_to_amg_precision);
    RUN_TEST(test_PreconSetup_mgr_user_coarse_matrix_refresh_at_single_precision);
+   RUN_TEST(test_mgr_grelax_rejects_mixed_case_direct_solver_and_null_reuse);
 
    TEST_HYPRE_FINALIZE();
    MPI_Finalize();

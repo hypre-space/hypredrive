@@ -9,6 +9,18 @@ if(NOT HYPREDRV_ENABLE_DATA)
   return()
 endif()
 
+# Offline builds (common on clusters) should not fail at build time: a failed download
+# warns and the tests that need the dataset skip. CI keeps download failures fatal so a
+# Zenodo outage cannot silently turn most of the suite into skips.
+if(DEFINED ENV{CI} AND NOT "$ENV{CI}" STREQUAL "" AND NOT "$ENV{CI}" MATCHES "^(0|[Ff]alse|FALSE)$")
+    set(_hypredrv_data_required_default ON)
+else()
+    set(_hypredrv_data_required_default OFF)
+endif()
+option(HYPREDRV_DATA_REQUIRED "Fail the build when a dataset cannot be downloaded"
+       ${_hypredrv_data_required_default})
+unset(_hypredrv_data_required_default)
+
 set(HYPREDRV_DATA_ZENODO_RECORD "22116856" CACHE STRING "Zenodo record id for datasets")
 set(HYPREDRV_DATA_BASE_URL "https://zenodo.org/api/records/${HYPREDRV_DATA_ZENODO_RECORD}/files" CACHE STRING "Base URL for dataset files on Zenodo API")
 
@@ -53,6 +65,10 @@ hypredrv_dataset(tspporo1k 904c455b1da5b11d514f0fcb5279160558cb69424d2ca9865a043
 hypredrv_dataset(tspporores1k 327fabb283e3697bc89dec2062676cceceb0b85a2e83f8185f0487ae06dbb43e)
 hypredrv_dataset(tspres1k acbe3bbad9a06000500fb5d5636692b7177b323087db85a6024579e591b4a87f)
 set(HYPREDRV_DATASETS "${_default_datasets}" CACHE STRING "Datasets to fetch from Zenodo")
+if(HYPREDRV_ENABLE_TESTING AND NOT HYPREDRV_DATASETS)
+    message(STATUS "HYPREDRV_DATASETS is empty: tests that need the datasets (most solver "
+                   "and linear-system tests) will report Skipped")
+endif()
 
 set(_dl_dir "${CMAKE_BINARY_DIR}/downloads")
 set(_stamp_dir "${CMAKE_BINARY_DIR}/stamps")
@@ -123,8 +139,8 @@ foreach(dataset IN LISTS HYPREDRV_DATASETS)
         add_custom_command(OUTPUT "${stamp}"
           COMMAND ${CMAKE_COMMAND} -E echo "Fetching ${dataset} from ${url}"
           COMMAND ${CMAKE_COMMAND} -DURL=${url} -DTARBALL=${tarball} -DDEST=${_data_dir}
-                  -DSHA256=${sha256} -P "${_dl_extract_script}"
-          COMMAND ${CMAKE_COMMAND} -E touch "${stamp}"
+                  -DSHA256=${sha256} -DSTAMP=${stamp}
+                  -DREQUIRED=${HYPREDRV_DATA_REQUIRED} -P "${_dl_extract_script}"
           COMMENT "Download and extract dataset: ${dataset}"
           VERBATIM
         )
@@ -133,7 +149,9 @@ foreach(dataset IN LISTS HYPREDRV_DATASETS)
     list(APPEND _dataset_stamps "${stamp}")
 endforeach()
 
-add_custom_target(data
+# Part of the default build so tests find their datasets, but no executable depends on
+# it: building only hypredrive-cli or the library never downloads anything.
+add_custom_target(data ALL
     DEPENDS ${_dataset_stamps}
 )
 

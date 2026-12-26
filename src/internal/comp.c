@@ -513,14 +513,15 @@ SliceStreamStepZlib(hypredrv_SliceStream *st, const hypredrv_SliceSource *src,
          st->u.zs.next_in  = st->input;
          st->u.zs.avail_in = (uInt)got;
       }
+      uInt in_before     = st->u.zs.avail_in;
       st->u.zs.next_out  = dst;
       st->u.zs.avail_out = chunk;
       int    ret         = inflate(&st->u.zs, Z_NO_FLUSH);
       size_t produced    = chunk - st->u.zs.avail_out;
       if (ret != Z_OK && ret != Z_STREAM_END && ret != Z_BUF_ERROR) return 0;
-      if (produced || ret == Z_STREAM_END || st->u.zs.avail_in ||
-          st->in_fed == st->payload)
-         return produced;
+      if (produced || ret == Z_STREAM_END) return produced;
+      if (!st->u.zs.avail_in && st->in_fed < st->payload) continue;
+      if (st->u.zs.avail_in == in_before) return 0;
    }
 }
 #endif
@@ -538,11 +539,13 @@ SliceStreamStepZstd(hypredrv_SliceStream *st, const hypredrv_SliceSource *src,
          if (!got) return 0;
          st->u.zstd.zin = (ZSTD_inBuffer){st->input, got, 0};
       }
-      ZSTD_outBuffer o   = {dst, avail, 0};
+      size_t         pos_before = st->u.zstd.zin.pos;
+      ZSTD_outBuffer o          = {dst, avail, 0};
       size_t         ret = ZSTD_decompressStream(st->u.zstd.dctx, &o, &st->u.zstd.zin);
       if (ZSTD_isError(ret)) return 0;
-      if (o.pos || st->u.zstd.zin.pos < st->u.zstd.zin.size || st->in_fed == st->payload)
-         return o.pos;
+      if (o.pos) return o.pos;
+      if (st->u.zstd.zin.pos == st->u.zstd.zin.size && st->in_fed < st->payload) continue;
+      if (st->u.zstd.zin.pos == pos_before) return 0;
    }
 }
 #endif

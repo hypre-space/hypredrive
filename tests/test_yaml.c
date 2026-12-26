@@ -270,6 +270,226 @@ test_YAMLtreeBuild_structures_and_indents(void)
    hypredrv_ErrorStateReset();
 }
 
+static char *
+yaml_read_text(const char *dir, const char *name, int *base_indent)
+{
+   size_t len   = 0;
+   char  *text  = NULL;
+   *base_indent = -1;
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtextRead(dir, name, 0, base_indent, &len, &text);
+   return text;
+}
+
+static void
+test_YAML_comments_respect_quotes(void)
+{
+   /* '#' starts a comment only after whitespace and outside quoted scalars */
+   const char *src  = "linear_system:\n"
+                      "  matrix_filename: \"/data/run#3/A\" # trailing comment\n"
+                      "  rhs_filename: /data/b#1/b\n"
+                      "  dirname: 'q # kept'   # dropped\n"
+                      "  precmat_filename: 'it''s # kept' # dropped\n"
+                      "  xref_filename:\"/data/no#space\" # dropped\n"
+                      "  sol_filename: don't # dropped\n"
+                      "  x0_filename: \"esc\\\"#kept\" # dropped\n";
+   YAMLtree   *tree = NULL;
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtreeBuild(2, src, &tree);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   YAMLnode *ls = hypredrv_YAMLnodeFindChildByKey(tree->root, "linear_system");
+   ASSERT_NOT_NULL(ls);
+   ASSERT_STREQ(yaml_child_val(ls, "matrix_filename"), "/data/run#3/A");
+   ASSERT_STREQ(yaml_child_val(ls, "rhs_filename"), "/data/b#1/b");
+   ASSERT_STREQ(yaml_child_val(ls, "dirname"), "'q # kept'");
+   ASSERT_STREQ(yaml_child_val(ls, "precmat_filename"), "'it''s # kept'");
+   ASSERT_STREQ(yaml_child_val(ls, "xref_filename"), "/data/no#space");
+   ASSERT_STREQ(yaml_child_val(ls, "sol_filename"), "don't");
+   ASSERT_STREQ(yaml_child_val(ls, "x0_filename"), "esc\\\"#kept");
+   hypredrv_YAMLtreeDestroy(&tree);
+
+   /* Same through the file reader, which strips comments before the tree is built */
+   char dir[256];
+   int  base = -1;
+   yaml_test_dir(dir, sizeof(dir), "hypredrv_test_yaml_hash");
+   yaml_write_file(dir, "hash.yml", src);
+   char *text = yaml_read_text(dir, "hash.yml", &base);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(text);
+   ASSERT_NOT_NULL(strstr(text, "\"/data/run#3/A\""));
+   ASSERT_NULL(strstr(text, "trailing comment"));
+   ASSERT_NULL(strstr(text, "dropped"));
+   free(text);
+   hypredrv_ErrorStateReset();
+}
+
+static void
+test_YAML_long_lines(void)
+{
+   /* Lines longer than the initial read buffer are read whole, not split */
+   enum
+   {
+      VAL_LEN = 3000
+   };
+   char *val = (char *)malloc(VAL_LEN + 1);
+   ASSERT_NOT_NULL(val);
+   for (int i = 0; i < VAL_LEN; i++) val[i] = (i % 100 == 99) ? '/' : 'd';
+   memcpy(val + 1500, "x:y", 3); /* a ':' in the tail must not start a new key */
+   val[VAL_LEN] = '\0';
+
+   size_t size    = 2 * VAL_LEN;
+   char  *content = (char *)malloc(size);
+   ASSERT_NOT_NULL(content);
+   snprintf(content, size, "linear_system:\n  matrix_filename: %s\n  rhs_mode: ones\n",
+            val);
+   char dir[256];
+   int  base = -1;
+   yaml_test_dir(dir, sizeof(dir), "hypredrv_test_yaml_long");
+   yaml_write_file(dir, "long.yml", content);
+   char *text = yaml_read_text(dir, "long.yml", &base);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(text);
+
+   YAMLtree *tree = NULL;
+   hypredrv_YAMLtreeBuild(base, text, &tree);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   YAMLnode *ls = hypredrv_YAMLnodeFindChildByKey(tree->root, "linear_system");
+   ASSERT_NOT_NULL(ls);
+   ASSERT_STREQ(yaml_child_val(ls, "matrix_filename"), val);
+   ASSERT_STREQ(yaml_child_val(ls, "rhs_mode"), "ones");
+   size_t nkeys = 0;
+   YAML_NODE_ITERATE(tree->root, child) nkeys++;
+   ASSERT_EQ(nkeys, 1);
+   hypredrv_YAMLtreeDestroy(&tree);
+   free(text);
+   free(content);
+   free(val);
+   hypredrv_ErrorStateReset();
+}
+
+/* Reads content from a file, builds the tree and returns the AMG level list node */
+static YAMLnode *
+yaml_amg_levels(const char *dir, const char *content, YAMLtree **tree)
+{
+   int base = -1;
+   yaml_write_file(dir, "levels.yml", content);
+   char *text = yaml_read_text(dir, "levels.yml", &base);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(text);
+   ASSERT_EQ(base, 4);
+   *tree = NULL;
+   hypredrv_YAMLtreeBuild(base, text, tree);
+   free(text);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   YAMLnode *precon = hypredrv_YAMLnodeFindChildByKey((*tree)->root, "preconditioner");
+   ASSERT_NOT_NULL(precon);
+   YAMLnode *amg = hypredrv_YAMLnodeFindChildByKey(precon, "amg");
+   ASSERT_NOT_NULL(amg);
+   return amg;
+}
+
+static void
+test_YAML_compact_sequence_items_with_wide_indent(void)
+{
+   /* With 4-space indentation, "- key:" puts the item's keys at dash + 2. Entries nested
+    * under them may be a whole number of steps from the keys, or on the absolute grid. */
+   const char *layouts[] = {
+      /* keys of the item at column 10, their children at 14 */
+      "preconditioner:\n"
+      "    amg:\n"
+      "        - coarsening:\n"
+      "              strong_th: 0.25\n"
+      "          relaxation:\n"
+      "              down_sweeps: 1\n"
+      "        - coarsening:\n"
+      "              strong_th: 0.5\n",
+      /* children on the absolute 4-column grid (16), as accepted before */
+      "preconditioner:\n"
+      "    amg:\n"
+      "        - coarsening:\n"
+      "                strong_th: 0.25\n"
+      "          relaxation:\n"
+      "                down_sweeps: 1\n"
+      "        - coarsening:\n"
+      "                strong_th: 0.5\n",
+      /* block form */
+      "preconditioner:\n"
+      "    amg:\n"
+      "        -\n"
+      "            coarsening:\n"
+      "                strong_th: 0.25\n"
+      "            relaxation:\n"
+      "                down_sweeps: 1\n"
+      "        -\n"
+      "            coarsening:\n"
+      "                strong_th: 0.5\n",
+   };
+   char dir[256];
+   yaml_test_dir(dir, sizeof(dir), "hypredrv_test_yaml_compact");
+   for (size_t i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
+   {
+      YAMLtree *tree  = NULL;
+      YAMLnode *amg   = yaml_amg_levels(dir, layouts[i], &tree);
+      YAMLnode *item1 = amg->children;
+      ASSERT_NOT_NULL(item1);
+      ASSERT_STREQ(item1->key, "-");
+      YAMLnode *coarsening = hypredrv_YAMLnodeFindChildByKey(item1, "coarsening");
+      YAMLnode *relaxation = hypredrv_YAMLnodeFindChildByKey(item1, "relaxation");
+      ASSERT_NOT_NULL(coarsening);
+      ASSERT_NOT_NULL(relaxation);
+      ASSERT_STREQ(yaml_child_val(coarsening, "strong_th"), "0.25");
+      ASSERT_STREQ(yaml_child_val(relaxation, "down_sweeps"), "1");
+      ASSERT_TRUE(coarsening->valid != YAML_NODE_INVALID_INDENT);
+      ASSERT_TRUE(relaxation->valid != YAML_NODE_INVALID_INDENT);
+      YAMLnode *item2 = item1->next;
+      ASSERT_NOT_NULL(item2);
+      ASSERT_STREQ(item2->key, "-");
+      ASSERT_STREQ(yaml_child_val(hypredrv_YAMLnodeFindChildByKey(item2, "coarsening"),
+                                  "strong_th"),
+                   "0.5");
+      ASSERT_NULL(item2->next);
+      hypredrv_YAMLtreeDestroy(&tree);
+   }
+
+   /* Nested compact items, and extra spaces after the dash */
+   YAMLtree   *tree   = NULL;
+   const char *nested = "preconditioner:\n"
+                        "    amg:\n"
+                        "        -   coarsening:\n"
+                        "                strong_th: 0.25\n"
+                        "            relaxation:\n"
+                        "                - down_sweeps: 1\n"
+                        "                  up_sweeps: 2\n";
+   YAMLnode   *amg    = yaml_amg_levels(dir, nested, &tree);
+   YAMLnode   *relax  = hypredrv_YAMLnodeFindChildByKey(amg->children, "relaxation");
+   ASSERT_NOT_NULL(relax);
+   ASSERT_STREQ(
+      yaml_child_val(hypredrv_YAMLnodeFindChildByKey(amg->children, "coarsening"),
+                     "strong_th"),
+      "0.25");
+   ASSERT_STREQ(relax->children->key, "-");
+   ASSERT_STREQ(yaml_child_val(relax->children, "down_sweeps"), "1");
+   ASSERT_STREQ(yaml_child_val(relax->children, "up_sweeps"), "2");
+   hypredrv_YAMLtreeDestroy(&tree);
+
+   /* Columns that fit neither layout are still rejected, with a hint about the form */
+   const char *bad[] = {
+      "preconditioner:\n    amg:\n        - coarsening:\n             strong_th: 0.25\n",
+      "preconditioner:\n    amg:\n        - coarsening:\n            strong_th: 0.25\n"
+      "         relaxation:\n",
+   };
+   for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+   {
+      int base = -1;
+      yaml_write_file(dir, "bad_levels.yml", bad[i]);
+      char *text = yaml_read_text(dir, "bad_levels.yml", &base);
+      ASSERT_NULL(text);
+      ASSERT_EQ_U32(hypredrv_ErrorCodeGet() & ERROR_YAML_INCONSISTENT_INDENT,
+                    ERROR_YAML_INCONSISTENT_INDENT);
+   }
+   hypredrv_ErrorStateReset();
+}
+
 static void
 test_YAMLtreePrint_and_validate_modes(void)
 {
@@ -364,6 +584,65 @@ test_YAMLtextRead_parsing_and_error_guards(void)
    ASSERT_EQ(base_indent, 2);
    ASSERT_NOT_NULL(text);
    ASSERT_NOT_NULL(strstr(text, "c: 2"));
+   free(text);
+
+   /* Nested includes keep the indentation of every include line on the way down */
+   yaml_write_file(tmpdir, "nest_a.yml", "a:\n  include: nest_b.yml\nz: 0\n");
+   yaml_write_file(tmpdir, "nest_b.yml", "b:\n  include: nest_c.yml\n");
+   yaml_write_file(tmpdir, "nest_c.yml", "c: 1\nd: 2\n");
+   base_indent = -1;
+   len         = 0;
+   text        = NULL;
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtextRead(tmpdir, "nest_a.yml", 0, &base_indent, &len, &text);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(text);
+   {
+      YAMLtree *tree = NULL;
+      hypredrv_YAMLtreeBuild(base_indent, text, &tree);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      YAMLnode *b = hypredrv_YAMLnodeFindChildByKey(
+         hypredrv_YAMLnodeFindChildByKey(tree->root, "a"), "b");
+      ASSERT_NOT_NULL(b);
+      ASSERT_NOT_NULL(yaml_child_val(b, "c"));
+      ASSERT_STREQ(yaml_child_val(b, "c"), "1");
+      ASSERT_STREQ(yaml_child_val(b, "d"), "2");
+      ASSERT_STREQ(yaml_child_val(tree->root, "z"), "0");
+      hypredrv_YAMLtreeDestroy(&tree);
+   }
+   free(text);
+
+   /* Include inside a 4-space compact sequence item preserves the item's key column */
+   yaml_write_file(tmpdir, "compact_inc_main.yml",
+                   "preconditioner:\n"
+                   "    amg:\n"
+                   "        - coarsening:\n"
+                   "              strong_th: 0.25\n"
+                   "          include: compact_inc_relax.yml\n");
+   yaml_write_file(tmpdir, "compact_inc_relax.yml",
+                   "relaxation:\n"
+                   "    down_sweeps: 1\n");
+   base_indent = -1;
+   len         = 0;
+   text        = NULL;
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtextRead(tmpdir, "compact_inc_main.yml", 0, &base_indent, &len, &text);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_EQ(base_indent, 4);
+   ASSERT_NOT_NULL(text);
+   {
+      YAMLtree *tree = NULL;
+      hypredrv_YAMLtreeBuild(base_indent, text, &tree);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      YAMLnode *amg = hypredrv_YAMLnodeFindChildByKey(
+         hypredrv_YAMLnodeFindChildByKey(tree->root, "preconditioner"), "amg");
+      ASSERT_NOT_NULL(amg);
+      ASSERT_NOT_NULL(amg->children);
+      YAMLnode *relax = hypredrv_YAMLnodeFindChildByKey(amg->children, "relaxation");
+      ASSERT_NOT_NULL(relax);
+      ASSERT_STREQ(yaml_child_val(relax, "down_sweeps"), "1");
+      hypredrv_YAMLtreeDestroy(&tree);
+   }
    free(text);
 
    /* Reader-time indent & tab errors */
@@ -484,6 +763,56 @@ test_YAMLtextRead_parsing_and_error_guards(void)
       ASSERT_NULL(text);
    }
    hypredrv_ErrorStateReset();
+}
+
+static void
+test_YAML_include_paths_keep_case_and_drop_quotes(void)
+{
+   char      tmpdir[256];
+   int       base_indent = -1;
+   size_t    len         = 0;
+   char     *text        = NULL;
+   YAMLtree *tree        = NULL;
+
+   yaml_test_dir(tmpdir, sizeof(tmpdir), "hypredrv_test_yaml_include_paths");
+   yaml_write_file(tmpdir, "Child.yml", "solver: pcg\n");
+   /* Scalar includes: trailing blanks, a trailing comment, and quotes of either kind */
+   const char *scalar[] = {
+      "include: Child.yml   \n",
+      "include: Child.yml # pick the child\n",
+      "include: \"Child.yml\"\n",
+      "include: 'Child.yml'\n",
+   };
+   for (size_t i = 0; i < sizeof(scalar) / sizeof(scalar[0]); i++)
+   {
+      yaml_write_file(tmpdir, "main.yml", scalar[i]);
+      base_indent = -1;
+      len         = 0;
+      text        = NULL;
+      hypredrv_ErrorStateReset();
+      hypredrv_YAMLtextRead(tmpdir, "main.yml", 0, &base_indent, &len, &text);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_NOT_NULL(text);
+      ASSERT_NOT_NULL(strstr(text, "solver: pcg"));
+      free(text);
+   }
+
+   /* Sequence includes keep the file name's case and accept single quotes */
+   yaml_write_file(tmpdir, "list.yml", "include:\n  - Child.yml\n  - 'Child.yml'\n");
+   base_indent = -1;
+   len         = 0;
+   text        = NULL;
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtextRead(tmpdir, "list.yml", 0, &base_indent, &len, &text);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(text);
+   hypredrv_YAMLtreeBuild(base_indent, text, &tree);
+   hypredrv_YAMLtreeExpandIncludes(tree, tmpdir);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(tree);
+   ASSERT_NOT_NULL(yaml_find_by_key(tree->root, "solver"));
+   hypredrv_YAMLtreeDestroy(&tree);
+   free(text);
 }
 
 static void
@@ -878,8 +1207,12 @@ main(void)
 {
    RUN_TEST(test_YAML_node_and_tree_basics);
    RUN_TEST(test_YAMLtreeBuild_structures_and_indents);
+   RUN_TEST(test_YAML_comments_respect_quotes);
+   RUN_TEST(test_YAML_long_lines);
+   RUN_TEST(test_YAML_compact_sequence_items_with_wide_indent);
    RUN_TEST(test_YAMLtreePrint_and_validate_modes);
    RUN_TEST(test_YAMLtextRead_parsing_and_error_guards);
+   RUN_TEST(test_YAML_include_paths_keep_case_and_drop_quotes);
    RUN_TEST(test_YAMLtreeExpandIncludes);
    RUN_TEST(test_YAML_flow_edge_cases);
    RUN_TEST(test_YAMLtreeUpdate_argument_ranges);

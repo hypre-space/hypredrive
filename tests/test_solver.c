@@ -1440,5 +1440,5 @@ main(int argc, char **argv)
    RUN_TEST(test_solver_precon_integration);
 
    MPI_Finalize();
-   return 0;
+   return TEST_EXIT_STATUS();
 }

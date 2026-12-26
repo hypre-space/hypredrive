@@ -458,12 +458,23 @@ hypredrv_AMGSetDofFunc(const AMG_args *args, const IntArray *dofmap, HYPRE_Solve
    }
    HYPRE_Int  nalloc = nrows > 0 ? nrows : 1;
    HYPRE_Int *h_dof  = hypre_TAlloc(HYPRE_Int, nalloc, HYPRE_MEMORY_HOST);
+   if (!h_dof)
+   {
+      hypredrv_AllocationFailure("AMG dof_func array");
+      return;
+   }
    for (HYPRE_Int i = 0; i < nrows; i++) h_dof[i] = (HYPRE_Int)dofmap->data[i];
    HYPRE_Int *dof_func = h_dof;
 #if defined(HYPRE_USING_GPU) && HYPRE_CHECK_MIN_VERSION(22300, 0)
    if (hypre_ParCSRMatrixMemoryLocation(par_A) == HYPRE_MEMORY_DEVICE)
    {
       dof_func = hypre_TAlloc(HYPRE_Int, nalloc, HYPRE_MEMORY_DEVICE);
+      if (!dof_func)
+      {
+         hypre_TFree(h_dof, HYPRE_MEMORY_HOST);
+         hypredrv_AllocationFailure("AMG device dof_func array");
+         return;
+      }
       if (nrows > 0)
          hypre_TMemcpy(dof_func, h_dof, HYPRE_Int, nrows, HYPRE_MEMORY_DEVICE,
                        HYPRE_MEMORY_HOST);
@@ -490,9 +501,32 @@ AMGApplyRelaxSchedule(HYPRE_Solver precon, const AMG_args *args)
       HYPRE_BoomerAMGSetCycleNumSweeps(precon, ns[c], c + 1);
    }
    if (r->points != 1) return;
-   HYPRE_Int **pts = hypre_CTAlloc(HYPRE_Int *, 4, HYPRE_MEMORY_HOST);
    for (HYPRE_Int c = 0; c < 3; c++)
+   {
+      if (ns[c] < 0)
+      {
+         hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                            "AMG relaxation sweep counts must be nonnegative");
+         return;
+      }
+   }
+   HYPRE_Int **pts = hypre_CTAlloc(HYPRE_Int *, 4, HYPRE_MEMORY_HOST);
+   if (!pts)
+   {
+      hypredrv_AllocationFailure("AMG grid relaxation points table");
+      return;
+   }
+   for (HYPRE_Int c = 0; c < 3; c++)
+   {
       pts[c + 1] = hypre_CTAlloc(HYPRE_Int, ns[c], HYPRE_MEMORY_HOST);
+      if (ns[c] > 0 && !pts[c + 1])
+      {
+         for (HYPRE_Int k = 0; k <= c; k++) hypre_TFree(pts[k + 1], HYPRE_MEMORY_HOST);
+         hypre_TFree(pts, HYPRE_MEMORY_HOST);
+         hypredrv_AllocationFailure("AMG grid relaxation points");
+         return;
+      }
+   }
    for (HYPRE_Int i = 0; i < ns[1]; i++) pts[2][i] = -1;
    if (ns[1] > 2) pts[2][ns[1] - 1] = 1;
    HYPRE_BoomerAMGSetGridRelaxPoints(precon, pts);

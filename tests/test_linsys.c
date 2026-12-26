@@ -868,8 +868,6 @@ test_linsys_read_matrix_and_sequence_errors(void)
    ASSERT_EQ(hypredrv_LinearSystemMatrixGetNumNonzeros(NULL), 0);
 
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
-   TEST_REQUIRE_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A.00000");
-
    /* Filename patterns: dirname, basename, direct filename, empty, path truncation */
    {
       LS_args args;
@@ -890,13 +888,21 @@ test_linsys_read_matrix_and_sequence_errors(void)
       read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
       ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_NOT_FOUND);
 
-      args.matrix_basename[0] = '\0';
-      strcpy(args.matrix_filename, HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A");
-      hypredrv_ErrorCodeResetAll();
-      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
-      ASSERT_FALSE(hypredrv_ErrorCodeActive());
-      ASSERT_NOT_NULL(mat);
-      HYPRE_IJMatrixDestroy(mat);
+      if (TEST_HAS_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A.00000"))
+      {
+         args.matrix_basename[0] = '\0';
+         strcpy(args.matrix_filename,
+                HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A");
+         hypredrv_ErrorCodeResetAll();
+         read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
+         ASSERT_FALSE(hypredrv_ErrorCodeActive());
+         ASSERT_NOT_NULL(mat);
+         HYPRE_IJMatrixDestroy(mat);
+      }
+      else
+      {
+         HYPRE_IJMatrixDestroy(mat);
+      }
 
       hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
       mat = NULL;
@@ -910,6 +916,25 @@ test_linsys_read_matrix_and_sequence_errors(void)
       hypredrv_ErrorCodeResetAll();
       read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
       ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+      hypredrv_ErrorCodeResetAll();
+   }
+
+   /* Truncated ASCII matrix header across newline is rejected before calling hypre */
+   {
+      char prefix[256], part[280];
+      test_scratch_path(prefix, sizeof(prefix), "bad_header_nl.A");
+      snprintf(part, sizeof(part), "%s.00000", prefix);
+      write_text_file(part, "0 0\n0 0 2.0\n");
+
+      LS_args args;
+      hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
+      snprintf(args.matrix_filename, sizeof(args.matrix_filename), "%s", prefix);
+      HYPRE_IJMatrix mat = NULL;
+      hypredrv_ErrorCodeResetAll();
+      read_test_configured_matrix(MPI_COMM_SELF, &args, NULL, &mat, NULL);
+      ASSERT_NULL(mat);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_FILE_UNEXPECTED_ENTRY);
+      unlink(part);
       hypredrv_ErrorCodeResetAll();
    }
 
@@ -1074,9 +1099,9 @@ test_linsys_read_rhs_refsol_and_mtx(void)
       HYPRE_IJVectorDestroy(rhs);
    }
 
-   /* Reference solution file override */
+   /* Reference solution file override (requires dataset) */
+   if (TEST_HAS_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.b.00000"))
    {
-      TEST_REQUIRE_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.b.00000");
       LS_args args;
       hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
       snprintf(args.xref_filename, sizeof(args.xref_filename),
@@ -1092,6 +1117,22 @@ test_linsys_read_rhs_refsol_and_mtx(void)
       ASSERT_EQ(get_test_ijvector_values(xref, 1, &idx, &val), 0);
       ASSERT_EQ_DOUBLE(val, 1.0, 0.0);
       HYPRE_IJVectorDestroy(xref);
+   }
+
+   /* Long ASCII vector filename is rejected before calling hypre */
+   {
+      LS_args args;
+      hypredrv_FieldDefaults(&hypredrv_LinearSystemSchema, &args);
+      args.type     = 1;
+      args.rhs_mode = 2;
+      memset(args.rhs_filename, 'v', 300);
+      args.rhs_filename[300] = '\0';
+      HYPRE_IJVector rhs = NULL, xref = NULL;
+      hypredrv_ErrorCodeResetAll();
+      build_test_rhs(MPI_COMM_SELF, &args, mat, &xref, &rhs, NULL);
+      ASSERT_NULL(rhs);
+      ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_INVALID_VAL);
+      hypredrv_ErrorCodeResetAll();
    }
 
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
@@ -2464,5 +2505,5 @@ main(int argc, char **argv)
 
    TEST_HYPRE_FINALIZE();
    MPI_Finalize();
-   return 0;
+   return TEST_EXIT_STATUS();
 }

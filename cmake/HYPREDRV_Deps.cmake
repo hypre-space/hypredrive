@@ -24,6 +24,30 @@ function(_hypredrv_set_cache_bool_default var_name value doc)
     endif()
 endfunction()
 
+# Report the exact commit of a fetched dependency. A branch such as master is a moving
+# ref: two configures of the same hypredrive commit can fetch different sources, so
+# print what was fetched and how to pin it.
+function(_hypredrv_report_fetched_ref name version_var source_dir)
+    find_package(Git QUIET)
+    set(_commit "unknown")
+    if(GIT_FOUND AND EXISTS "${source_dir}/.git")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+            WORKING_DIRECTORY "${source_dir}" OUTPUT_VARIABLE _commit
+            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    endif()
+    if(NOT _commit)
+        set(_commit "unknown")
+    endif()
+    message(STATUS "${name} fetched from '${${version_var}}' at commit ${_commit}")
+    string(LENGTH "${${version_var}}" _ver_len)
+    if(NOT "${${version_var}}" MATCHES "^v?[0-9]+\\.[0-9]+\\.[0-9]+"
+       AND NOT ("${${version_var}}" MATCHES "^[0-9a-fA-F]+$"
+                AND _ver_len GREATER_EQUAL 7 AND _ver_len LESS_EQUAL 40))
+        message(STATUS "  '${${version_var}}' is a moving ref; for a reproducible build "
+                       "pass -D${version_var}=<release tag or commit>")
+    endif()
+endfunction()
+
 # Preserve pkg-config's private dependencies when a package provides a static archive.
 function(_hypredrv_pkg_static_link_libraries out_var prefix)
     set(_links "")
@@ -687,6 +711,7 @@ if(HYPREDRV_ENABLE_CALIPER)
         message(STATUS "  Repository: https://github.com/LLNL/Caliper.git")
 
         FetchContent_MakeAvailable(caliper)
+        _hypredrv_report_fetched_ref(Caliper CALIPER_VERSION "${caliper_SOURCE_DIR}")
 
         # Ensure Caliper target exists and is built before HYPRE
         if(TARGET caliper)
@@ -1243,6 +1268,7 @@ if(NOT HYPRE_FOUND)
         if(NOT hypre_POPULATED)
             FetchContent_Populate(hypre)
         endif()
+        _hypredrv_report_fetched_ref(HYPRE HYPRE_VERSION "${hypre_SOURCE_DIR}")
         _hypredrv_patch_hypre_mgr_col_lumped_bcf_leak("${hypre_SOURCE_DIR}")
 
         include(ExternalProject)
@@ -1458,6 +1484,7 @@ if(NOT HYPRE_FOUND)
 
     message(STATUS "HYPRE source fetched successfully")
     message(STATUS "  Source directory: ${hypre_SOURCE_DIR}")
+    _hypredrv_report_fetched_ref(HYPRE HYPRE_VERSION "${hypre_SOURCE_DIR}")
     _hypredrv_patch_hypre_before_configuration("${hypre_SOURCE_DIR}")
 
     # Add HYPRE subdirectory manually (pointing to src subdirectory)

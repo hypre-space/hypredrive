@@ -2,6 +2,10 @@ name: Code Portability
 
 on:
   workflow_call:
+    inputs:
+      os:
+        type: string
+        default: all
   push:
     branches: [ master ]
     paths-ignore:
@@ -15,7 +19,7 @@ on:
   workflow_dispatch:    # Allow manual triggering
 
 concurrency:
-  group: portability-${{ github.ref }}
+  group: portability-${{ github.ref }}-${{ inputs.os || 'all' }}
   cancel-in-progress: true
 
 permissions:
@@ -31,11 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            label: Linux
-          - os: macos-latest
-            label: MacOS
+        include: ${{ fromJSON(inputs.os == 'linux' && '[{"os":"ubuntu-latest","label":"Linux"}]' || (inputs.os == 'macos' && '[{"os":"macos-latest","label":"MacOS"}]' || '[{"os":"ubuntu-latest","label":"Linux"},{"os":"macos-latest","label":"MacOS"}]')) }}
     steps:
       - uses: actions/checkout@v6
 

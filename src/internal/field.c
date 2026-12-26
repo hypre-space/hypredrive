@@ -91,7 +91,8 @@ static void
 AssignChar(const FieldDesc *d, void *field, YAMLnode *node)
 {
    (void)d;
-   sscanf(node->mapped_val, "%c", (char *)field);
+   const char *src = node->mapped_val ? node->mapped_val : "";
+   sscanf(src, "%c", (char *)field);
 }
 
 static void
@@ -228,7 +229,15 @@ hypredrv_FieldValidate(const FieldSchema *schema, YAMLnode *node)
    }
    else
    {
-      if (!node->mapped_val) node->mapped_val = strdup(node->val);
+      if (!node->mapped_val)
+      {
+         node->mapped_val = strdup(node->val);
+         if (!node->mapped_val)
+         {
+            hypredrv_AllocationFailure("YAML mapped value");
+            return SIZE_MAX;
+         }
+      }
       node->valid = YAML_NODE_VALID;
    }
    return node->valid == YAML_NODE_VALID ? field : SIZE_MAX;

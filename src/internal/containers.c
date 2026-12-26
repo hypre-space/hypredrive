@@ -20,7 +20,9 @@ hypredrv_IntArrayWriteAsciiByRank(MPI_Comm comm, const IntArray *ia, const char 
    int  myid = 0;
    char fname[MAX_FILENAME_LENGTH];
    MPI_Comm_rank(comm, &myid);
-   snprintf(fname, sizeof(fname), "%s.%05d", filename, myid);
+   int n = snprintf(fname, sizeof(fname), "%s.%05d", filename, myid);
+   if (n < 0 || (size_t)n >= sizeof(fname))
+      return hypredrv_ErrorFail(ERROR_INVALID_VAL, "Dofmap output filename is too long");
 
    FILE *fp = hypredrv_FopenCreateRestricted(fname, 0, 0);
    if (!fp)

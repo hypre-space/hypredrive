@@ -193,6 +193,9 @@ extern "C"
     * diagnostics. Error-reporting helpers preserve the current diagnostics.
     * This routine explicitly clears both the error code and queued messages.
     *
+    * The state is one per MPI process and is shared by every HYPREDRV_t object, so
+    * a call on one object clears the diagnostics left by a failed call on another.
+    *
     * @note Thread safety: the error state is process-global and not thread-safe;
     * call this from a single thread or provide external synchronization.
     */

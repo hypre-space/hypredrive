@@ -47,13 +47,14 @@ Follow these two rules when you use the application programming interface (API) 
   manage the preconditioner separately. The solver destroy function also destroys its
   preconditioner.
 
-Error codes accumulate in one sticky, process-wide state shared by every ``HYPREDRV_t``
-object. An error left unhandled by one call can show up in the return value of a later,
-successful call on any object until ``HYPREDRV_ErrorCodeClear`` resets it.
-``HYPREDRV_Create``, ``HYPREDRV_Destroy``, the configuration calls
-(``HYPREDRV_InputArgsParse``, ``HYPREDRV_InputArgsSet*Preset``) and the solver lifecycle
-calls (``HYPREDRV_Precon*`` and ``HYPREDRV_LinearSolver*`` create/setup/apply) clear the
-error state on entry.
+The error state (the error code and its queued messages) is one per MPI process and is
+shared by every ``HYPREDRV_t`` object in that process. Public calls (other than the
+error-reporting helpers) clear it on entry and return the errors of that call only, so
+check each return code, and call ``HYPREDRV_ErrorCodeDescribe`` on a failure, before the
+next HYPREDRV call on any object: with two objects (for example a pressure solve and a
+transport solve), a call on the second object wipes the messages left by a failure on the
+first. ``HYPREDRV_ErrorCodeClear`` clears the state explicitly. The error state is not
+thread-safe: make HYPREDRV calls from one thread per process, or serialize them.
 
 An embedded application can keep multiple ``HYPREDRV_t`` objects active. Use the applicable
 handle with the annotation and hierarchical statistics APIs. The ``HYPREDRV_Annotate*`` and

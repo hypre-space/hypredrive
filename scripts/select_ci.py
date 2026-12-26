@@ -17,7 +17,6 @@ def matrix(expanded):
     baseline = [
         ("ubuntu-latest", "gcc", "Release", HYPRE_RELEASE, "OFF", "ON", "OFF"),
         ("ubuntu-latest", "clang", "Debug", HYPRE_RELEASE, "ON", "OFF", "OFF"),
-        ("macos-latest", "clang", "Debug", HYPRE_RELEASE, "ON", "OFF", "OFF"),
         ("ubuntu-latest", "gcc", "Debug", "v2.20.0", "ON", "OFF", "OFF"),
         # Runtime preconditioner precision needs a mixed-precision HYPRE build.
         ("ubuntu-latest", "gcc", "Debug", HYPRE_RELEASE, "OFF", "OFF", "ON"),
@@ -27,7 +26,6 @@ def matrix(expanded):
             (os_name, compiler, "Debug", version, "ON", "OFF", "OFF")
             for os_name, compiler in [
                 ("ubuntu-latest", "gcc"), ("ubuntu-latest", "clang"),
-                ("macos-latest", "clang"),
             ]
             for version in ["master", HYPRE_RELEASE, "v2.20.0"]
             if (os_name, compiler, "Debug", version, "ON", "OFF", "OFF") not in baseline
@@ -37,6 +35,20 @@ def matrix(expanded):
         "mixed_precision",
     )
     return [dict(zip(keys, entry)) for entry in baseline]
+
+
+def macos_matrix(expanded):
+    versions = [HYPRE_RELEASE]
+    if expanded:
+        versions = ["master", HYPRE_RELEASE, "v2.20.0"]
+    keys = (
+        "os", "compiler", "build_type", "hypre_version", "shared", "cpu_features",
+        "mixed_precision",
+    )
+    return [
+        dict(zip(keys, ("macos-latest", "clang", "Debug", version, "ON", "OFF", "OFF")))
+        for version in versions
+    ]
 
 
 def select(paths, expanded):
@@ -64,6 +76,7 @@ def select(paths, expanded):
         "abi": expanded or starts_with(("include/", "src/", "cmake/", ".github/"))
         or "CMakeLists.txt" in paths,
         "matrix": matrix(expanded),
+        "macos_matrix": macos_matrix(expanded),
     }
 
 

@@ -480,11 +480,6 @@ if(HYPREDRV_ENABLE_COMPRESSION)
     hypredrv_add_hypre_build_dependency(hypredrive-lsseq)
 endif()
 
-# Ensure dataset-driven examples/tests have data available before running hypredrive-cli.
-if(HYPREDRV_ENABLE_DATA AND TARGET data)
-    add_dependencies(hypredrive-cli data)
-endif()
-
 # Ensure Caliper is built before hypredrive-cli if Caliper is enabled
 # This is critical because HYPRE may create file dependencies on libcaliper.a
 if(CALIPER_FOUND)

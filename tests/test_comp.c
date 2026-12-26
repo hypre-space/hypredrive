@@ -536,6 +536,95 @@ run_slice_stream_checks(comp_alg_t algo)
 }
 
 static void
+test_comp_slice_stream_zero_output_steps(void)
+{
+   const size_t   nbytes = 4096;
+   unsigned char *input  = (unsigned char *)malloc(nbytes);
+   ASSERT_NOT_NULL(input);
+   for (size_t i = 0; i < nbytes; i++)
+      input[i] = (unsigned char)((i * 37u + 13u) & 0xffu);
+
+#ifdef HYPREDRV_USING_ZLIB
+   {
+      void  *blob      = NULL;
+      size_t blob_size = 0;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_compress(COMP_ZLIB, nbytes, input, &blob_size, &blob, -1);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE(blob_size > sizeof(uint64_t) + 2);
+
+      /* Insert a valid 5-byte non-final empty stored deflate block right after
+       * the 2-byte zlib header so inflate() can consume input without emitting
+       * output on an intermediate step. */
+      static const unsigned char empty_stored[5] = {0x00, 0x00, 0x00, 0xff, 0xff};
+      size_t                     patched_size    = blob_size + sizeof(empty_stored);
+      unsigned char             *patched         = (unsigned char *)malloc(patched_size);
+      ASSERT_NOT_NULL(patched);
+      memcpy(patched, blob, sizeof(uint64_t) + 2);
+      memcpy(patched + sizeof(uint64_t) + 2, empty_stored, sizeof(empty_stored));
+      memcpy(patched + sizeof(uint64_t) + 2 + sizeof(empty_stored),
+             (const unsigned char *)blob + sizeof(uint64_t) + 2,
+             blob_size - (sizeof(uint64_t) + 2));
+
+      ShortSource           mem = {patched, patched_size};
+      hypredrv_SliceSource  src = {ShortSourceRead, &mem};
+      hypredrv_SliceStream *st =
+         hypredrv_SliceStreamCreate(COMP_ZLIB, patched_size, &src);
+      void *slice = NULL;
+      ASSERT_NOT_NULL(st);
+      ASSERT_EQ(hypredrv_SliceStreamRead(st, &src, 512, 1024, &slice), 1);
+      ASSERT_NOT_NULL(slice);
+      ASSERT_EQ(memcmp(slice, input + 512, 1024), 0);
+      free(slice);
+      hypredrv_SliceStreamDestroy(&st);
+      free(patched);
+      free(blob);
+   }
+#endif
+
+#ifdef HYPREDRV_USING_ZSTD
+   {
+      void  *blob      = NULL;
+      size_t blob_size = 0;
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_compress(COMP_ZSTD, nbytes, input, &blob_size, &blob, -1);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_TRUE(blob_size > sizeof(uint64_t));
+
+      /* Prepend a valid 12-byte Zstd skippable frame so ZSTD_decompressStream()
+       * returns 0 output bytes while still holding the real compressed frame in
+       * its input buffer. */
+      static const unsigned char skippable[12] = {0x50, 0x2a, 0x4d, 0x18, 0x04, 0x00,
+                                                  0x00, 0x00, 0xde, 0xad, 0xbe, 0xef};
+      size_t                     patched_size  = blob_size + sizeof(skippable);
+      unsigned char             *patched       = (unsigned char *)malloc(patched_size);
+      ASSERT_NOT_NULL(patched);
+      memcpy(patched, blob, sizeof(uint64_t));
+      memcpy(patched + sizeof(uint64_t), skippable, sizeof(skippable));
+      memcpy(patched + sizeof(uint64_t) + sizeof(skippable),
+             (const unsigned char *)blob + sizeof(uint64_t),
+             blob_size - sizeof(uint64_t));
+
+      ShortSource           mem = {patched, patched_size};
+      hypredrv_SliceSource  src = {ShortSourceRead, &mem};
+      hypredrv_SliceStream *st =
+         hypredrv_SliceStreamCreate(COMP_ZSTD, patched_size, &src);
+      void *slice = NULL;
+      ASSERT_NOT_NULL(st);
+      ASSERT_EQ(hypredrv_SliceStreamRead(st, &src, 512, 1024, &slice), 1);
+      ASSERT_NOT_NULL(slice);
+      ASSERT_EQ(memcmp(slice, input + 512, 1024), 0);
+      free(slice);
+      hypredrv_SliceStreamDestroy(&st);
+      free(patched);
+      free(blob);
+   }
+#endif
+
+   free(input);
+}
+
+static void
 test_comp_slice_stream(void)
 {
 #ifdef HYPREDRV_USING_ZLIB
@@ -555,5 +644,6 @@ main(void)
    RUN_TEST(test_comp_decompress_slice);
    RUN_TEST(test_comp_slice_invalid_arguments);
    RUN_TEST(test_comp_slice_stream);
+   RUN_TEST(test_comp_slice_stream_zero_output_steps);
    return 0;
 }

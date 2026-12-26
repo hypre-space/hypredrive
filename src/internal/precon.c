@@ -825,7 +825,12 @@ hypredrv_PreconCreate(MPI_Comm comm, precon_args *args, IntArray *dofmap,
       hypredrv_PreconArgsDestroyRuntimeState(args);
 
    HYPRE_Precon precon = (HYPRE_Precon)hypredrv_Malloc(sizeof(*precon), "preconditioner");
-   if (!precon) return;
+   if (!hypredrv_CommAllOk(comm, precon != NULL))
+   {
+      if (precon) hypredrv_AllocationFailure("Failed to allocate preconditioner");
+      free(precon);
+      return;
+   }
    *precon = (hypre_Precon){.comm         = comm,
                             .ops          = mops,
                             .operators_ok = 1,
@@ -1026,6 +1031,7 @@ hypredrv_PreconKrylovReuse(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b,
    (void)x;
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
    HYPRE_Precon precon = (HYPRE_Precon)solver;
+   if (!precon || precon->args->method == PRECON_NONE) return 0;
    if (hypredrv_PreconStructured(precon->args->method, NULL)) return 0;
    /* A new linear system: its matrix may have new entries behind the same handle.
     * hypre's Krylov setup ignores this return value; failures are recorded as errors. */

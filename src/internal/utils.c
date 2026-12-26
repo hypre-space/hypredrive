@@ -129,15 +129,23 @@ hypredrv_HypreClearConvergenceErrors(void)
    if (e && !(e & ~HYPRE_ERROR_CONV)) HYPRE_ClearAllErrors();
 }
 
+/* Turns hypre's global error flag into hypredrive errors and clears it. Convergence
+ * flags are expected and dropped. An argument flag that names an argument (hypre stores
+ * the index in bits 3-7 of the flag) is a hard error like any other flag. A bare
+ * argument flag, which some hypre setup paths raise for inputs they then handle, does
+ * not fail the call but is reported as a warning, with hypre's message where it keeps
+ * one, so a rejected parameter in an assembly or read does not go unnoticed. */
 uint32_t
 hypredrv_HypreConsumeErrors(MPI_Comm comm)
 {
-   (void)comm;
    HYPRE_Int hypre_error = HYPRE_GetError();
    HYPRE_Int hard_error  = hypre_error & ~(HYPRE_ERROR_CONV | HYPRE_ERROR_ARG);
+   HYPRE_Int arg_error   = hypre_error & HYPRE_ERROR_ARG;
 #if HYPRE_CHECK_MIN_VERSION(22900, 0)
-   int local_hard = hard_error != 0, global_hard = 0;
-   MPI_Allreduce(&local_hard, &global_hard, 1, MPI_INT, MPI_LOR, comm);
+   int local_report = hard_error || arg_error, global_report = 0;
+   MPI_Allreduce(&local_report, &global_report, 1, MPI_INT, MPI_LOR, comm);
+#else
+   (void)comm;
 #endif
    if (hard_error)
    {
@@ -150,8 +158,15 @@ hypredrv_HypreConsumeErrors(MPI_Comm comm)
       hypredrv_ErrorMsgAddUnique("HYPRE reported error 0x%x: %s", (unsigned)hypre_error,
                                  msg);
    }
+   else if (arg_error)
+   {
+      fprintf(stderr,
+              "WARNING: HYPRE reported an argument error (flags=0x%x); continuing\n",
+              (unsigned)hypre_error);
+      fflush(stderr);
+   }
 #if HYPRE_CHECK_MIN_VERSION(22900, 0)
-   if (global_hard)
+   if (global_report)
    {
       HYPRE_PrintErrorMessages(comm);
       fflush(stderr);

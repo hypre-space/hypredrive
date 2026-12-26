@@ -865,23 +865,44 @@ ProbeLinuxCpuModels(char models[8][256])
    if (fp)
    {
       unsigned seen = 0;
-      char     line[512];
+      int      slot_of[8], current = -1;
+      char     pending[256] = {0}, line[512];
+      for (int i = 0; i < 8; i++) slot_of[i] = -1;
       while (fgets(line, sizeof(line), fp))
       {
          const char *colon = strchr(line, ':');
+         /* A blank line ends a processor stanza; "model name" precedes "physical id"
+          * within a stanza, so hold it until this stanza's socket is known. */
+         if (line[strspn(line, " \t\r\n")] == '\0')
+         {
+            current    = -1;
+            pending[0] = '\0';
+            continue;
+         }
          if (!colon) continue;
          if (!strncmp(line, "physical id", 11))
          {
             int id = atoi(colon + 1);
-            if (id >= 0 && id < 8 && !(seen & (1u << (unsigned)id)))
+            if (id >= 0 && id < 8)
             {
-               seen |= 1u << (unsigned)id;
-               sockets++;
+               if (!(seen & (1u << (unsigned)id)))
+               {
+                  seen |= 1u << (unsigned)id;
+                  slot_of[id] = sockets++;
+               }
+               current = slot_of[id];
+               if (pending[0] && !models[current][0])
+                  snprintf(models[current], 256, "%s", pending);
+            }
+            else
+            {
+               current = -1;
             }
          }
-         else if (!strncmp(line, "model name", 10) && sockets > 0)
+         else if (!strncmp(line, "model name", 10))
          {
-            CopyLine(colon + 1, models[sockets - 1], 256);
+            if (current >= 0) CopyLine(colon + 1, models[current], 256);
+            else CopyLine(colon + 1, pending, sizeof(pending));
          }
       }
       fclose(fp);

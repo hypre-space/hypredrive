@@ -458,6 +458,18 @@ test_IntArray_partition_reads(void)
    }
    if (rank == 0) ASSERT_EQ(rmdir(directory), 0);
    hypredrv_ErrorStateReset();
+
+   /* Overlong output prefixes must fail rather than truncate the rank suffix. */
+   IntArray *arr = hypredrv_IntArrayCreate(1);
+   ASSERT_NOT_NULL(arr);
+   arr->data[0] = 0;
+   char long_prefix[MAX_FILENAME_LENGTH];
+   memset(long_prefix, 'a', sizeof(long_prefix) - 1);
+   long_prefix[sizeof(long_prefix) - 1] = '\0';
+   ASSERT_EQ_U32(hypredrv_IntArrayWriteAsciiByRank(MPI_COMM_WORLD, arr, long_prefix),
+                 ERROR_INVALID_VAL);
+   hypredrv_ErrorStateReset();
+   hypredrv_IntArrayDestroy(&arr);
 }
 
 int

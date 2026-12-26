@@ -687,6 +687,40 @@ RemoveTree(const char *path)
    return (bool)(HYPREDRV_RMDIR(path) == 0 || errno == ENOENT);
 }
 
+/* hypre's IJ writers (HYPRE_IJVectorPrint, and HYPRE_IJMatrixPrint in older hypre)
+ * format "<path>.<rank>" into a 255-byte stack buffer without a bounds check. */
+static bool
+HyprePrintNameFits(const char *path)
+{
+   enum
+   {
+      HYPRE_PRINT_NAME_BUFFER = 255,
+      HYPRE_PRINT_NAME_MARGIN = 16
+   };
+   size_t len = strlen(path);
+   if (len + HYPRE_PRINT_NAME_MARGIN < (size_t)HYPRE_PRINT_NAME_BUFFER) return true;
+   hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                      "Output path is %zu characters long; hypre's IJ writers accept at "
+                      "most %d: '%s'",
+                      len, HYPRE_PRINT_NAME_BUFFER - HYPRE_PRINT_NAME_MARGIN - 1, path);
+   return false;
+}
+
+static void
+LinearSystemMakeDumpDir(MPI_Comm comm, char *run_dir, size_t run_dir_size)
+{
+   int myid = 0;
+   MPI_Comm_rank(comm, &myid);
+   if (!myid)
+   {
+      const char *root = "hypre-data";
+      if (!PathExists(root)) (void)HYPREDRV_MKDIR(root, 0775);
+      snprintf(run_dir, run_dir_size, "%s/ls_%05d", root, FindMaxDumpIndex(root) + 1);
+      if (!PathExists(run_dir)) (void)HYPREDRV_MKDIR(run_dir, 0775);
+   }
+   MPI_Bcast(run_dir, (int)run_dir_size, MPI_CHAR, 0, comm);
+}
+
 void
 hypredrv_LinearSystemPrintData(MPI_Comm comm, LS_args *args, HYPRE_IJMatrix mat_A,
                                HYPRE_IJVector vec_b, const IntArray *dofmap)
@@ -698,30 +732,28 @@ hypredrv_LinearSystemPrintData(MPI_Comm comm, LS_args *args, HYPRE_IJMatrix mat_
    bool use_dir = (bool)(!args || (!args->matrix_basename[0] && !args->rhs_basename[0] &&
                                    !args->dofmap_basename[0]));
    char run_dir[256] = "";
-   if (use_dir)
-   {
-      int myid = 0;
-      MPI_Comm_rank(comm, &myid);
-      if (!myid)
-      {
-         const char *root = "hypre-data";
-         if (!PathExists(root)) (void)HYPREDRV_MKDIR(root, 0775);
-         snprintf(run_dir, sizeof(run_dir), "%s/ls_%05d", root,
-                  FindMaxDumpIndex(root) + 1);
-         if (!PathExists(run_dir)) (void)HYPREDRV_MKDIR(run_dir, 0775);
-      }
-      MPI_Bcast(run_dir, (int)sizeof(run_dir), MPI_CHAR, 0, comm);
-   }
+   if (use_dir) LinearSystemMakeDumpDir(comm, run_dir, sizeof(run_dir));
    const int max_base = (int)(MAX_FILENAME_LENGTH - 1 - strlen(".out"));
    char      paths[3][2 * MAX_FILENAME_LENGTH];
    for (int i = 0; i < 3; i++)
       snprintf(paths[i], sizeof(paths[i]), "%s%s%.*s.out", run_dir, use_dir ? "/" : "",
                max_base, bases[i]);
-   if (mat_A) HYPRE_IJMatrixPrint(mat_A, paths[0]);
+   if (mat_A)
+   {
+      if (HyprePrintNameFits(paths[0])) HYPRE_IJMatrixPrint(mat_A, paths[0]);
+   }
    else
+   {
       hypredrv_ErrorFail(ERROR_FILE_NOT_FOUND, "Matrix not set; skipping matrix print.");
-   if (vec_b) HYPRE_IJVectorPrint(vec_b, paths[1]);
-   else hypredrv_ErrorFail(ERROR_FILE_NOT_FOUND, "RHS not set; skipping vector print.");
+   }
+   if (vec_b)
+   {
+      if (HyprePrintNameFits(paths[1])) HYPRE_IJVectorPrint(vec_b, paths[1]);
+   }
+   else
+   {
+      hypredrv_ErrorFail(ERROR_FILE_NOT_FOUND, "RHS not set; skipping vector print.");
+   }
    if (dofmap && dofmap->data) hypredrv_IntArrayWriteAsciiByRank(comm, dofmap, paths[2]);
 }
 
@@ -995,6 +1027,7 @@ WriteArtifact(MPI_Comm comm, const PrintSystemArtifact *art, int mask,
                       art->label, path);
    if (art->kind == ART_DOFMAP)
       return hypredrv_IntArrayWriteAsciiByRank(comm, art->u.dofmap, path);
+   if (!HyprePrintNameFits(path)) return hypredrv_ErrorCodeGet();
    HYPRE_Int ierr = art->kind == ART_MATRIX ? HYPRE_IJMatrixPrint(art->u.matrix, path)
                                             : HYPRE_IJVectorPrint(art->u.vector, path);
    return ierr ? hypredrv_ErrorFail(ERROR_HYPRE_INTERNAL,

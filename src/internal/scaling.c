@@ -6,6 +6,7 @@
  ******************************************************************************/
 
 #include "internal/scaling.h"
+#include <limits.h>
 #include <math.h>
 #include <mpi.h>
 #include <stdint.h>
@@ -132,7 +133,7 @@ ScalingDofmapResolve(MPI_Comm comm, const char *label, HYPRE_IJMatrix mat_A,
    *nrows_out  = (HYPRE_Int)(re - rs + 1);
 
    int local_ok = 1;
-   if (!dofmap || !dofmap->data)
+   if (!dofmap || (dofmap->size && !dofmap->data))
       local_ok = (hypredrv_ErrorFail(ERROR_MISSING_DOFMAP,
                                      "%s scaling requires a dofmap to be set", label),
                   0);
@@ -161,11 +162,17 @@ ScalingDofmapResolve(MPI_Comm comm, const char *label, HYPRE_IJMatrix mat_A,
                             label);
       return false;
    }
-   HYPRE_Int max_tag = -1, global_max = 0;
+   int max_tag = -1, global_max = -1;
    for (HYPRE_Int i = 0; i < *nrows_out; i++)
       if (dofmap->data[i] > max_tag) max_tag = dofmap->data[i];
    MPI_Allreduce(&max_tag, &global_max, 1, MPI_INT, MPI_MAX, comm);
-   *num_tags_out = global_max + 1;
+   if (global_max == INT_MAX)
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_VAL, "%s scaling: dofmap tag overflows tag count",
+                         label);
+      return false;
+   }
+   *num_tags_out = (HYPRE_Int)global_max + 1;
    return true;
 }
 
@@ -208,17 +215,9 @@ ScalingComputeDofmapMag(MPI_Comm comm, Scaling_context *ctx, HYPRE_IJMatrix mat_
    HYPRE_SAFE_CALL(ierr);
 }
 
-static void
-ScalingComputeDofmapCustom(MPI_Comm comm, const Scaling_args *args, Scaling_context *ctx,
-                           HYPRE_IJMatrix mat_A, const IntArray *dofmap)
+static bool
+ScalingCustomValuesValid(MPI_Comm comm, const DoubleArray *cv, HYPRE_Int num_tags)
 {
-   HYPRE_ParCSRMatrix par_A  = NULL;
-   HYPRE_BigInt       ilower = 0, iupper = 0;
-   HYPRE_Int          nrows = 0, num_tags = 0;
-   if (!ScalingDofmapResolve(comm, "custom dofmap", mat_A, dofmap, &par_A, &ilower,
-                             &iupper, &nrows, &num_tags))
-      return;
-   const DoubleArray *cv = args->custom_values;
    if (!cv || !cv->size || !cv->data)
    {
       hypredrv_ErrorFail(ERROR_UNKNOWN,
@@ -242,7 +241,20 @@ ScalingComputeDofmapCustom(MPI_Comm comm, const Scaling_args *args, Scaling_cont
             "unique dofmap tags (%lld)",
             cv->size, (long long)num_tags);
    }
-   if (hypredrv_DistributedErrorStateSync(comm)) return;
+   return (bool)(!hypredrv_DistributedErrorStateSync(comm));
+}
+
+static void
+ScalingComputeDofmapCustom(MPI_Comm comm, const Scaling_args *args, Scaling_context *ctx,
+                           HYPRE_IJMatrix mat_A, const IntArray *dofmap)
+{
+   HYPRE_ParCSRMatrix par_A  = NULL;
+   HYPRE_BigInt       ilower = 0, iupper = 0;
+   HYPRE_Int          nrows = 0, num_tags = 0;
+   if (!ScalingDofmapResolve(comm, "custom dofmap", mat_A, dofmap, &par_A, &ilower,
+                             &iupper, &nrows, &num_tags))
+      return;
+   if (!ScalingCustomValuesValid(comm, args->custom_values, num_tags)) return;
 
    HYPRE_MemoryLocation memloc =
       hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)par_A);
@@ -250,13 +262,27 @@ ScalingComputeDofmapCustom(MPI_Comm comm, const Scaling_args *args, Scaling_cont
 
    HYPRE_SAFE_CALL(hypredrv_IJVectorCreateParCSR(comm, ilower, iupper, memloc,
                                                  &ctx->factor.dof.ijvec));
-   HYPRE_Complex       *h_vals = hypre_TAlloc(HYPRE_Complex, nrows, HYPRE_MEMORY_HOST);
-   const HYPRE_Complex *vals   = h_vals;
+   HYPRE_Complex *h_vals =
+      nrows > 0 ? hypre_TAlloc(HYPRE_Complex, nrows, HYPRE_MEMORY_HOST) : NULL;
+   const HYPRE_Complex *vals     = h_vals;
+   bool                 alloc_ok = (bool)(nrows == 0 || h_vals != NULL);
 #ifdef HYPRE_USING_GPU
    HYPRE_Complex *d_vals = NULL;
-   if (memloc == HYPRE_MEMORY_DEVICE)
+   if (alloc_ok && nrows > 0 && memloc == HYPRE_MEMORY_DEVICE)
+   {
       vals = d_vals = hypre_TAlloc(HYPRE_Complex, nrows, HYPRE_MEMORY_DEVICE);
+      alloc_ok      = (bool)(d_vals != NULL);
+   }
 #endif
+   if (!hypredrv_CommAllOk(comm, (int)alloc_ok))
+   {
+      hypre_TFree(h_vals, HYPRE_MEMORY_HOST);
+#ifdef HYPRE_USING_GPU
+      hypre_TFree(d_vals, HYPRE_MEMORY_DEVICE);
+#endif
+      hypredrv_AllocationFailure("Failed to allocate custom scaling values");
+      return;
+   }
    for (HYPRE_Int i = 0; i < nrows; i++)
       h_vals[i] = (HYPRE_Complex)args->custom_values->data[dofmap->data[i]];
 #ifdef HYPRE_USING_GPU
