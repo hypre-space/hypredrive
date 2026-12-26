@@ -59,7 +59,7 @@ hypredrv_PrintSystemInfo(MPI_Comm comm)
 #ifdef HYPRE_USING_OPENMP
 #include <omp.h>
 #endif
-#ifdef HAVE_HWLOC
+#ifdef HYPREDRV_HAVE_HWLOC
 #include <hwloc.h>
 #endif
 #ifdef __APPLE__
@@ -1000,7 +1000,7 @@ PrintLegacyHardware(int num_nodes, double gib, const ProcMemInfo *mem,
 #endif
 }
 
-#ifdef HAVE_HWLOC
+#ifdef HYPREDRV_HAVE_HWLOC
 #define HWLOC_IS_CACHE(t) ((t) >= HWLOC_OBJ_L1CACHE && (t) <= HWLOC_OBJ_L5CACHE)
 
 static const char *
@@ -1185,7 +1185,7 @@ hypredrv_PrintSystemInfo(MPI_Comm comm)
    ProbeIntelClinfo(&inv);
 #endif
    bool used_hwloc = false;
-#ifdef HAVE_HWLOC
+#ifdef HYPREDRV_HAVE_HWLOC
    hwloc_topology_t topo = NULL;
    if (hwloc_topology_init(&topo) == 0)
    {
@@ -1203,7 +1203,7 @@ hypredrv_PrintSystemInfo(MPI_Comm comm)
                  : "================================== System Information "
                    "=================================\n\n";
    printf("%s", banner);
-#ifdef HAVE_HWLOC
+#ifdef HYPREDRV_HAVE_HWLOC
    if (used_hwloc) PrintHwlocHardware(topo, num_nodes, gib, &mem, &inv);
    else PrintLegacyHardware(num_nodes, gib, &mem, &inv);
    if (topo) hwloc_topology_destroy(topo);

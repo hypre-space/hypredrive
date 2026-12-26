@@ -1,7 +1,7 @@
 [build-system]
 requires = [
     "scikit-build-core>=1.0",
-    "cython>=3.0",
+    "cython>=3.0.10",
     "numpy>=1.20",
 ]
 build-backend = "scikit_build_core.build"
@@ -88,6 +88,9 @@ sdist.exclude = [
 ]
 
 [tool.scikit-build.sdist.force-include]
+"../../LICENSE" = "LICENSE"
+"../../NOTICE" = "NOTICE"
+"../../COPYRIGHT" = "COPYRIGHT"
 "../../include/internal/compatibility.h" = "src/internal/compatibility.h"
 "../../include/internal/bridge_row_bounds.h" = "src/internal/bridge_row_bounds.h"
 "../../include/internal/bridge_interface.h" = "src/internal/bridge_interface.h"

@@ -301,11 +301,11 @@ test_YAML_comments_respect_quotes(void)
    ASSERT_NOT_NULL(ls);
    ASSERT_STREQ(yaml_child_val(ls, "matrix_filename"), "/data/run#3/A");
    ASSERT_STREQ(yaml_child_val(ls, "rhs_filename"), "/data/b#1/b");
-   ASSERT_STREQ(yaml_child_val(ls, "dirname"), "'q # kept'");
-   ASSERT_STREQ(yaml_child_val(ls, "precmat_filename"), "'it''s # kept'");
+   ASSERT_STREQ(yaml_child_val(ls, "dirname"), "q # kept");
+   ASSERT_STREQ(yaml_child_val(ls, "precmat_filename"), "it's # kept");
    ASSERT_STREQ(yaml_child_val(ls, "xref_filename"), "/data/no#space");
    ASSERT_STREQ(yaml_child_val(ls, "sol_filename"), "don't");
-   ASSERT_STREQ(yaml_child_val(ls, "x0_filename"), "esc\\\"#kept");
+   ASSERT_STREQ(yaml_child_val(ls, "x0_filename"), "esc\"#kept");
    hypredrv_YAMLtreeDestroy(&tree);
 
    /* Same through the file reader, which strips comments before the tree is built */
@@ -1202,12 +1202,35 @@ test_YAML_schema_validation(void)
    hypredrv_YAMLnodeDestroy(n);
 }
 
+static void
+test_YAML_single_and_escaped_quotes(void)
+{
+   const char *yaml = "linear_system:\n"
+                      "  matrix_filename: 'cli smoke.A'\n"
+                      "  rhs_filename: 'it''s #1.b' # trailing comment\n"
+                      "  output_prefix: \"run \\\"#1\\\"\\\\dir\"\n"
+                      "solver: 'GMRES'\n";
+   YAMLtree   *tree = NULL;
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtreeBuild(2, yaml, &tree);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(tree);
+   YAMLnode *ls = hypredrv_YAMLnodeFindChildByKey(tree->root, "linear_system");
+   ASSERT_NOT_NULL(ls);
+   ASSERT_STREQ(yaml_child_val(ls, "matrix_filename"), "cli smoke.A");
+   ASSERT_STREQ(yaml_child_val(ls, "rhs_filename"), "it's #1.b");
+   ASSERT_STREQ(yaml_child_val(ls, "output_prefix"), "run \"#1\"\\dir");
+   ASSERT_STREQ(yaml_child_val(tree->root, "solver"), "gmres");
+   hypredrv_YAMLtreeDestroy(&tree);
+}
+
 int
 main(void)
 {
    RUN_TEST(test_YAML_node_and_tree_basics);
    RUN_TEST(test_YAMLtreeBuild_structures_and_indents);
    RUN_TEST(test_YAML_comments_respect_quotes);
+   RUN_TEST(test_YAML_single_and_escaped_quotes);
    RUN_TEST(test_YAML_long_lines);
    RUN_TEST(test_YAML_compact_sequence_items_with_wide_indent);
    RUN_TEST(test_YAMLtreePrint_and_validate_modes);

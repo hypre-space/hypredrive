@@ -62,7 +62,19 @@ EXTRA_DIST = CMakeLists.txt cmake scripts interfaces tests data examples utils \
 		docs/doxygen-latex-extra.sty docs/hypredrive-logo.png docs/joss \
 		.clang-format .readthedocs.yaml README.md CHANGELOG CITATION.cff \
 		CONTRIBUTING.md COPYRIGHT LICENSE NOTICE
+licensedir = $(datadir)/licenses/HYPREDRV
+license_DATA = LICENSE NOTICE COPYRIGHT
 MOSTLYCLEANFILES =
+
+dist-hook:
+	@if test -d "$(distdir)/data"; then \
+		find "$(distdir)/data" -mindepth 1 -maxdepth 1 ! -name 'README.md' -exec rm -rf {} +; \
+	fi
+	@rm -rf "$(distdir)/interfaces/rust/target" \
+		"$(distdir)/interfaces/python/build" \
+		"$(distdir)/interfaces/python/wheelhouse"
+	@find "$(distdir)" -type d \( -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '*.egg-info' \) -exec rm -rf {} +
+	@find "$(distdir)" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 
 @DX_RULES@
 #MOSTLYCLEANFILES += $(DX_CLEANFILES)

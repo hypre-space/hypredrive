@@ -95,10 +95,6 @@ HYPREDRV_JuliaMPIInitialize(void)
       }
       hypredrv_julia_mpi_owned = 1;
    }
-   else
-   {
-      hypredrv_julia_mpi_owned = 0;
-   }
    return HYPREDRV_SUCCESS;
 }
 
@@ -340,8 +336,13 @@ HYPREDRV_JuliaSetMatrixFromCSR(HYPREDRV_t hypredrv, int64_t row_start_i64,
    code = HYPREDRV_LinearSystemSetMatrixFromCSR(
       hypredrv, row_start, row_end, (const HYPRE_BigInt *)indptr,
       (const HYPRE_BigInt *)col_indices, (const HYPRE_Real *)data);
-   uint32_t end_code = HYPREDRV_AnnotateEnd(hypredrv, "matrix", -1);
-   return code != 0u ? code : end_code;
+   if (code != 0u)
+   {
+      /* Do not call HYPREDRV_AnnotateEnd on failure: public API calls reset
+       * the global error state and would discard the diagnostic message. */
+      return code;
+   }
+   return HYPREDRV_AnnotateEnd(hypredrv, "matrix", -1);
 }
 
 /** @brief Install an RHS slab from int64 row bounds and HYPRE_Real values. */

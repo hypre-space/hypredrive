@@ -11,20 +11,24 @@
 #include <mpi.h>
 #include <stdint.h> // For: uint32_t
 
-// Keep hypre's autotools package macros out of the consumer's namespace while
+// Keep hypre's and autotools' package macros out of the consumer's namespace while
 // preserving any definitions the consumer made before including this header.
+#pragma push_macro("PACKAGE")
 #pragma push_macro("PACKAGE_NAME")
 #pragma push_macro("PACKAGE_BUGREPORT")
 #pragma push_macro("PACKAGE_STRING")
 #pragma push_macro("PACKAGE_TARNAME")
 #pragma push_macro("PACKAGE_URL")
 #pragma push_macro("PACKAGE_VERSION")
+#pragma push_macro("VERSION")
+#undef PACKAGE
 #undef PACKAGE_NAME
 #undef PACKAGE_BUGREPORT
 #undef PACKAGE_STRING
 #undef PACKAGE_TARNAME
 #undef PACKAGE_URL
 #undef PACKAGE_VERSION
+#undef VERSION
 
 #include <HYPRE.h>
 #include <HYPRE_IJ_mv.h>
@@ -33,15 +37,16 @@
 #include <HYPRE_parcsr_ls.h>
 #include <HYPRE_parcsr_mv.h>
 #include <HYPRE_utilities.h>
-
-#pragma pop_macro("PACKAGE_NAME")
-#pragma pop_macro("PACKAGE_BUGREPORT")
-#pragma pop_macro("PACKAGE_STRING")
-#pragma pop_macro("PACKAGE_TARNAME")
-#pragma pop_macro("PACKAGE_URL")
-#pragma pop_macro("PACKAGE_VERSION")
-
 #include "HYPREDRV_config.h"
+
+#pragma pop_macro("VERSION")
+#pragma pop_macro("PACKAGE_VERSION")
+#pragma pop_macro("PACKAGE_URL")
+#pragma pop_macro("PACKAGE_TARNAME")
+#pragma pop_macro("PACKAGE_STRING")
+#pragma pop_macro("PACKAGE_BUGREPORT")
+#pragma pop_macro("PACKAGE_NAME")
+#pragma pop_macro("PACKAGE")
 
 #ifdef __cplusplus
 extern "C"

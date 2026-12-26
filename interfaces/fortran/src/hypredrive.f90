@@ -119,10 +119,10 @@ module hypredrive
          integer(c_int32_t) :: ierr
       end function
 
-      subroutine c_exit(status) bind(C, name="exit")
+      subroutine HYPREDRV_FortranAbort(status) bind(C, name="HYPREDRV_FortranAbort")
          import :: c_int
          integer(c_int), value :: status
-      end subroutine c_exit
+      end subroutine HYPREDRV_FortranAbort
 
       function HYPREDRV_Create(fcomm, hypredrv) bind(C, name="HYPREDRV_FortranCreate") result(ierr)
          import :: c_int, c_int32_t, c_ptr
@@ -783,7 +783,7 @@ contains
       else
          write (*, '(a)') 'HYPREDRV call failed'
       end if
-      call c_exit(1_c_int)
+      call HYPREDRV_FortranAbort(1_c_int)
    end subroutine HYPREDRV_Check
 
 end module hypredrive

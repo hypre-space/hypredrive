@@ -91,6 +91,12 @@ cmake -S . -B build -G Ninja \
     -DMPI_C_VERSION=3.0 \
     -DMPI_CXX_VERSION=3.0
 cmake --build build --target install --parallel ${nproc}
+install_license LICENSE NOTICE COPYRIGHT
+for lic in LICENSE-MIT LICENSE-APACHE COPYRIGHT NOTICE; do
+    if [[ -f "${WORKSPACE}/srcdir/hypre/${lic}" ]]; then
+        cp -p "${WORKSPACE}/srcdir/hypre/${lic}" "${prefix}/share/licenses/${SRC_NAME}/HYPRE-${lic}"
+    fi
+done
 """, "@HYPRE_REF@" => hypre_ref)
 
 platforms = [

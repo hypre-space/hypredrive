@@ -25,6 +25,9 @@ Unreleased
 - Improve matrix/vector I/O validation, error handling, and offline builds/tests (#287)
 - Fix streaming slice decompression and dofmap scaling edge cases (#287)
 - Harden solver, preconditioner, and allocation error checks (#287)
+- Fix YAML single-quoted/escaped values, solver boolean keys, and offline dataset test skipping
+- Clean up installed HYPREDRV_config.h, bundled licenses, and make dist contents
+- Fix Julia, Python, Fortran, and MATLAB/Octave binding lifecycle, error, and link issues
 
 #====================================
 

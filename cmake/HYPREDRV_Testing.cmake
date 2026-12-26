@@ -832,7 +832,7 @@ function(add_executable_test test_name target num_procs)
     # FIXED_SIZE keeps the -n arguments as written on GPU builds.
     cmake_parse_arguments(EXEC_TEST
         "RUN_SERIAL;FIXED_SIZE"
-        "FAIL_REGULAR_EXPRESSION;WORKING_DIRECTORY"
+        "FAIL_REGULAR_EXPRESSION;WORKING_DIRECTORY;REQUIRE_DATASET"
         "ARGS;REQUIRE_CONTAINS;REQUIRE_PATHS"
         ${ARGN}
     )
@@ -863,6 +863,9 @@ function(add_executable_test test_name target num_procs)
         string(JOIN "|" _driver_args ${_scaled_exec_test_args})
         list(APPEND _driver_command "-DTARGET_ARGS:STRING=${_driver_args}")
     endif()
+    if(EXEC_TEST_REQUIRE_DATASET)
+        list(APPEND _driver_command "-DREQUIRE_DATASET:STRING=${EXEC_TEST_REQUIRE_DATASET}")
+    endif()
     if(EXEC_TEST_REQUIRE_CONTAINS)
         string(JOIN "|" _require_contains ${EXEC_TEST_REQUIRE_CONTAINS})
         list(APPEND _driver_command "-DREQUIRE_CONTAINS:STRING=${_require_contains}")
@@ -880,6 +883,12 @@ function(add_executable_test test_name target num_procs)
         PROPERTIES
             FAIL_REGULAR_EXPRESSION "${EXEC_TEST_FAIL_REGULAR_EXPRESSION}"
     )
+    if(EXEC_TEST_REQUIRE_DATASET)
+        set_tests_properties(${test_name}
+            PROPERTIES
+                SKIP_REGULAR_EXPRESSION "\\[test\\] Skipping example:"
+        )
+    endif()
     hypredrv_maybe_disable_gpu_test(${test_name})
     # The MPI example drivers use HYPRE's device binding.  The MPI unit-test
     # drivers are host-only and should not consume GPU resources.
@@ -1594,6 +1603,7 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
                     add_executable_test(${_dataset_test_name} hypredrive-cli
                         ${_dataset_num_procs}
                         WORKING_DIRECTORY "${_dataset_variant_dir}"
+                        REQUIRE_DATASET "${_dataset_variant_dir}"
                         ARGS input.yml
                         REQUIRE_CONTAINS "Solving linear system #0"
                     )

@@ -19,9 +19,9 @@ normalization, data type checks, YAML conversion, and result extraction.
 Prerequisites
 -------------
 
-- Python 3.9 or newer.
+- Python 3.9 or newer (prebuilt wheels target CPython 3.10 through 3.14).
 - NumPy.
-- Cython 3.0 or newer when building from source.
+- Cython 3.0.10 or newer when building from source (required for NumPy 2.x).
 - An MPI implementation with compiler wrappers available at build time.
 - ``mpi4py`` for distributed solves from Python.
 - SciPy when passing ``scipy.sparse.csr_matrix`` objects directly.
@@ -117,25 +117,29 @@ existing behavior. Tagging and publishing remain manual.
    source .venv/bin/activate
 
    unzip hypredrive-wheels-*.zip -d wheelhouse
-   python -m pip install --find-links=wheelhouse hypredrive
+   # Select the flavor matching your MPI runtime:
+   #   hypredrive-openmpi, hypredrive-mpich, or hypredrive-msmpi (Windows)
+   python -m pip install --no-index --find-links=wheelhouse hypredrive-openmpi
 
 CI builds CPython 3.10 through 3.14 wheels for MPICH and OpenMPI on Linux
 x86_64/aarch64, MPICH and OpenMPI on macOS x86_64/arm64, and Microsoft MPI on
-Windows x86_64. Use an ``mpich`` wheel with an MPICH-compatible runtime, an
-``openmpi`` wheel with an OpenMPI-compatible runtime, or the Windows ``msmpi``
-wheel with the Microsoft MPI runtime. The Windows distribution is named
-``hypredrive-msmpi`` but imports as ``hypredrive``. Windows ARM64 is not
-included because the Microsoft MPI build used by the wheel has no ARM64
-runtime. The Windows wheel test uses the binary ``mpi4py`` distribution; it
-does not compile ``mpi4py`` against a different MPI implementation.
+Windows x86_64. Binary wheel distributions are named after their MPI flavor on
+every platform (``hypredrive-mpich``, ``hypredrive-openmpi``, or
+``hypredrive-msmpi``) and always import as ``hypredrive``. Use an ``mpich``
+wheel with an MPICH-compatible runtime, an ``openmpi`` wheel with an
+OpenMPI-compatible runtime, or the Windows ``msmpi`` wheel with the Microsoft
+MPI runtime. Windows ARM64 is not included because the Microsoft MPI build used
+by the wheel has no ARM64 runtime. The Windows wheel test uses the binary
+``mpi4py`` distribution; it does not compile ``mpi4py`` against a different MPI
+implementation.
 
-For a version tag, the workflow uploads all wheels to the corresponding
-GitHub Release. Pull-request and manually dispatched runs provide the wheels
-as GitHub Actions artifacts only.
-
-On Windows, use ``hypredrive-msmpi`` instead of ``hypredrive`` in the install
-command. ``--find-links`` lets pip select a wheel compatible with your Python
-version while fetching dependencies from the package index.
+Manually dispatched ``Python Wheels`` workflow runs produce the wheels as
+GitHub Actions artifacts (and can optionally stage them on a draft release when
+``release_tag`` is supplied). For a ``release-<version>`` pull request,
+``Prepare Release`` builds and stages the wheels on the draft GitHub Release.
+Pass ``--find-links=wheelhouse`` (with ``--no-index`` when dependencies such as
+NumPy are already installed) so pip selects the local wheel for your Python
+version instead of querying PyPI, where binary wheels are not published.
 
 Use a source install instead for custom HYPRE builds, GPU support,
 BIGINT/MIXEDINT, vendor MPI stacks, or downstream-packager control over shared

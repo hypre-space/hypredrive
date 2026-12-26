@@ -60,6 +60,12 @@ def select(paths, expanded):
     def starts_with(prefixes):
         return any(path.startswith(prefixes) for path in paths)
 
+    expanded = (
+        expanded
+        or bool(paths.intersection({"Makefile.am", "configure.ac"}))
+        or starts_with(("m4/",))
+    )
+
     shared_binding_inputs = (
         starts_with(("include/", "src/", "cmake/", ".github/")) or "CMakeLists.txt" in paths
     )

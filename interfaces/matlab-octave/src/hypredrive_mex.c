@@ -26,6 +26,8 @@
 
 #include "mex.h"
 
+#include <limits.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -377,8 +379,13 @@ HYPREDRV_MatlabFailCodeWithCleanup(uint32_t code, const char *what, HYPREDRV_t *
                                    HYPRE_BigInt *indptr, HYPRE_BigInt *cols,
                                    HYPRE_Real *data, char *yaml)
 {
+   /* Describe and clear the error before cleanup: HYPREDRV_Destroy is a public
+    * API call and resets the global error state. */
+   HYPREDRV_ErrorCodeDescribe(code);
+   HYPREDRV_ErrorCodeClear();
    HYPREDRV_MatlabCleanup(drv, indptr, cols, data, yaml);
-   HYPREDRV_MatlabFailCode(code, what);
+   mexErrMsgIdAndTxt("hypredrive:HypreDriveError", "%s failed with code 0x%x", what,
+                     (unsigned int)code);
 }
 
 static mxArray *
@@ -1063,7 +1070,7 @@ HYPREDRV_MatlabArgInt(const mxArray *arg, const char *name)
       return mxIsLogicalScalarTrue(arg) ? 1 : 0;
    }
    double v = HYPREDRV_MatlabArgDouble(arg, name);
-   if (v != (double)(int)v || v > 2147483647.0 || v < -2147483648.0)
+   if (!isfinite(v) || v < (double)INT_MIN || v > (double)INT_MAX || trunc(v) != v)
    {
       mexErrMsgIdAndTxt("hypredrive:InvalidArgument", "%s must be an integer", name);
    }
@@ -1104,7 +1111,8 @@ HYPREDRV_MatlabArgIntArray(const mxArray *arg, const char *name, int *n_out)
    }
    for (mwSize i = 0; i < n; i++)
    {
-      if (v[i] != (double)(int)v[i])
+      if (!isfinite(v[i]) || v[i] < (double)INT_MIN || v[i] > (double)INT_MAX ||
+          trunc(v[i]) != v[i])
       {
          mexErrMsgIdAndTxt("hypredrive:InvalidArgument", "%s must hold integers", name);
       }

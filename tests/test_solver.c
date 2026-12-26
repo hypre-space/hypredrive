@@ -1412,6 +1412,64 @@ test_hypredrv_SolverSolveTimed_closes_solve_annotation_on_rejection(void)
    HYPRE_IJMatrixDestroy(A);
 }
 
+static void
+test_solver_documented_default_yaml_blocks(void)
+{
+   const char *yamls[] = {
+      "pcg:\n"
+      "  max_iter: 100\n"
+      "  two_norm: yes\n"
+      "  stop_crit: no\n"
+      "  rel_change: no\n"
+      "  print_level: 1\n"
+      "  recompute_res: no\n"
+      "  relative_tol: 1.0e-6\n"
+      "  absolute_tol: 0.0\n"
+      "  residual_tol: 0.0\n"
+      "  conv_fac_tol: 0.0\n",
+      "bicgstab:\n"
+      "  min_iter: 0\n"
+      "  max_iter: 100\n"
+      "  stop_crit: no\n"
+      "  logging: yes\n"
+      "  print_level: 1\n"
+      "  relative_tol: 1.0e-6\n"
+      "  absolute_tol: 0.0\n"
+      "  conv_fac_tol: 0.0\n",
+      "gmres:\n"
+      "  min_iter: 0\n"
+      "  max_iter: 300\n"
+      "  stop_crit: no\n"
+      "  skip_real_res_check: no\n"
+      "  krylov_dim: 30\n"
+      "  rel_change: no\n"
+      "  logging: yes\n"
+      "  print_level: 1\n"
+      "  relative_tol: 1.0e-6\n"
+      "  absolute_tol: 0.0\n"
+      "  conv_fac_tol: 0.0\n",
+      "fgmres:\n"
+      "  min_iter: 0\n"
+      "  max_iter: 300\n"
+      "  krylov_dim: 30\n"
+      "  logging: yes\n"
+      "  print_level: 1\n"
+      "  relative_tol: 1.0e-6\n"
+      "  absolute_tol: 0.0\n",
+   };
+   for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
+   {
+      YAMLtree   *tree = NULL;
+      solver_args args;
+      hypredrv_ErrorStateReset();
+      hypredrv_YAMLtreeBuild(2, yamls[i], &tree);
+      ASSERT_NOT_NULL(tree);
+      ASSERT_TRUE(hypredrv_SolverSetArgsFromYAML(&args, tree->root->children, NULL));
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      hypredrv_YAMLtreeDestroy(&tree);
+   }
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1419,6 +1477,7 @@ main(int argc, char **argv)
    TEST_HYPRE_INIT();
 
    RUN_TEST(test_solver_method_args_and_schema);
+   RUN_TEST(test_solver_documented_default_yaml_blocks);
    RUN_TEST(test_solver_args_clear_inactive_union_bytes);
    RUN_TEST(test_dsuperlu_parallel_symbolic_requires_tree_ordering);
    RUN_TEST(test_cheby_args_and_schema);

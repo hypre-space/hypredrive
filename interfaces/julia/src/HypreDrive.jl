@@ -74,6 +74,8 @@ const _initialized = Ref(false)
 const _atexit_registered = Ref(false)
 const _scalar_abi_checked = Ref(false)
 const _index_type_cache = Ref{Union{Nothing,DataType}}(nothing)
+const _destroy_solver_fn = Ref{Ptr{Cvoid}}(C_NULL)
+const _destroy_driver_fn = Ref{Ptr{Cvoid}}(C_NULL)
 
 include("artifacts.jl")
 
@@ -703,7 +705,9 @@ end
 
 Create a reusable HYPREDRV driver session. Matrix/RHS data are still copied into
 HYPREDRV on `set_matrix_csr!` and `set_rhs!`, but options and the driver handle
-are reused across solves.
+are reused across solves. Always call `close(session)` explicitly (especially
+when `comm=:world`), as garbage-collector finalization skips collective MPI
+teardown to avoid multi-rank deadlocks.
 """
 function HypreDriveSession(; comm::Symbol=:self, options=nothing,
                            input_args::Union{Nothing,Vector{String}}=nothing)
@@ -712,10 +716,12 @@ function HypreDriveSession(; comm::Symbol=:self, options=nothing,
     ok = false
     try
         _parse_input_args!(drv_ref[], yaml, input_args)
+        _destroy_solver_fn[] = _sym(:HYPREDRV_LinearSolverDestroy)
+        _destroy_driver_fn[] = _sym(:HYPREDRV_JuliaDestroy)
         session = HypreDriveSession(drv_ref, comm, 0, -1, 0, -1, false, false,
                                     false, false, SolveInfo(0, 0.0, 0.0, 0.0, false, 0.0), 0)
         ok = true
-        return finalizer(Base.close, session)
+        return finalizer(_finalize_session, session)
     finally
         if !ok && drv_ref[] != C_NULL
             code = ccall(_sym(:HYPREDRV_JuliaDestroy), UInt32,
@@ -723,6 +729,51 @@ function HypreDriveSession(; comm::Symbol=:self, options=nothing,
             _warn_shutdown_failure(code, "destroy driver")
         end
     end
+end
+
+function _finalize_session(session::HypreDriveSession)
+    if session.closed || session.drv_ref[] == C_NULL
+        session.closed = true
+        return nothing
+    end
+    if session.comm === :world
+        # Never call collective MPI/HYPREDRV teardown from a GC finalizer:
+        # garbage collection runs asynchronously across ranks and an
+        # uncoordinated collective call can hang the job.
+        session.drv_ref[] = C_NULL
+        session.closed = true
+        Core.println(Core.stderr,
+                     "WARNING: HypreDriveSession(comm=:world) was finalized without close(session); " *
+                     "skipping collective teardown to avoid MPI deadlock")
+        return nothing
+    end
+    if _initialized[]
+        if session.solver_created
+            fn = _destroy_solver_fn[]
+            if fn != C_NULL
+                code = ccall(fn, UInt32, (Ptr{Cvoid},), session.drv_ref[])
+                if code != 0x00000000
+                    Core.println(Core.stderr,
+                                 "WARNING: HYPREDRV finalizer failed in destroy solver with error code ",
+                                 code)
+                end
+            end
+            session.solver_created = false
+            session.setup_revision = -1
+        end
+        fn = _destroy_driver_fn[]
+        if fn != C_NULL
+            code = ccall(fn, UInt32, (Ref{Ptr{Cvoid}},), session.drv_ref)
+            if code != 0x00000000
+                Core.println(Core.stderr,
+                             "WARNING: HYPREDRV finalizer failed in destroy driver with error code ",
+                             code)
+            end
+        end
+    end
+    session.drv_ref[] = C_NULL
+    session.closed = true
+    return nothing
 end
 
 function Base.isopen(session::HypreDriveSession)
