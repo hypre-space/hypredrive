@@ -706,6 +706,21 @@ HyprePrintNameFits(const char *path)
    return false;
 }
 
+static void
+LinearSystemMakeDumpDir(MPI_Comm comm, char *run_dir, size_t run_dir_size)
+{
+   int myid = 0;
+   MPI_Comm_rank(comm, &myid);
+   if (!myid)
+   {
+      const char *root = "hypre-data";
+      if (!PathExists(root)) (void)HYPREDRV_MKDIR(root, 0775);
+      snprintf(run_dir, run_dir_size, "%s/ls_%05d", root, FindMaxDumpIndex(root) + 1);
+      if (!PathExists(run_dir)) (void)HYPREDRV_MKDIR(run_dir, 0775);
+   }
+   MPI_Bcast(run_dir, (int)run_dir_size, MPI_CHAR, 0, comm);
+}
+
 void
 hypredrv_LinearSystemPrintData(MPI_Comm comm, LS_args *args, HYPRE_IJMatrix mat_A,
                                HYPRE_IJVector vec_b, const IntArray *dofmap)
@@ -717,20 +732,7 @@ hypredrv_LinearSystemPrintData(MPI_Comm comm, LS_args *args, HYPRE_IJMatrix mat_
    bool use_dir = (bool)(!args || (!args->matrix_basename[0] && !args->rhs_basename[0] &&
                                    !args->dofmap_basename[0]));
    char run_dir[256] = "";
-   if (use_dir)
-   {
-      int myid = 0;
-      MPI_Comm_rank(comm, &myid);
-      if (!myid)
-      {
-         const char *root = "hypre-data";
-         if (!PathExists(root)) (void)HYPREDRV_MKDIR(root, 0775);
-         snprintf(run_dir, sizeof(run_dir), "%s/ls_%05d", root,
-                  FindMaxDumpIndex(root) + 1);
-         if (!PathExists(run_dir)) (void)HYPREDRV_MKDIR(run_dir, 0775);
-      }
-      MPI_Bcast(run_dir, (int)sizeof(run_dir), MPI_CHAR, 0, comm);
-   }
+   if (use_dir) LinearSystemMakeDumpDir(comm, run_dir, sizeof(run_dir));
    const int max_base = (int)(MAX_FILENAME_LENGTH - 1 - strlen(".out"));
    char      paths[3][2 * MAX_FILENAME_LENGTH];
    for (int i = 0; i < 3; i++)

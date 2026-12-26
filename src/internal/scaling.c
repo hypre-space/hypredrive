@@ -215,17 +215,9 @@ ScalingComputeDofmapMag(MPI_Comm comm, Scaling_context *ctx, HYPRE_IJMatrix mat_
    HYPRE_SAFE_CALL(ierr);
 }
 
-static void
-ScalingComputeDofmapCustom(MPI_Comm comm, const Scaling_args *args, Scaling_context *ctx,
-                           HYPRE_IJMatrix mat_A, const IntArray *dofmap)
+static bool
+ScalingCustomValuesValid(MPI_Comm comm, const DoubleArray *cv, HYPRE_Int num_tags)
 {
-   HYPRE_ParCSRMatrix par_A  = NULL;
-   HYPRE_BigInt       ilower = 0, iupper = 0;
-   HYPRE_Int          nrows = 0, num_tags = 0;
-   if (!ScalingDofmapResolve(comm, "custom dofmap", mat_A, dofmap, &par_A, &ilower,
-                             &iupper, &nrows, &num_tags))
-      return;
-   const DoubleArray *cv = args->custom_values;
    if (!cv || !cv->size || !cv->data)
    {
       hypredrv_ErrorFail(ERROR_UNKNOWN,
@@ -249,7 +241,20 @@ ScalingComputeDofmapCustom(MPI_Comm comm, const Scaling_args *args, Scaling_cont
             "unique dofmap tags (%lld)",
             cv->size, (long long)num_tags);
    }
-   if (hypredrv_DistributedErrorStateSync(comm)) return;
+   return (bool)(!hypredrv_DistributedErrorStateSync(comm));
+}
+
+static void
+ScalingComputeDofmapCustom(MPI_Comm comm, const Scaling_args *args, Scaling_context *ctx,
+                           HYPRE_IJMatrix mat_A, const IntArray *dofmap)
+{
+   HYPRE_ParCSRMatrix par_A  = NULL;
+   HYPRE_BigInt       ilower = 0, iupper = 0;
+   HYPRE_Int          nrows = 0, num_tags = 0;
+   if (!ScalingDofmapResolve(comm, "custom dofmap", mat_A, dofmap, &par_A, &ilower,
+                             &iupper, &nrows, &num_tags))
+      return;
+   if (!ScalingCustomValuesValid(comm, args->custom_values, num_tags)) return;
 
    HYPRE_MemoryLocation memloc =
       hypre_ParCSRMatrixMemoryLocation((hypre_ParCSRMatrix *)par_A);

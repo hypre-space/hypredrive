@@ -916,9 +916,9 @@ IJTextHeaderValid(const char *what, const char *filename, int rank, int count)
    if (!fp) return true;
    char      line[256] = {0};
    long long b[4]      = {0, 0, 0, 0};
-   int       got = fgets(line, sizeof(line), fp)
-                      ? sscanf(line, "%lld %lld %lld %lld", &b[0], &b[1], &b[2], &b[3])
-                      : 0;
+   int       got       = fgets(line, sizeof(line), fp)
+                            ? sscanf(line, "%lld %lld %lld %lld", &b[0], &b[1], &b[2], &b[3])
+                            : 0;
    fclose(fp);
    if (got >= count) return true;
    hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY,
@@ -1269,28 +1269,17 @@ MatrixInputReadable(MatrixInputFormat fmt, const char *filename, int rank, int n
    return readable;
 }
 
-static void
-IJMatrixReadFromFile(MPI_Comm comm, const LS_args *args, const char *filename,
-                     HYPRE_IJMatrix *matrix_ptr)
+static bool
+MatrixInputValidate(MPI_Comm comm, MatrixInputFormat fmt, const LS_args *args,
+                    const char *filename, int rank, int nparts, int nprocs)
 {
-   MatrixInputFormat fmt = args->type == 1 && hypredrv_CheckBinaryDataExists(filename)
-                              ? MATRIX_INPUT_BINARY
-                              : MATRIX_INPUT_ASCII;
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-   if (args->type == 3) fmt = MATRIX_INPUT_MARKET;
-#endif
-   int nparts =
-      fmt == MATRIX_INPUT_MARKET ? 0 : hypredrv_CountNumberOfPartitions(filename);
-   int       nprocs = 1, rank = 0;
    const int req[3] = {(int)fmt, nparts, (int)args->type};
-   MPI_Comm_size(comm, &nprocs);
-   MPI_Comm_rank(comm, &rank);
    if (!hypredrv_CommIntsAgree(comm, req, 3))
    {
       hypredrv_ErrorFail(
          ERROR_INVALID_VAL,
          "Matrix input format and partition count must agree across ranks");
-      return;
+      return false;
    }
 #if !HYPRE_CHECK_MIN_VERSION(22600, 0)
    if (args->type == 3)
@@ -1305,7 +1294,25 @@ IJMatrixReadFromFile(MPI_Comm comm, const LS_args *args, const char *filename,
          FileNotFound(filename);
       else if (fmt == MATRIX_INPUT_ASCII) IJTextHeaderValid("matrix", filename, rank, 4);
    }
-   if (hypredrv_DistributedErrorStateSync(comm)) return;
+   return (bool)(!hypredrv_DistributedErrorStateSync(comm));
+}
+
+static void
+IJMatrixReadFromFile(MPI_Comm comm, const LS_args *args, const char *filename,
+                     HYPRE_IJMatrix *matrix_ptr)
+{
+   MatrixInputFormat fmt = args->type == 1 && hypredrv_CheckBinaryDataExists(filename)
+                              ? MATRIX_INPUT_BINARY
+                              : MATRIX_INPUT_ASCII;
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+   if (args->type == 3) fmt = MATRIX_INPUT_MARKET;
+#endif
+   int nparts =
+      fmt == MATRIX_INPUT_MARKET ? 0 : hypredrv_CountNumberOfPartitions(filename);
+   int nprocs = 1, rank = 0;
+   MPI_Comm_size(comm, &nprocs);
+   MPI_Comm_rank(comm, &rank);
+   if (!MatrixInputValidate(comm, fmt, args, filename, rank, nparts, nprocs)) return;
    HYPRE_MemoryLocation location =
       (args->exec_policy) ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST;
    /* The file exists on every rank (checked above), so a failure from here on is a

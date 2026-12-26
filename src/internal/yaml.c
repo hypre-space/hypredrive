@@ -300,6 +300,24 @@ YAMLtextAppend(YAMLreader *rd, const char *line, size_t pad)
    return true;
 }
 
+static bool
+YAMLextractIncludePath(const char *content, char **inc_out)
+{
+   *inc_out = NULL;
+   if (strncmp(content, "include:", 8) != 0) return true;
+   const char *raw = content + 8 + strspn(content + 8, " ");
+   if (!*raw) return true;
+   char *inc = strdup(raw);
+   if (!inc)
+   {
+      hypredrv_ErrorFail(ERROR_ALLOCATION, "Failed to copy YAML include path");
+      return false;
+   }
+   YAMLincludePathNormalize(inc);
+   *inc_out = inc;
+   return true;
+}
+
 /* Appends the lines of a file to rd->text, each shifted right by pad columns. An
  * include line splices its file in at the include line's own column. */
 static void
@@ -336,20 +354,10 @@ YAMLreadFile(YAMLreader *rd, const YAMLfile *up, const char *dirname,
          const char *content = line + pos;
          if (!YAML_IS_SEQ(content) && !strchr(content, ':')) continue;
          char *inc = NULL;
-         if (!strncmp(content, "include:", 8))
+         if (!YAMLextractIncludePath(content, &inc))
          {
-            const char *raw = content + 8 + strspn(content + 8, " ");
-            if (*raw && !(inc = strdup(raw)))
-               hypredrv_ErrorFail(ERROR_ALLOCATION, "Failed to copy YAML include path");
-            if (inc)
-            {
-               YAMLincludePathNormalize(inc);
-            }
-            else if (hypredrv_ErrorCodeActive())
-            {
-               discard = true;
-               break;
-            }
+            discard = true;
+            break;
          }
          if (inc && *inc)
          {
