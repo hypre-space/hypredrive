@@ -766,6 +766,56 @@ test_YAMLtextRead_parsing_and_error_guards(void)
 }
 
 static void
+test_YAML_include_paths_keep_case_and_drop_quotes(void)
+{
+   char      tmpdir[256];
+   int       base_indent = -1;
+   size_t    len         = 0;
+   char     *text        = NULL;
+   YAMLtree *tree        = NULL;
+
+   yaml_test_dir(tmpdir, sizeof(tmpdir), "hypredrv_test_yaml_include_paths");
+   yaml_write_file(tmpdir, "Child.yml", "solver: pcg\n");
+   /* Scalar includes: trailing blanks, a trailing comment, and quotes of either kind */
+   const char *scalar[] = {
+      "include: Child.yml   \n",
+      "include: Child.yml # pick the child\n",
+      "include: \"Child.yml\"\n",
+      "include: 'Child.yml'\n",
+   };
+   for (size_t i = 0; i < sizeof(scalar) / sizeof(scalar[0]); i++)
+   {
+      yaml_write_file(tmpdir, "main.yml", scalar[i]);
+      base_indent = -1;
+      len         = 0;
+      text        = NULL;
+      hypredrv_ErrorStateReset();
+      hypredrv_YAMLtextRead(tmpdir, "main.yml", 0, &base_indent, &len, &text);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_NOT_NULL(text);
+      ASSERT_NOT_NULL(strstr(text, "solver: pcg"));
+      free(text);
+   }
+
+   /* Sequence includes keep the file name's case and accept single quotes */
+   yaml_write_file(tmpdir, "list.yml", "include:\n  - Child.yml\n  - 'Child.yml'\n");
+   base_indent = -1;
+   len         = 0;
+   text        = NULL;
+   hypredrv_ErrorStateReset();
+   hypredrv_YAMLtextRead(tmpdir, "list.yml", 0, &base_indent, &len, &text);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(text);
+   hypredrv_YAMLtreeBuild(base_indent, text, &tree);
+   hypredrv_YAMLtreeExpandIncludes(tree, tmpdir);
+   ASSERT_FALSE(hypredrv_ErrorCodeActive());
+   ASSERT_NOT_NULL(tree);
+   ASSERT_NOT_NULL(yaml_find_by_key(tree->root, "solver"));
+   hypredrv_YAMLtreeDestroy(&tree);
+   free(text);
+}
+
+static void
 test_YAMLtreeExpandIncludes(void)
 {
    char tmpdir[256];
@@ -1162,6 +1212,7 @@ main(void)
    RUN_TEST(test_YAML_compact_sequence_items_with_wide_indent);
    RUN_TEST(test_YAMLtreePrint_and_validate_modes);
    RUN_TEST(test_YAMLtextRead_parsing_and_error_guards);
+   RUN_TEST(test_YAML_include_paths_keep_case_and_drop_quotes);
    RUN_TEST(test_YAMLtreeExpandIncludes);
    RUN_TEST(test_YAML_flow_edge_cases);
    RUN_TEST(test_YAMLtreeUpdate_argument_ranges);

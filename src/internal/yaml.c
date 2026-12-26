@@ -202,6 +202,10 @@ YAMLStripQuotes(char *s, bool allow_single)
 
 #define YAML_IS_SEQ(s) ((s)[0] == '-' && ((s)[1] == '\0' || (s)[1] == ' '))
 
+static void      YAMLincludePathNormalize(char *path);
+static YAMLnode *YAMLnodeCreate(const char *key, const char *val, int level,
+                                bool include_path);
+
 static int
 YAMLlineIndentWidth(const char *line)
 {
@@ -331,17 +335,34 @@ YAMLreadFile(YAMLreader *rd, const YAMLfile *up, const char *dirname,
          }
          const char *content = line + pos;
          if (!YAML_IS_SEQ(content) && !strchr(content, ':')) continue;
-         const char *inc =
-            strncmp(content, "include:", 8) ? "" : content + 8 + strspn(content + 8, " ");
-         if (*inc)
+         char *inc = NULL;
+         if (!strncmp(content, "include:", 8))
+         {
+            const char *raw = content + 8 + strspn(content + 8, " ");
+            if (*raw && !(inc = strdup(raw)))
+               hypredrv_ErrorFail(ERROR_ALLOCATION, "Failed to copy YAML include path");
+            if (inc) YAMLincludePathNormalize(inc);
+            else if (hypredrv_ErrorCodeActive())
+            {
+               discard = true;
+               break;
+            }
+         }
+         if (inc && *inc)
          {
             YAMLreadFile(rd, &here, dir, inc, pad + pos);
+            free(inc);
             if (hypredrv_ErrorCodeActive()) break;
          }
-         else if (!YAMLtextAppend(rd, line, (size_t)pad))
+         else
          {
-            discard = true;
-            break;
+            bool appended = YAMLtextAppend(rd, line, (size_t)pad);
+            free(inc);
+            if (!appended)
+            {
+               discard = true;
+               break;
+            }
          }
       }
       if (discard || got < 0)
@@ -524,7 +545,7 @@ YAMLflowScan(const YAMLnode *parent, const char *pos, const char *limit, bool is
    return YAMLflowEnd(parent, pos, is_key, quote, depth);
 }
 
-static YAMLnode *YAMLnodeCreateFlow(const char *, const char *, int);
+static YAMLnode *YAMLnodeCreateFlow(const char *, const char *, int, bool);
 
 static bool
 YAMLflowChildren(YAMLnode *parent, const char *pos, const char *limit)
@@ -543,7 +564,9 @@ YAMLflowChildren(YAMLnode *parent, const char *pos, const char *limit)
       if (key && val)
       {
          YAMLStripQuotes(key, true);
-         if (key[0]) child = YAMLnodeCreateFlow(key, val, parent->level + 1);
+         if (key[0])
+            child = YAMLnodeCreateFlow(key, val, parent->level + 1,
+                                       (bool)!strcmp(parent->key, "include"));
          else YAMLflowFail(parent, "mapping keys must not be empty");
       }
       free(key);
@@ -558,12 +581,15 @@ YAMLflowChildren(YAMLnode *parent, const char *pos, const char *limit)
 
 /* A value starting with '{' becomes a node whose children are the flow entries. */
 static YAMLnode *
-YAMLnodeCreateFlow(const char *key, const char *raw_val, int level)
+YAMLnodeCreateFlow(const char *key, const char *raw_val, int level,
+                   bool parent_is_include)
 {
    const char *begin = raw_val, *end = raw_val + strlen(raw_val);
    YAMLtrim(&begin, &end);
-   if (begin == end || *begin != '{') return hypredrv_YAMLnodeCreate(key, raw_val, level);
-   YAMLnode *node = hypredrv_YAMLnodeCreate(key, "", level);
+   bool path =
+      (bool)(!strcmp(key, "include") || (parent_is_include && !strcmp(key, "-")));
+   if (begin == end || *begin != '{') return YAMLnodeCreate(key, raw_val, level, path);
+   YAMLnode *node = YAMLnodeCreate(key, "", level, false);
    bool      ok   = false;
    if (node && (end - begin < 2 || end[-1] != '}'))
       YAMLflowFail(node, "expected matching '{' and '}'");
@@ -605,11 +631,12 @@ static bool
 YAMLtreeAppendNode(YAMLnode **cur, const char *key, const char *val, int level,
                    int source_indent)
 {
-   YAMLnode *node = YAMLnodeCreateFlow(key, val, level);
+   YAMLnode *parent = *cur;
+   while (parent->level >= level) parent = parent->parent;
+   YAMLnode *node =
+      YAMLnodeCreateFlow(key, val, level, (bool)!strcmp(parent->key, "include"));
    if (!node) return false;
    node->source_indent = source_indent;
-   YAMLnode *parent    = *cur;
-   while (parent->level >= level) parent = parent->parent;
    hypredrv_YAMLnodeAddChild(parent, node);
    *cur = node;
    YAMLnodeCheckSourceMapping(node);
@@ -806,11 +833,26 @@ hypredrv_YAMLtreeExpandIncludes(YAMLtree *tree, const char *base_dir)
    YAMLnodeFlagMixedContent(tree->root);
 }
 
+/* Include paths are file names: keep their case, drop surrounding quotes of either
+ * kind, and ignore trailing blanks (including the blank left before a comment). */
+static void
+YAMLincludePathNormalize(char *path)
+{
+   hypredrv_TrimTrailingWhitespace(path);
+   YAMLStripQuotes(path, true);
+   hypredrv_TrimTrailingWhitespace(path);
+}
+
 static char *
-YAMLscalarValueCreate(const char *key, const char *val)
+YAMLscalarValueCreate(const char *key, const char *val, bool include_path)
 {
    char *value = hypredrv_StrTrim(strdup(val));
    if (!value) return NULL;
+   if (include_path)
+   {
+      YAMLincludePathNormalize(value);
+      return value;
+   }
    if (!(strstr(key, "name") || strstr(key, "_dir") || !strcmp(key, "output_prefix") ||
          !strcmp(key, "ooc_prefix")))
       hypredrv_StrToLowerCase(value);
@@ -836,7 +878,9 @@ static void
 YAMLoverrideSet(YAMLnode *w, char *const *segs, int nsegs, const char *value)
 {
    bool  leaf = nsegs == 1;
-   char *val  = leaf ? YAMLscalarValueCreate(w->key, value) : strdup("");
+   char *val  = leaf
+                   ? YAMLscalarValueCreate(w->key, value, (bool)!strcmp(w->key, "include"))
+                   : strdup("");
    if (!val)
    {
       hypredrv_AllocationFailure("YAML scalar value");
@@ -950,15 +994,15 @@ hypredrv_YAMLtreeUpdate(int argc, char **argv, YAMLtree *tree)
    }
 }
 
-YAMLnode *
-hypredrv_YAMLnodeCreate(const char *key, const char *val, int level)
+static YAMLnode *
+YAMLnodeCreate(const char *key, const char *val, int level, bool include_path)
 {
    YAMLnode *node = (YAMLnode *)hypredrv_Calloc(1, sizeof(YAMLnode), "node");
    if (!node) return NULL;
    node->level         = level;
    node->source_indent = -1;
    node->key           = hypredrv_StrTrim(strdup(key));
-   node->val           = node->key ? YAMLscalarValueCreate(node->key, val) : NULL;
+   node->val = node->key ? YAMLscalarValueCreate(node->key, val, include_path) : NULL;
    if (!node->val)
    {
       hypredrv_AllocationFailure("Memory allocation failed");
@@ -966,6 +1010,12 @@ hypredrv_YAMLnodeCreate(const char *key, const char *val, int level)
       return NULL;
    }
    return node;
+}
+
+YAMLnode *
+hypredrv_YAMLnodeCreate(const char *key, const char *val, int level)
+{
+   return YAMLnodeCreate(key, val, level, !strcmp(key, "include"));
 }
 
 void

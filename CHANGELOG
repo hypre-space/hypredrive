@@ -28,6 +28,10 @@ Unreleased
 - Building hypredrive-cli no longer downloads datasets, and a failed dataset download warns instead of failing the build (unless HYPREDRV_DATA_REQUIRED=ON, the default under CI)
 - Run the unit tests that need no datasets even when the datasets are missing
 - Fix the indentation of YAML files included from an included file
+- Fix YAML include paths: keep the file name case in sequence includes, and accept
+  quoted paths and trailing blanks or comments on scalar includes
+- Fix CPU model names in the system information, which were shifted by one socket
+  or left blank because /proc/cpuinfo lists "model name" before "physical id"
 
 #====================================
 
