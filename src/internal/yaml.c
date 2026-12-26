@@ -14,11 +14,24 @@
 
 enum
 {
-   MAX_LINE_LENGTH              = 1024,
+   YAML_LINE_INITIAL_CAPACITY   = 1024,
    YAML_INCLUDE_MAX_DEPTH       = 16,
+   YAML_SEQ_MAX_NESTING         = 32,
    YAML_EXPANDED_TEXT_MAX_BYTES = 8 * 1024 * 1024,
    YAML_MAX_OVERRIDE_SEGMENTS   = 64
 };
+
+/* Open compact sequence items ("- key: value"). The keys of such an item start at the
+ * column after "- ", which is not on the base-indent grid unless the base is 2. Each
+ * entry maps raw columns inside the item onto that grid (see YAMLseqNormalize). */
+typedef struct
+{
+   int count;
+   struct
+   {
+      int dash, key, norm; /* raw dash column, raw key column, normalized dash column */
+   } item[YAML_SEQ_MAX_NESTING];
+} YAMLseqStack;
 
 /* One frame per file being read or expanded. Frames live on the C stack and chain to
  * the including file, so depth and cycle checks walk the chain. */
@@ -27,6 +40,7 @@ typedef struct YAMLfile
    const char            *path;
    const struct YAMLfile *up;
    int                    base, prev; /* indentation state while reading the file */
+   YAMLseqStack           seq;
 } YAMLfile;
 
 typedef struct
@@ -113,12 +127,66 @@ YAMLresolvePath(const YAMLreader *rd, const char *dirname, const char *basename)
    return resolved;
 }
 
+/* Drops the line ending and any comment. As in YAML, '#' starts a comment only at the
+ * start of the line or after a space or tab, and never inside a quoted scalar. A quote
+ * opens a scalar only at its start (after a space, a tab, '[', '{', ',' or ':'), so an
+ * apostrophe inside a plain word does not hide a later comment. */
 static void
 YAMLlineStrip(char *line)
 {
    size_t len = strlen(line);
    while (len && strchr("\r\n", line[len - 1])) line[--len] = '\0';
-   line[strcspn(line, "#")] = '\0';
+   char quote = '\0';
+   for (size_t i = 0; i < len; i++)
+   {
+      char c = line[i], prev = i ? line[i - 1] : ' ';
+      if (quote)
+      {
+         if (quote == '"' && c == '\\' && i + 1 < len) i++;
+         else if (quote == '\'' && c == '\'' && i + 1 < len && line[i + 1] == '\'') i++;
+         else if (c == quote) quote = '\0';
+      }
+      else if ((c == '"' || c == '\'') && strchr(" \t[{,:", prev))
+      {
+         quote = c;
+      }
+      else if (c == '#' && strchr(" \t", prev))
+      {
+         line[i] = '\0';
+         return;
+      }
+   }
+}
+
+/* Reads one line of any length into *buf, growing it as needed. Returns 1 for a line,
+ * 0 at end of file, and -1 after reporting an error. */
+static int
+YAMLreadLine(FILE *fp, char **buf, size_t *cap)
+{
+   size_t len = 0;
+   if (!*buf)
+   {
+      *buf = (char *)hypredrv_Malloc(YAML_LINE_INITIAL_CAPACITY, "YAML line buffer");
+      if (!*buf) return -1;
+      *cap = YAML_LINE_INITIAL_CAPACITY;
+   }
+   while (fgets(*buf + len, (int)(*cap - len), fp))
+   {
+      len += strlen(*buf + len);
+      if ((len && (*buf)[len - 1] == '\n') || len + 1 < *cap) return 1;
+      if (*cap >= (size_t)YAML_EXPANDED_TEXT_MAX_BYTES)
+         return YAML_FAIL(-1, ERROR_OUT_OF_BOUNDS, "YAML line exceeds %d bytes limit",
+                          YAML_EXPANDED_TEXT_MAX_BYTES);
+      size_t next_cap = (*cap <= (size_t)YAML_EXPANDED_TEXT_MAX_BYTES / 2)
+                           ? (*cap * 2)
+                           : (size_t)YAML_EXPANDED_TEXT_MAX_BYTES;
+      char  *grown    = (char *)realloc(*buf, next_cap);
+      if (!grown)
+         return YAML_FAIL(-1, ERROR_ALLOCATION, "Failed to allocate YAML line buffer");
+      *buf = grown;
+      *cap = next_cap;
+   }
+   return len > 0;
 }
 
 static void
@@ -144,20 +212,60 @@ YAMLlineIndentWidth(const char *line)
    return (int)pos;
 }
 
+/* Returns the column a line at raw column pos would have if every compact sequence
+ * item put its keys one base step right of its dash, and opens an item when the line
+ * is one. Inside an item, the item's keys map to dash + step and deeper lines keep
+ * their offset from the keys. A deeper line that is not a whole number of steps from
+ * the keys but sits on the absolute grid keeps its raw column, as before compact items
+ * were mapped. Anything else comes back off the grid, so the caller rejects it. */
+static int
+YAMLseqNormalize(YAMLseqStack *st, int step, const char *content, int pos)
+{
+   while (st->count && pos <= st->item[st->count - 1].dash) st->count--;
+   if (step <= 0) return pos;
+   int norm = pos;
+   if (st->count)
+   {
+      int dash = st->item[st->count - 1].dash, key = st->item[st->count - 1].key;
+      int base = st->item[st->count - 1].norm + step, rel = pos - key;
+      if (rel < 0) norm = base - 1;
+      else if (rel % step == 0) norm = base + rel;
+      else if (dash == base - step && pos % step == 0 && pos >= base + step) norm = pos;
+      else norm = base + rel;
+   }
+   if (norm % step == 0 && YAML_IS_SEQ(content) && st->count < YAML_SEQ_MAX_NESTING)
+   {
+      const char *rest = content + 1 + strspn(content + 1, " ");
+      if (*rest && *rest != '{' && strchr(rest, ':'))
+      {
+         st->item[st->count].dash   = pos;
+         st->item[st->count].key    = pos + (int)(rest - content);
+         st->item[st->count++].norm = norm;
+      }
+   }
+   return norm;
+}
+
 static bool
 YAMLindentCheck(YAMLfile *file, int *shared_base, const char *content, int pos)
 {
-   if (pos <= 0) return true;
-   if (file->base == -1)
+   if (pos > 0 && file->base == -1)
    {
       *shared_base = file->base = pos;
       if (pos < 2)
          return YAML_FAIL(false, ERROR_YAML_INVALID_BASE_INDENT,
                           "Base indentation in YAML input must be at least 2 spaces");
    }
+   pos = YAMLseqNormalize(&file->seq, file->base, content, pos);
+   if (pos <= 0) return true;
    if (file->base > 0 && pos % file->base != 0)
       return YAML_FAIL(false, ERROR_YAML_INCONSISTENT_INDENT,
-                       "Inconsistent indentation detected in YAML input!");
+                       "Inconsistent indentation detected in YAML input!%s",
+                       (file->seq.count && file->base != 2)
+                          ? " Keys of a compact sequence item ('- key:') start two "
+                            "columns after the dash; nest their entries in whole "
+                            "indentation steps from there."
+                          : "");
    if (file->prev >= 0 && pos > file->prev &&
        pos - file->prev > file->base * (YAML_IS_SEQ(content) ? 4 : 2))
       return YAML_FAIL(false, ERROR_YAML_INVALID_INDENT_JUMP,
@@ -188,25 +296,29 @@ YAMLtextAppend(YAMLreader *rd, const char *line, size_t pad)
    return true;
 }
 
+/* Appends the lines of a file to rd->text, each shifted right by pad columns. An
+ * include line splices its file in at the include line's own column. */
 static void
 YAMLreadFile(YAMLreader *rd, const YAMLfile *up, const char *dirname,
-             const char *basename, int level)
+             const char *basename, int pad)
 {
    char *path = YAMLresolvePath(rd, dirname, basename);
    if (!path) return;
-   YAMLfile here = {path, up, rd->base_indent, -1};
+   YAMLfile here = {path, up, rd->base_indent, -1, {0}};
    if (YAMLfileEnter(&here, "include"))
    {
-      FILE *fp = fopen(path, "r");
-      char  line[MAX_LINE_LENGTH], *dir = NULL, *base = NULL;
-      bool  discard = false;
+      FILE  *fp   = fopen(path, "r");
+      char  *line = NULL, *dir = NULL, *base = NULL;
+      size_t cap     = 0;
+      bool   discard = false;
+      int    got     = 0;
       if (!fp)
       {
          hypredrv_ErrorCodeSet(ERROR_FILE_NOT_FOUND);
          hypredrv_ErrorMsgAddInvalidFilename(path);
       }
       hypredrv_SplitFilename(path, &dir, &base);
-      while (fp && fgets(line, sizeof(line), fp))
+      while (fp && (got = YAMLreadLine(fp, &line, &cap)) > 0)
       {
          YAMLlineStrip(line);
          /* Blank and comment-only lines carry no indentation, whatever their spaces */
@@ -221,25 +333,25 @@ YAMLreadFile(YAMLreader *rd, const YAMLfile *up, const char *dirname,
          if (!YAML_IS_SEQ(content) && !strchr(content, ':')) continue;
          const char *inc =
             strncmp(content, "include:", 8) ? "" : content + 8 + strspn(content + 8, " ");
-         int step = here.base > 0 ? here.base : 1;
          if (*inc)
          {
-            YAMLreadFile(rd, &here, dir, inc, pos / step);
+            YAMLreadFile(rd, &here, dir, inc, pad + pos);
             if (hypredrv_ErrorCodeActive()) break;
          }
-         else if (!YAMLtextAppend(rd, line, (size_t)step * (size_t)level))
+         else if (!YAMLtextAppend(rd, line, (size_t)pad))
          {
             discard = true;
             break;
          }
       }
-      if (discard)
+      if (discard || got < 0)
       {
          free(rd->text);
          rd->text = NULL;
          rd->len  = 0;
       }
       if (fp) fclose(fp);
+      free(line);
       free(base);
       free(dir);
    }
@@ -250,11 +362,12 @@ void
 hypredrv_YAMLtextRead(const char *dirname, const char *basename, int level,
                       int *base_indent_ptr, size_t *length_ptr, char **text_ptr)
 {
-   YAMLreader rd = {.text        = *text_ptr,
-                    .len         = *length_ptr,
-                    .cap         = *length_ptr + 1,
-                    .base_indent = *base_indent_ptr};
-   if (YAMLreaderRoot(&rd, dirname)) YAMLreadFile(&rd, NULL, dirname, basename, level);
+   YAMLreader rd  = {.text        = *text_ptr,
+                     .len         = *length_ptr,
+                     .cap         = *length_ptr + 1,
+                     .base_indent = *base_indent_ptr};
+   int        pad = level > 0 ? level * (rd.base_indent > 0 ? rd.base_indent : 2) : 0;
+   if (YAMLreaderRoot(&rd, dirname)) YAMLreadFile(&rd, NULL, dirname, basename, pad);
    *base_indent_ptr = rd.base_indent;
    *length_ptr      = rd.len;
    *text_ptr        = rd.text;
@@ -504,9 +617,10 @@ YAMLtreeAppendNode(YAMLnode **cur, const char *key, const char *val, int level,
 }
 
 static bool
-YAMLtreeAppendLine(char *content, int indent, int step, YAMLnode **cur)
+YAMLtreeAppendLine(char *content, int indent, int step, YAMLseqStack *seq, YAMLnode **cur)
 {
-   int level = indent / step;
+   int norm  = YAMLseqNormalize(seq, step, content, indent);
+   int level = norm / step;
    if (level > (*cur)->level && (*cur)->val[0])
    {
       (*cur)->valid = YAML_NODE_UNEXPECTED_VAL;
@@ -521,7 +635,8 @@ YAMLtreeAppendLine(char *content, int indent, int step, YAMLnode **cur)
       char *sep  = (*rest == '{') ? NULL : strchr(rest, ':');
       ok         = YAMLtreeAppendNode(cur, "-", sep ? "" : rest, level, indent);
       if (ok && sep)
-         ok = YAMLtreeAppendNode(cur, rest, YAMLsplitAt(sep), level + 1, indent + 2);
+         ok = YAMLtreeAppendNode(cur, rest, YAMLsplitAt(sep), level + 1,
+                                 indent + (int)(rest - content));
    }
    else
    {
@@ -530,7 +645,7 @@ YAMLtreeAppendLine(char *content, int indent, int step, YAMLnode **cur)
       ok = YAMLtreeAppendNode(cur, content, sep ? YAMLsplitAt(sep) : "", level, indent);
    }
    if (!ok) return false;
-   if (indent % step != 0) (*cur)->valid = YAML_NODE_INVALID_INDENT;
+   if (norm % step != 0) (*cur)->valid = YAML_NODE_INVALID_INDENT;
    if (no_colon) (*cur)->valid = YAML_NODE_INVALID_DIVISOR;
    return true;
 }
@@ -550,8 +665,9 @@ hypredrv_YAMLtreeBuild(int base_indent, const char *text, YAMLtree **tree_ptr)
       free(copy);
       return;
    }
-   YAMLnode *parent = tree->root;
-   char     *save   = NULL;
+   YAMLnode    *parent = tree->root;
+   char        *save   = NULL;
+   YAMLseqStack seq    = {0};
    for (char *line = strtok_r(copy, "\n", &save); line;
         line       = strtok_r(NULL, "\n", &save))
    {
@@ -568,7 +684,7 @@ hypredrv_YAMLtreeBuild(int base_indent, const char *text, YAMLtree **tree_ptr)
          return;
       }
       if (!YAMLtreeAppendLine(line + indent, indent, base_indent > 0 ? base_indent : 2,
-                              &parent))
+                              &seq, &parent))
          break;
    }
    free(copy);

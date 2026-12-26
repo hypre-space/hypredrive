@@ -856,6 +856,78 @@ FileNotFound(const char *filename)
    return ERROR_FILE_NOT_FOUND;
 }
 
+/* hypre's IJ text readers (HYPRE_IJMatrixRead, HYPRE_IJMatrixReadMM, HYPRE_IJVectorRead,
+ * HYPRE_IJVectorReadBinary) format "<name>.<rank>[.bin]" into a 255-byte stack buffer
+ * without a bounds check, so a longer name overflows it and crashes the process. The
+ * margin covers a rank suffix of up to ten digits and the ".bin" extension. */
+enum
+{
+   HYPRE_READER_NAME_BUFFER = 255,
+   HYPRE_READER_NAME_MARGIN = 16
+};
+
+static bool
+HypreReaderNameFits(const char *filename)
+{
+   size_t len = strlen(filename);
+   if (len + HYPRE_READER_NAME_MARGIN < (size_t)HYPRE_READER_NAME_BUFFER) return true;
+   hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                      "File name is %zu characters long; hypre's file readers accept at "
+                      "most %d (use a shorter path or binary input): '%s'",
+                      len, HYPRE_READER_NAME_BUFFER - HYPRE_READER_NAME_MARGIN - 1,
+                      filename);
+   return false;
+}
+
+/* hypre's readers report failures only through its global error flag. A flag left over
+ * from an earlier call would be taken for a failure of the next read, so clear it before
+ * reading. hypredrive consumes the flags it cares about where they are raised. */
+static void
+HypreReadBegin(void)
+{
+   if (HYPRE_GetError()) HYPRE_ClearAllErrors();
+}
+
+/* Reports a read of an existing file that hypre flagged or that produced no object. */
+static uint32_t
+HypreReadCheck(const char *what, const char *filename, bool have_object)
+{
+   HYPRE_Int code = HYPRE_GetError();
+   if (!code && have_object) return ERROR_NONE;
+   char msg[HYPRE_MAX_MSG_LEN];
+   if (code) HYPRE_DescribeError(code, msg);
+   else snprintf(msg, sizeof(msg), "no %s was created", what);
+   for (size_t n = strlen(msg); n > 0 && isspace((unsigned char)msg[n - 1]); n--)
+      msg[n - 1] = '\0';
+   HYPRE_ClearAllErrors();
+   return hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY,
+                             "Failed to read %s file '%s': %s", what, filename, msg);
+}
+
+/* hypre's IJ text readers do not check the header line of a part file: with a malformed
+ * header they create an object from uninitialized bounds and can crash. Check the first
+ * line of this rank's part first. A part that cannot be opened is left to the caller. */
+static bool
+IJTextHeaderValid(const char *what, const char *filename, int rank, int count)
+{
+   char part[MAX_FILENAME_LENGTH + 32];
+   snprintf(part, sizeof(part), "%s.%05d", filename, rank);
+   FILE *fp = fopen(part, "r");
+   if (!fp) return true;
+   char      line[256] = {0};
+   long long b[4]      = {0, 0, 0, 0};
+   int       got = fgets(line, sizeof(line), fp)
+                      ? sscanf(line, "%lld %lld %lld %lld", &b[0], &b[1], &b[2], &b[3])
+                      : 0;
+   fclose(fp);
+   if (got >= count) return true;
+   hypredrv_ErrorFail(ERROR_FILE_UNEXPECTED_ENTRY,
+                      "Failed to read %s file '%s': the first line must hold %d integer "
+                      "bounds",
+                      what, part, count);
+   return false;
+}
+
 static bool
 DataFilenameResolve(const LS_args *args, int ls_id, const char *filename,
                     const char *basename, char *resolved, size_t resolved_size,
@@ -968,8 +1040,9 @@ IJVectorReadFromFile(MPI_Comm comm, const char *filename, HYPRE_MemoryLocation m
    int       binary = hypredrv_CheckBinaryDataExists(filename);
    int       nparts = hypredrv_CountNumberOfPartitions(filename);
    const int req[2] = {binary, nparts};
-   int       nprocs = 1;
+   int       nprocs = 1, rank = 0;
    MPI_Comm_size(comm, &nprocs);
+   MPI_Comm_rank(comm, &rank);
    if (!hypredrv_CommIntsAgree(comm, req, 2))
       return hypredrv_ErrorFail(
          ERROR_INVALID_VAL,
@@ -980,17 +1053,41 @@ IJVectorReadFromFile(MPI_Comm comm, const char *filename, HYPRE_MemoryLocation m
          "ASCII input '%s' has %d part(s) but runs on %d MPI rank(s); use matching "
          "ranks or binary input",
          filename, nparts, nprocs);
-   if (binary && nparts >= nprocs)
+   bool use_multipart = (bool)(binary && nparts >= nprocs);
+   bool use_hypre_bin = false;
+#if HYPRE_CHECK_MIN_VERSION(23000, 0)
+   use_hypre_bin = (bool)(binary && !use_multipart);
+#endif
+   if (!use_multipart)
+   {
+      if (HypreReaderNameFits(filename))
+      {
+         char part[MAX_FILENAME_LENGTH + 32];
+         snprintf(part, sizeof(part), "%s.%05d%s", filename, rank,
+                  use_hypre_bin ? ".bin" : "");
+         FILE *fp = fopen(part, "r");
+         if (!fp) FileNotFound(filename);
+         else
+         {
+            fclose(fp);
+            if (!binary) IJTextHeaderValid("vector", filename, rank, 2);
+         }
+      }
+   }
+   if (hypredrv_DistributedErrorStateSync(comm)) return hypredrv_ErrorCodeGet();
+   HypreReadBegin();
+   if (use_multipart)
       hypredrv_IJVectorReadMultipartBinary(filename, comm, (uint64_t)nparts, memloc,
                                            vector_ptr);
 #if HYPRE_CHECK_MIN_VERSION(23000, 0)
-   else if (binary) HYPRE_IJVectorReadBinary(filename, comm, HYPRE_PARCSR, vector_ptr);
+   else if (use_hypre_bin)
+      HYPRE_IJVectorReadBinary(filename, comm, HYPRE_PARCSR, vector_ptr);
 #endif
    else HYPRE_IJVectorRead(filename, comm, HYPRE_PARCSR, vector_ptr);
 
-   uint32_t status = hypredrv_ErrorCodeGet();
-   if (!*vector_ptr || HYPRE_GetError()) status |= FileNotFound(filename);
-   return LS_SYNC(comm, status);
+   if (!hypredrv_ErrorCodeActive())
+      HypreReadCheck("vector", filename, *vector_ptr != NULL);
+   return LS_SYNC(comm, hypredrv_ErrorCodeGet());
 }
 
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
@@ -1000,13 +1097,10 @@ MatrixMarketReadSerialCSR(const char *filename, HYPRE_BigInt dims[2],
                           HYPRE_Complex **vals)
 {
    HYPRE_IJMatrix ij_A = NULL;
-   uint32_t       code = ERROR_NONE;
-   if (HYPRE_IJMatrixReadMM(filename, MPI_COMM_SELF, HYPRE_PARCSR, &ij_A) ||
-       HYPRE_GetError())
-   {
-      code = FileNotFound(filename);
-      goto done;
-   }
+   HypreReadBegin();
+   HYPRE_IJMatrixReadMM(filename, MPI_COMM_SELF, HYPRE_PARCSR, &ij_A);
+   uint32_t code = HypreReadCheck("matrix", filename, ij_A != NULL);
+   if (code) goto done;
    HYPRE_ParCSRMatrix par_A    = hypredrv_IJMatrixParCSR(ij_A);
    HYPRE_BigInt       num_rows = 0, num_cols = 0;
    if (!par_A || HYPRE_ParCSRMatrixGetDims(par_A, &num_rows, &num_cols) ||
@@ -1195,26 +1289,47 @@ IJMatrixReadFromFile(MPI_Comm comm, const LS_args *args, const char *filename,
          "Matrix input format and partition count must agree across ranks");
       return;
    }
-   bool readable = MatrixInputReadable(fmt, filename, rank, nparts, nprocs);
-   if (!readable) FileNotFound(filename);
+#if !HYPRE_CHECK_MIN_VERSION(22600, 0)
+   if (args->type == 3)
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                         "Matrix Market input (type: mtx) needs hypre >= 2.26.0: '%s'",
+                         filename);
+   else
+#endif
+      if (fmt == MATRIX_INPUT_BINARY || HypreReaderNameFits(filename))
+   {
+      if (!MatrixInputReadable(fmt, filename, rank, nparts, nprocs))
+         FileNotFound(filename);
+      else if (fmt == MATRIX_INPUT_ASCII) IJTextHeaderValid("matrix", filename, rank, 4);
+   }
    if (hypredrv_DistributedErrorStateSync(comm)) return;
    HYPRE_MemoryLocation location =
       (args->exec_policy) ? HYPRE_MEMORY_DEVICE : HYPRE_MEMORY_HOST;
+   /* The file exists on every rank (checked above), so a failure from here on is a
+    * read error, reported with hypre's description rather than as a missing file. */
+   HypreReadBegin();
    if (fmt == MATRIX_INPUT_BINARY)
+   {
       hypredrv_IJMatrixReadMultipartBinary(filename, comm, (uint64_t)nparts, location,
                                            matrix_ptr);
+   }
 #if HYPRE_CHECK_MIN_VERSION(22600, 0)
    else if (fmt == MATRIX_INPUT_MARKET && nprocs > 1)
-      MatrixMarketReadDistributed(comm, location, filename, matrix_ptr);
-   else if (fmt == MATRIX_INPUT_MARKET)
-      HYPRE_IJMatrixReadMM(filename, comm, HYPRE_PARCSR, matrix_ptr);
-#endif
-   else HYPRE_IJMatrixRead(filename, comm, HYPRE_PARCSR, matrix_ptr);
-   if (HYPRE_GetError() || !*matrix_ptr)
    {
-      FileNotFound(filename);
-      return;
+      if (MatrixMarketReadDistributed(comm, location, filename, matrix_ptr)) return;
    }
+   else if (fmt == MATRIX_INPUT_MARKET)
+   {
+      HYPRE_IJMatrixReadMM(filename, comm, HYPRE_PARCSR, matrix_ptr);
+   }
+#endif
+   else
+   {
+      HYPRE_IJMatrixRead(filename, comm, HYPRE_PARCSR, matrix_ptr);
+   }
+   if (hypredrv_ErrorCodeActive() ||
+       HypreReadCheck("matrix", filename, *matrix_ptr != NULL))
+      return;
 #if HYPREDRV_HAVE_MEMORY_APIS
    if (args->exec_policy) hypredrv_IJMatrixMigrate(*matrix_ptr, HYPRE_MEMORY_DEVICE);
 #endif

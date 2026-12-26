@@ -6,9 +6,31 @@
  ******************************************************************************/
 
 #include "internal/structured.h"
+#include <stddef.h>
 #include "HYPRE_sstruct_ls.h"
 #include "HYPRE_struct_ls.h"
 #include "internal/error.h"
+
+/* `pfmg.<field>` reads the shared leading fields of any method's arguments (see
+ * structured.h): keep every struct's layout in step with PFMG_args. */
+#define STRUCTURED_HEAD_CHECK(_s)                                                       \
+   _Static_assert(offsetof(_s, max_iter) == offsetof(PFMG_args, max_iter) &&            \
+                     offsetof(_s, relative_tol) == offsetof(PFMG_args, relative_tol) && \
+                     offsetof(_s, print_level) == offsetof(PFMG_args, print_level) &&   \
+                     offsetof(_s, logging) == offsetof(PFMG_args, logging),             \
+                  "structured leading fields")
+#define STRUCTURED_REL_CHANGE_CHECK(_s)                                        \
+   _Static_assert(offsetof(_s, rel_change) == offsetof(PFMG_args, rel_change), \
+                  "structured rel_change")
+STRUCTURED_HEAD_CHECK(SMG_args);
+STRUCTURED_HEAD_CHECK(SysPFMG_args);
+STRUCTURED_HEAD_CHECK(Split_args);
+STRUCTURED_HEAD_CHECK(SSAMG_args);
+STRUCTURED_REL_CHANGE_CHECK(SMG_args);
+STRUCTURED_REL_CHANGE_CHECK(SysPFMG_args);
+STRUCTURED_REL_CHANGE_CHECK(SSAMG_args);
+#undef STRUCTURED_HEAD_CHECK
+#undef STRUCTURED_REL_CHANGE_CHECK
 
 /* Schemas. Defaults are a standalone solver's and otherwise hypre's own. */
 FIELD_MAP(k_pfmg_relax, {"jacobi", 0}, {"weighted-jacobi", 1}, {"rb-gs", 2},

@@ -773,20 +773,19 @@ hypredrv_InputArgsParseWithObjectName(MPI_Comm comm, bool lib_mode, int argc, ch
 }
 
 /* Attached objects fix the interface: a change is rejected before any state goes. */
-static bool
-InterfaceChangeRejected(const hypredrv_t *hypredrv, const input_args *replacement)
+static void
+CheckInterfaceChange(const hypredrv_t *hypredrv, const input_args *replacement)
 {
    hypredrv_Interface next = (hypredrv_Interface)replacement->ls.iface;
    if (next == hypredrv->iface ||
        !(hypredrv_ObjectHasAttachments(hypredrv) || hypredrv->solver || hypredrv->precon))
-      return false;
+      return;
    hypredrv_ErrorFail(ERROR_INVALID_VAL,
                       "linear_system.interface cannot change from '%s' to '%s' while "
                       "matrices, vectors or solvers are attached; detach them or use a "
                       "new HYPREDRV object",
                       hypredrv_InterfaceName(hypredrv->iface),
                       hypredrv_InterfaceName(next));
-   return true;
 }
 
 /* Null-space modes are IJ vectors: the other interfaces can neither use nor clear them.
@@ -815,8 +814,11 @@ hypredrv_InputArgsParseObject(hypredrv_t *hypredrv, int argc, char **argv)
    InputArgsParse(hypredrv->comm, hypredrv->lib_mode, hypredrv->iface, argc, argv,
                   &replacement,
                   hypredrv_ResolveLogObjectName(hypredrv, log_name, sizeof(log_name)));
-   if (hypredrv_ErrorCodeGet() || InterfaceChangeRejected(hypredrv, replacement))
-      goto cleanup;
+   if (hypredrv_ErrorCodeGet()) goto cleanup;
+   /* The check reads rank-local attachments: agree on the outcome before the
+    * collective steps below, so no rank goes on while another stops. */
+   CheckInterfaceChange(hypredrv, replacement);
+   if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) goto cleanup;
    bool needs_ts =
       (bool)(replacement->general.statistics > 0 ||
              (replacement->precon_reuse.enabled &&

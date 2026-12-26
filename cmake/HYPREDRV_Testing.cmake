@@ -1677,6 +1677,49 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
         )
         set_tests_properties(hypredrive_cli_error_aborts PROPERTIES
             PASS_REGULAR_EXPRESSION "HYPREDRIVE Failure!!!.*Invalid filename")
+
+        # A '#' inside a quoted value is part of the value, not the start of a comment.
+        set(_cli_hash_matrix "${CMAKE_CURRENT_BINARY_DIR}/cli-smoke#hash.A")
+        set(_cli_hash_config "${CMAKE_CURRENT_BINARY_DIR}/cli-smoke-hash.yml")
+        file(CONFIGURE OUTPUT "${_cli_hash_matrix}.00000" CONTENT "0 0 0 0\n0 0 2.0\n")
+        file(CONFIGURE OUTPUT "${_cli_hash_config}" CONTENT
+            "linear_system:\n  matrix_filename: \"@_cli_hash_matrix@\" # comment\n  rhs_mode: ones\nsolver: pcg\npreconditioner: jacobi\n" @ONLY)
+        add_executable_test(hypredrive_cli_hash_in_quoted_path hypredrive-cli 1
+            ARGS "${_cli_hash_config}"
+            REQUIRE_CONTAINS "HYPRE execution policy:"
+        )
+
+        # File names that would overflow hypre's fixed-size reader buffers are rejected
+        # with a clear message instead of crashing inside hypre.
+        string(REPEAT "d" 300 _cli_long_name)
+        add_executable_test(hypredrive_cli_rejects_long_filename hypredrive-cli 1
+            ARGS "${_cli_config}" "--args" "--linear_system:matrix_filename"
+                 "${_cli_long_name}"
+            FAIL_REGULAR_EXPRESSION "^$"
+        )
+        set_tests_properties(hypredrive_cli_rejects_long_filename PROPERTIES
+            PASS_REGULAR_EXPRESSION "hypre's file readers accept at most")
+
+        # A matrix file that exists but cannot be parsed is reported as a read
+        # failure, not as a missing file.
+        set(_cli_bad_matrix "${CMAKE_CURRENT_BINARY_DIR}/cli-smoke-bad.A")
+        file(CONFIGURE OUTPUT "${_cli_bad_matrix}.00000" CONTENT "not a matrix\n")
+        add_executable_test(hypredrive_cli_rejects_unreadable_matrix hypredrive-cli 1
+            ARGS "${_cli_config}" "--args" "--linear_system:matrix_filename"
+                 "${_cli_bad_matrix}"
+            FAIL_REGULAR_EXPRESSION "^$"
+        )
+        set_tests_properties(hypredrive_cli_rejects_unreadable_matrix PROPERTIES
+            PASS_REGULAR_EXPRESSION "Failed to read matrix file")
+        set(_cli_bad_rhs "${CMAKE_CURRENT_BINARY_DIR}/cli-smoke-bad.b")
+        file(CONFIGURE OUTPUT "${_cli_bad_rhs}.00000" CONTENT "not a vector\n")
+        add_executable_test(hypredrive_cli_rejects_unreadable_rhs hypredrive-cli 1
+            ARGS "${_cli_config}" "--args" "--linear_system:rhs_mode" "file"
+                 "--linear_system:rhs_filename" "${_cli_bad_rhs}"
+            FAIL_REGULAR_EXPRESSION "^$"
+        )
+        set_tests_properties(hypredrive_cli_rejects_unreadable_rhs PROPERTIES
+            PASS_REGULAR_EXPRESSION "Failed to read vector file")
     else()
         message(STATUS "Skipping hypredrive integration tests (requires hypre >= 2.19.0).")
     endif()

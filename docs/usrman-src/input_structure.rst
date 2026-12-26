@@ -148,7 +148,11 @@ caller may instead attach the matrix and vectors programmatically.
   sources and use ``HYPREDRV_LinearSystemSetMatrix`` or
   ``HYPREDRV_LinearSystemSetMatrixFromCSR``.
   For MPI runs, a Matrix Market file is read on rank zero and split into contiguous
-  row blocks. The matrix must be square and have at least one row per rank.
+  row blocks. The matrix must be square and have at least one row per rank. Rank zero
+  holds the whole matrix while it splits it, and the row and nonzero counts are limited
+  to ``INT_MAX``, so this path does not scale to large matrices or many ranks; use the
+  partitioned ``ij`` text or binary formats for large runs. Matrix Market input needs
+  hypre 2.26.0 or later.
 
 - ``precmat_filename`` - Filename of the matrix that hypredrive uses to compute the
   preconditioner. ``precmat_basename`` and ``precmat_sequence_filename`` are alternative

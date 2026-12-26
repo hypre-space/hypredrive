@@ -204,8 +204,18 @@ fuzz_require_startup_assets(void)
 {
    if (g_runtime_mode == FUZZ_MODE_SOLVE)
    {
-      TEST_REQUIRE_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A.00000");
-      TEST_REQUIRE_FILE(HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.b.00000");
+      static const char *const required[] = {
+         HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.A.00000",
+         HYPREDRIVE_SOURCE_DIR "/data/ps3d10pt7/np1/IJ.out.b.00000",
+      };
+      for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++)
+      {
+         if (access(required[i], F_OK) != 0)
+         {
+            fprintf(stderr, "SKIP: missing data file: %s\n", required[i]);
+            exit(77);
+         }
+      }
    }
 }
 

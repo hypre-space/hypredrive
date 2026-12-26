@@ -286,13 +286,39 @@ hypredrv_TestHypreInit(void)
       test_func(); \
    } while (0)
 
-#define TEST_REQUIRE_FILE(path) \
-   do { \
-      if (access((path), F_OK) != 0) { \
-         fprintf(stderr, "SKIP: missing data file: %s\n", (path)); \
-         exit(77); \
-      } \
+/* Number of sub-tests skipped for missing data files in this test program. */
+static inline int *
+test_skip_count(void)
+{
+   static int count = 0;
+   return &count;
+}
+
+static inline bool
+test_has_file(const char *path, const char *func)
+{
+   if (access(path, F_OK) == 0) return true;
+   fprintf(stderr, "SKIP: missing data file: %s (in %s)\n", path, func);
+   (*test_skip_count())++;
+   return false;
+}
+
+/* Returns false and records a skip when a data file is missing, so a sub-test can skip
+ * only the data-dependent block and still run dataset-free checks in the same function.
+ */
+#define TEST_HAS_FILE(path) test_has_file((path), __func__)
+
+/* Skips the rest of the calling (void) sub-test when a data file is missing, so the
+ * sub-tests that need no data still run. End main with TEST_EXIT_STATUS(). */
+#define TEST_REQUIRE_FILE(path)         \
+   do                                   \
+   {                                    \
+      if (!TEST_HAS_FILE(path)) return; \
    } while (0)
+
+/* 77 (reported by CTest as Skipped) when any sub-test was skipped, so a run without
+ * the datasets never shows as a full pass; 0 otherwise. */
+#define TEST_EXIT_STATUS() (*test_skip_count() ? 77 : 0)
 
 /* Passing zero as next_ls_id reports history age without advancing the
  * adaptive bad-decision streak. */

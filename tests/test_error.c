@@ -58,6 +58,14 @@ capture_error_output(void (*print_fn)(void), char *buffer, size_t buf_len)
    fclose(tmp);
 }
 
+static uint32_t g_consume_status;
+
+static void
+consume_hypre_errors(void)
+{
+   g_consume_status = hypredrv_HypreConsumeErrors(MPI_COMM_WORLD);
+}
+
 static void
 test_checked_allocation(void)
 {
@@ -117,10 +125,21 @@ test_ErrorCode_operations_and_hypre_consume(void)
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_EQ(HYPRE_GetError(), 0);
 
+   /* A bare argument flag is not fatal but is reported, not silently cleared */
    hypre_error(HYPRE_ERROR_ARG);
-   ASSERT_EQ(hypredrv_HypreConsumeErrors(MPI_COMM_WORLD), ERROR_NONE);
+   capture_error_output(consume_hypre_errors, buffer, sizeof(buffer));
+   ASSERT_EQ(g_consume_status, ERROR_NONE);
    ASSERT_FALSE(hypredrv_ErrorCodeActive());
    ASSERT_EQ(HYPRE_GetError(), 0);
+   ASSERT_NOT_NULL(strstr(buffer, "WARNING: HYPRE reported an argument error"));
+
+   /* An argument flag that names the argument is a hard error */
+   hypre_error_in_arg(3);
+   capture_error_output(consume_hypre_errors, buffer, sizeof(buffer));
+   ASSERT_EQ(g_consume_status, ERROR_HYPRE_INTERNAL);
+   ASSERT_TRUE(hypredrv_ErrorCodeGet() & ERROR_HYPRE_INTERNAL);
+   ASSERT_EQ(HYPRE_GetError(), 0);
+   hypredrv_ErrorStateReset();
 
    hypre_error(HYPRE_ERROR_GENERIC | HYPRE_ERROR_ARG);
    ASSERT_EQ(hypredrv_HypreConsumeErrors(MPI_COMM_WORLD), ERROR_HYPRE_INTERNAL);

@@ -21,6 +21,13 @@ Unreleased
 - Fix the jacobi preconditioner crash on GPUs (#284)
 - Reject option lists under a solver method instead of ignoring them (#284)
 - Add a runtime precision option to the HYPRE-backed preconditioners (requires HYPRE 3.2.0 or newer built with mixed precision) (#286)
+- Fix YAML input: keep '#' inside quoted values, read lines of any length, and accept compact sequence items ("- key:") with 4-space indentation
+- Reject file names longer than hypre's text readers or writers accept instead of crashing inside hypre
+- Report unreadable matrix and vector files as read errors with hypre's description, check their header line before hypre reads them (a malformed header could crash), and warn on hypre argument errors instead of dropping them silently
+- Fail with a clear message when Matrix Market input is used with hypre older than 2.26, and agree across ranks before rejecting an interface change
+- Building hypredrive-cli no longer downloads datasets, and a failed dataset download warns instead of failing the build (unless HYPREDRV_DATA_REQUIRED=ON, the default under CI)
+- Run the unit tests that need no datasets even when the datasets are missing
+- Fix the indentation of YAML files included from an included file
 
 #====================================
 
