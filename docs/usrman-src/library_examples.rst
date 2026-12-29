@@ -2541,8 +2541,17 @@ built-in default solver and an MGR-PCD variant (rows labelled ``q1q1-pcd`` and
 ``fgmres-mgr-pcd-q2q1.yml`` configurations; for Q2-Q1 the SPD pressure Laplacian is solved
 with PCG preconditioned by AMG and the pressure mass matrix with a few Jacobi-PCG
 iterations. The velocity AMG uses an ILU smoother because the unstabilized Q2 momentum
-block makes Gauss-Seidel diverge at high Reynolds numbers. The
-sweep is configurable through environment overrides
+block makes Gauss-Seidel diverge at high Reynolds numbers.
+
+At high Reynolds numbers with large time steps, the augmented Lagrangian option
+``-al 0.1`` with ``fgmres-mgr-al-q2q1.yml`` takes far fewer outer iterations than PCD in
+2D Q2-Q1 runs: about 10 to 15, nearly independent of the mesh. Each one is more
+expensive, because inner GMRES iterations solve with the velocity block, so PCD can still
+be faster where it converges well. The option adds a grad-div term to the momentum
+equations, which changes the discrete solution slightly; the difference vanishes with
+mesh refinement.
+
+The sweep is configurable through environment overrides
 (``N``, ``TF``, ``RE_LIST``, ``CFL_LIST``, ``PGRID``, ``MPI_RANKS``, ``EXEC``):
 
 .. code-block:: bash

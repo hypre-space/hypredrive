@@ -137,6 +137,24 @@ if(HYPREDRV_ENABLE_TESTING)
                      -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-q2q1.yml
                 RUN_SERIAL FIXED_SIZE
             )
+            # The augmented Lagrangian solver takes about 10 iterations for each solve
+            add_executable_test(lidcavity_test_mgr_al_q2q1_re1000_1proc lidcavity 1
+                ARGS -v 1 -disc q2q1 -Re 1000 -n 17 17 -dt 3.125 -tf 3.125 -al 0.1
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-al-q2q1.yml
+                RUN_SERIAL FIXED_SIZE
+            )
+            add_executable_test(lidcavity_test_mgr_al_q2q1_re1000_4proc lidcavity 4
+                ARGS -v 1 -disc q2q1 -Re 1000 -n 17 17 -P 2 2 -dt 3.125 -tf 3.125 -al 0.1
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-al-q2q1.yml
+                FIXED_SIZE
+            )
+            foreach(_al_test IN ITEMS lidcavity_test_mgr_al_q2q1_re1000_1proc
+                    lidcavity_test_mgr_al_q2q1_re1000_4proc)
+                if(TEST ${_al_test})
+                    set_property(TEST ${_al_test} APPEND PROPERTY
+                        FAIL_REGULAR_EXPRESSION "Lin:[ \t]*([2-9][0-9]|[0-9][0-9][0-9])")
+                endif()
+            endforeach()
             add_executable_test(lidcavity_test_mgr_pcd_3d_1proc lidcavity 1
                 ARGS --dim 3 -n 6 6 6 -dt 0.1 -tf 0.1 -pcd
                      -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-3d.yml
