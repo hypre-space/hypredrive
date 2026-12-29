@@ -2539,8 +2539,9 @@ the discretizations), and wall times. For each discretization the table reports 
 built-in default solver and an MGR-PCD variant (rows labelled ``q1q1-pcd`` and
 ``q2q1-pcd``), enabled with the ``-pcd`` option and the ``fgmres-mgr-pcd.yml`` /
 ``fgmres-mgr-pcd-q2q1.yml`` configurations; for Q2-Q1 the SPD pressure Laplacian is solved
-with PCG preconditioned by AMG, and the velocity AMG uses an ILU smoother because the
-unstabilized Q2 momentum block makes Gauss-Seidel diverge at high Reynolds numbers. The
+with PCG preconditioned by AMG and the pressure mass matrix with a few Jacobi-PCG
+iterations. The velocity AMG uses an ILU smoother because the unstabilized Q2 momentum
+block makes Gauss-Seidel diverge at high Reynolds numbers. The
 sweep is configurable through environment overrides
 (``N``, ``TF``, ``RE_LIST``, ``CFL_LIST``, ``PGRID``, ``MPI_RANKS``, ``EXEC``):
 
@@ -2842,9 +2843,9 @@ the ``examples/src/C_lidcavity/`` directory and are listed below:
   solver (``fgmres-mgr-pcd.yml``); requires running the driver with the
   ``-pcd`` option so that the pressure operators :math:`M_p`, :math:`A_p`, and
   :math:`F_p` are assembled and passed via
-  ``HYPREDRV_LinearSystemSetPCDOperators``. :math:`F_p` is discretized with
-  SUPG (streamline diffusion) stabilization by default (``-pcd-galerkin``
-  selects the unstabilized variant). PCD needs the fewest FGMRES iterations
+  ``HYPREDRV_LinearSystemSetPCDOperators``. By default, :math:`F_p` has the
+  SUPG (streamline diffusion) term, except with 2D Q2-Q1
+  (``-pcd-supg`` and ``-pcd-galerkin`` select a variant). PCD needs the fewest FGMRES iterations
   at large CFL numbers.
 
 All configurations use flexible GMRES (FGMRES) with a relative tolerance of
@@ -3026,7 +3027,9 @@ time stepping, partitioning, and visualization.
                          (gamma >= 0; 0 turns it off)
      -pcd              : Build PCD pressure operators (Mp, Ap, Fp) for
                             MGR's 'pcd' coarsest-level solver. Fp uses
-                            SUPG (streamline diffusion) stabilization
+                            SUPG (streamline diffusion) stabilization,
+                            except with 2D q2q1
+     -pcd-supg         : Like -pcd, with SUPG in Fp
      -pcd-galerkin     : Like -pcd, with plain Galerkin Fp (no SUPG)
      -ls               : Enable the Newton line search
      -br <n>           : Batch rows for matrix assembly (128)

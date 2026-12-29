@@ -2105,6 +2105,7 @@ foreach(_hypredrv_api_dir IN LISTS _hypredrv_custom_api_includes)
             # PCD branches before the merge used an unsigned, additive correction.
             if(_hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetOperators" AND
                _hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetApSolver" AND
+               _hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetMpSolver" AND
                _hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetApplyOrder" AND
                _hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetMassInvType" AND
                _hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetSchurSign")

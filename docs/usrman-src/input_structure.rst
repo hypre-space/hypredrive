@@ -2484,6 +2484,23 @@ preconditioner:
   A nested Krylov block (``pcg``, ``gmres``, ``fgmres``, or ``bicgstab``)
   can replace the ``amg`` block.
 
+  ``mass_inv_type`` scales by a diagonal. ``mass_solver`` applies a nested solver
+  to :math:`M_p` instead and overrides ``mass_inv_type``. A few
+  Jacobi-preconditioned PCG iterations are enough for a mass matrix. Use a flexible
+  outer solver such as ``fgmres`` with it. Which one is better depends on the
+  discretization: in the ``lidcavity`` example, the solver takes fewer outer
+  iterations with Q2-Q1, but about twice as many as ``lumped`` with stabilized Q1-Q1.
+
+  .. code-block:: yaml
+
+      coarsest_level:
+        pcd:
+          mass_solver:
+            pcg:
+              max_iter: 5
+              relative_tol: 0.0
+              preconditioner: jacobi
+
   .. code-block:: yaml
 
       coarsest_level:

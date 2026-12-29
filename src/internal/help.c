@@ -111,6 +111,8 @@ static const struct
    {"pcd", "apply_order", "Apply the pressure Laplacian inverse first (0) or last (1)"},
    {"pcd", "mass_inv_type",
     "Mass inverse from the row sums (lumped) or the diagonal of the pressure mass"},
+   {"pcd", "mass_solver",
+    "Nested solver for the pressure mass, instead of mass_inv_type"},
    {"pcd", "schur_sign", "Sign of the pressure correction"},
    {"pcd", "reuse_ap", "Keep the setup of an unchanged pressure Laplacian's solver"},
    {"history", "level", "Solver level id sampled by the history source"},
@@ -334,8 +336,9 @@ static const struct
 
 static const HelpNode NRoot, NGen, NLS, NPrSys, NPrSel, NEig, NScl, NSolv, NPCG, NGMRES,
    NFGMRES, NBiCG, NPre, NAMG, NAMGi, NAMGa, NAMGc, NAMGr, NAMGs, NCheb, NILU, NFSAI,
-   NAMS, NADS, NMGR, NMGRl, NMGRc, NMGRp, NMGRf, NMGRg, NReuse, NRGrd, NRAdp, NRScr, NRMn,
-   NRXf, NRHs, NDSLU, NMUMPS, NMICNTL, NMCNTL, NPFMG, NSMG, NSysPFMG, NSplit, NSSAMG;
+   NAMS, NADS, NMGR, NMGRl, NMGRc, NMGRp, NMGRpm, NMGRf, NMGRg, NReuse, NRGrd, NRAdp,
+   NRScr, NRMn, NRXf, NRHs, NDSLU, NMUMPS, NMICNTL, NMCNTL, NPFMG, NSMG, NSysPFMG, NSplit,
+   NSSAMG;
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
 static const HelpNode NSwz;
 #endif
@@ -377,8 +380,10 @@ static const HelpNode *const ChMGRc[] = {&NMGRp, &NAMG,   &NILU,    &NFSAI,
                                          &NSwz,
 #endif
                                          &NDSLU, &NMUMPS, &NReuse};
-static const HelpNode *const ChMGRp[] = {&NAMG,  &NPCG,  &NGMRES, &NFGMRES,
-                                         &NBiCG, &NDSLU, &NMUMPS};
+static const HelpNode *const ChMGRp[]  = {&NAMG,  &NPCG,  &NGMRES, &NFGMRES,
+                                          &NBiCG, &NDSLU, &NMUMPS, &NMGRpm};
+static const HelpNode *const ChMGRpm[] = {&NPCG,  &NGMRES, &NFGMRES,
+                                          &NBiCG, &NDSLU,  &NMUMPS};
 /* Global relaxation takes no direct solver. */
 static const HelpNode *const ChMGRg[] = {&NAMG,   &NILU,    &NFSAI, &NPCG,
                                          &NGMRES, &NFGMRES, &NBiCG,
@@ -445,6 +450,8 @@ HN(NMGRc, "coarsest_level", "MGR coarsest_level section", MGRcls, HL(ChMGRc), 0)
 HN(NMGRp, "pcd",
    "Pressure convection-diffusion coarse solver (requires hypre > 3.2.1, develop >= 12)",
    MGRPCD, HL(ChMGRp), 0);
+HNF(NMGRpm, "mass_solver", "Nested solver for the PCD pressure mass matrix",
+    "<solver-type>", NULL, NULL, HL(ChMGRpm), -1, 0);
 HN(NMGRf, "f_relaxation", "MGR f_relaxation section", MGRfrlx, HL(ChMGRf), 0);
 HN(NMGRg, "g_relaxation", "MGR g_relaxation section", MGRgrlx, HL(ChMGRg), 0);
 HR(NReuse, "reuse", "preconditioner reuse section", HL(ChReuse), ROOT, 0);

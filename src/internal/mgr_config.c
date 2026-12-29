@@ -157,12 +157,19 @@ MGRNestedKrylovParse(NestedKrylov_args **krylov, YAMLnode *node)
    return true;
 }
 
+static void
+MGRPCDReleaseSolvers(MGRPCD_args *args)
+{
+   MGRNestedKrylovRelease(&args->krylov);
+   MGRNestedKrylovRelease(&args->mass_solver);
+}
+
 /* Frees what the options of the current method own, before they are replaced. */
 static void
 MGRComponentReleaseMethod(MGRComponentKind kind, MGRComponent_args *args, HYPRE_Int type)
 {
    MGRManagedMethod method = hypredrv_MGRResolveMethod(kind, type);
-   if (method == MGR_METHOD_PCD) MGRNestedKrylovRelease(&args->pcd.krylov);
+   if (method == MGR_METHOD_PCD) MGRPCDReleaseSolvers(&args->pcd);
    if (method == MGR_METHOD_AMG) hypredrv_AMGDestroyRBMs(&args->amg);
 }
 
@@ -171,7 +178,7 @@ MGRComponentReleaseArgs(void *vargs)
 {
    MGRComponent_args *args = (MGRComponent_args *)vargs;
    /* Only the coarsest level can hold this type. */
-   if (args->type == MGR_SOLVER_TYPE_PCD) MGRNestedKrylovRelease(&args->pcd.krylov);
+   if (args->type == MGR_SOLVER_TYPE_PCD) MGRPCDReleaseSolvers(&args->pcd);
    hypredrv_MGRComponentReuseDestroyArgs(&args->reuse);
    if (args->mgr)
    {
@@ -334,6 +341,21 @@ MGRPCDAMGSet(void *field, YAMLnode *node)
    hypredrv_FieldParse(&hypredrv_AMGSchema, field, node, NULL);
 }
 
+/* The solver for Mp: one nested solver. */
+static void
+MGRPCDMassSolverSet(void *field, YAMLnode *node)
+{
+   YAMLnode *solver = node->children;
+   if (!solver || solver->next || !MGRIsNestedKrylovKey(solver->key, NULL))
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                         "MGR PCD 'mass_solver' takes one nested solver, such as pcg");
+      YAML_NODE_SET_INVALID_VAL(node);
+      return;
+   }
+   MGRNestedKrylovParse((NestedKrylov_args **)field, solver);
+}
+
 /* The flat options, and the Ap solver: `amg` or a nested solver, whichever comes last. */
 static void
 MGRPCDParse(const FieldSchema *schema, void *vargs, YAMLnode *parent)
@@ -367,6 +389,7 @@ FIELD_MAP(k_mgr_pcd_sign, {"-1", -1}, {"1", 1}, {"+1", 1});
    _X(_s, mass_inv_type, FIELD_INT, .values = &k_mgr_pcd_mass)       \
    _X(_s, schur_sign, FIELD_INT, .i = -1, .values = &k_mgr_pcd_sign) \
    _X(_s, reuse_ap, FIELD_INT, FIELD_ONOFF)                          \
+   _X(_s, mass_solver, FIELD_CUSTOM, .set = MGRPCDMassSolverSet)     \
    _X(_s, amg, FIELD_CUSTOM, .set = MGRPCDAMGSet)
 
 FIELD_SCHEMA(MGRPCD, MGRPCD_args, .init = MGRPCDInit, .parse = MGRPCDParse)
@@ -519,7 +542,9 @@ MGRWalkTreeAtDepth(const MGR_args *args, MGRTreeVisitFn visit, void *ctx, int de
    if (visit(args, ctx) ||
        MGRWalkNestedKrylov(args->coarsest_level.krylov, visit, ctx, depth + 1) ||
        (hypredrv_MGRUsesPCD(args) &&
-        MGRWalkNestedKrylov(args->coarsest_level.pcd.krylov, visit, ctx, depth + 1)))
+        (MGRWalkNestedKrylov(args->coarsest_level.pcd.krylov, visit, ctx, depth + 1) ||
+         MGRWalkNestedKrylov(args->coarsest_level.pcd.mass_solver, visit, ctx,
+                             depth + 1))))
       return true;
    for (int l = 0, fine = hypredrv_MGRNumFineLevels(args); l < fine; l++)
       if ((args->level[l].f_relaxation.mgr &&

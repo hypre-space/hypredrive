@@ -196,6 +196,7 @@ AC_MSG_CHECKING([for the HYPRE MGR-PCD API])
 AC_COMPILE_IFELSE([AC_LANG_PROGRAM([#include <HYPRE_parcsr_ls.h>],
                                    [(void)&HYPRE_MGRPCDSetOperators;
                                     (void)&HYPRE_MGRPCDSetApSolver;
+                                    (void)&HYPRE_MGRPCDSetMpSolver;
                                     (void)&HYPRE_MGRPCDSetApplyOrder;
                                     (void)&HYPRE_MGRPCDSetMassInvType;
                                     (void)&HYPRE_MGRPCDSetSchurSign;])],

@@ -46,11 +46,12 @@ typedef struct MGRComponentReuse_args_struct
 
 /* Pressure convection-diffusion (PCD) coarsest-level solver: s Mp^{-1} Fp Ap^{-1}, or
  * s Ap^{-1} Fp Mp^{-1} with apply_order 1, where s is schur_sign. `amg` solves with Ap
- * unless `krylov` is set. It leads, as the AMG options of the component union do. */
+ * unless `krylov` is set. It leads, as the AMG options of the component union do.
+ * `mass_solver`, if set, solves with Mp in place of the scaling of mass_inv_type. */
 typedef struct MGRPCD_args_struct
 {
    AMG_args                         amg;
-   struct NestedKrylov_args_struct *krylov;
+   struct NestedKrylov_args_struct *krylov, *mass_solver;
    HYPRE_Int                        apply_order, mass_inv_type, schur_sign, reuse_ap;
 } MGRPCD_args;
 

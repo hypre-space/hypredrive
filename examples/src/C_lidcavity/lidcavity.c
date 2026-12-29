@@ -277,7 +277,7 @@ typedef struct
    HYPRE_Int disc;           /* Discretization: 0=Q1-Q1 stabilized, 1=Q2-Q1 (Taylor-Hood),
                               * 2=RT0/H(div)+P0 (3D only, ADS+AL) */
    HYPRE_Int  use_pcd;       /* Build PCD pressure operators (Mp, Ap, Fp) */
-   HYPRE_Int  pcd_supg;      /* Add SUPG (streamline diffusion) term to Fp */
+   HYPRE_Int  pcd_supg;      /* Add SUPG to Fp (-1: unless 2D Q2-Q1) */
    HYPRE_Real al_gamma;      /* Augmented-Lagrangian grad-div coefficient (0=off) */
    char      *yaml_file;     /* YAML configuration file */
    HYPRE_Int  hypredrv_argc; /* Number of hypredrive override args (incl. -a) */
@@ -396,7 +396,9 @@ PrintUsage(void)
    printf("                      (gamma >= 0; 0 turns it off)\n");
    printf("  -pcd              : Build PCD pressure operators (Mp, Ap, Fp) for\n");
    printf("                         MGR's 'pcd' coarsest-level solver. Fp uses\n");
-   printf("                         SUPG (streamline diffusion) stabilization\n");
+   printf("                         SUPG (streamline diffusion) stabilization,\n");
+   printf("                         except with 2D q2q1\n");
+   printf("  -pcd-supg         : Like -pcd, with SUPG in Fp\n");
    printf("  -pcd-galerkin     : Like -pcd, with plain Galerkin Fp (no SUPG)\n");
    printf("  -ls               : Enable the Newton line search\n");
    printf("  -br <n>           : Batch rows for matrix assembly (128)\n");
@@ -564,11 +566,13 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
             return 1;
          }
       }
-      else if (!strcmp(argv[i], "-pcd") || !strcmp(argv[i], "--pcd") ||
-               !strcmp(argv[i], "-pcd-supg") || !strcmp(argv[i], "--pcd-supg"))
+      else if (!strcmp(argv[i], "-pcd") || !strcmp(argv[i], "--pcd"))
       {
-         /* SUPG-stabilized Fp is the default: it matches the momentum
-          * discretization, is neutral at low Re, and is essential at high Re */
+         params->use_pcd  = 1;
+         params->pcd_supg = -1; /* resolved below: -disc may still follow */
+      }
+      else if (!strcmp(argv[i], "-pcd-supg") || !strcmp(argv[i], "--pcd-supg"))
+      {
          params->use_pcd  = 1;
          params->pcd_supg = 1;
       }
@@ -652,6 +656,10 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
          return 1;
       }
    }
+
+   /* The Q2-Q1 momentum equations have no SUPG term. In 2D, Fp takes fewer linear
+    * iterations without it too; coarse 3D grids still do better with it. */
+   if (params->pcd_supg < 0) params->pcd_supg = (params->disc != 1 || params->dim == 3);
 
    /* Checks */
    if (params->max_rows_per_call < 1 || !(params->dt > 0.0) || !(params->Re > 0.0))
@@ -3557,17 +3565,15 @@ enum
 /*--------------------------------------------------------------------------
  * Whether a PCD matrix pins the pressure reference node (identity row).
  *
- * The Q2-Q1 flow system does not pin the pressure, so the mass matrices of its
- * augmented-Lagrangian Schur approximation must not either: an identity row is
- * badly scaled against them and costs linear iterations. The Laplacian is
- * singular without the pin.
+ * The Q2-Q1 flow system does not pin the pressure, so its mass and
+ * convection-diffusion matrices must not either: an identity row is badly scaled
+ * against them and costs linear iterations. The Laplacian is singular without
+ * the pin.
  *--------------------------------------------------------------------------*/
 static int
 PCDPinsPressureNode(const LidCavityParams *params, int mode)
 {
-   int is_al_mass = (mode == PCD_MATRIX_MASS || mode == PCD_MATRIX_AL_FP);
-
-   return !(params->disc == 1 && params->al_gamma > 0.0 && is_al_mass);
+   return params->disc != 1 || mode == PCD_MATRIX_LAPLACE;
 }
 
 /*--------------------------------------------------------------------------

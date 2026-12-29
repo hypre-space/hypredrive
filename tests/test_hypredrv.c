@@ -1766,6 +1766,79 @@ test_mgr_pcd_operators(void)
       ASSERT_EQ(HYPRE_IJMatrixDestroy(Ap2), 0);
    }
 
+   /* mass_solver inverts a mass matrix whose lumped inverse differs. It follows new
+    * values of Mp also when the Ap solver is kept. */
+   {
+      const char *mass_yamls[] = {
+#define MASS_SOLVER "        mass_solver:\n          pcg:\n            max_iter: 5\n"
+         PCD_TEST_YAML("", "        schur_sign: 1\n" MASS_SOLVER
+                           "            preconditioner: jacobi\n"),
+         PCD_TEST_YAML("  reuse:\n    linear_system_ids: [0]\n",
+                       "        schur_sign: 1\n        reuse_ap: on\n"
+                       "        apply_order: 1\n" MASS_SOLVER),
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+         PCD_TEST_YAML("",
+                       "        schur_sign: 1\n" MASS_SOLVER "    precision: single\n"),
+#endif
+#undef MASS_SOLVER
+      };
+      const int      labels[3] = {0, 1, 1};
+      HYPRE_BigInt   rows[3]   = {0, 1, 2};
+      HYPRE_Int      ncols[3]  = {1, 1, 1};
+      HYPRE_Complex  ones[3] = {1.0, 1.0, 1.0}, rhs[3] = {0.0, 3.0, 0.0};
+      HYPRE_IJMatrix A3 = NULL, Id = create_test_ijmatrix_2x2(1.0, 0.0, 0.0, 1.0);
+      HYPRE_IJVector v3[2] = {NULL, NULL};
+      ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_SELF, 0, 2, 0, 2, &A3), 0);
+      ASSERT_EQ(HYPRE_IJMatrixSetObjectType(A3, HYPRE_PARCSR), 0);
+      ASSERT_EQ(HYPRE_IJMatrixInitialize_v2(A3, HYPRE_MEMORY_HOST), 0);
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(A3, 3, ncols, rows, rows, ones), 0);
+      ASSERT_EQ(HYPRE_IJMatrixAssemble(A3), 0);
+      for (int i = 0; i < 2; i++)
+      {
+         ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_SELF, 0, 2, &v3[i]), 0);
+         ASSERT_EQ(HYPRE_IJVectorSetObjectType(v3[i], HYPRE_PARCSR), 0);
+         ASSERT_EQ(HYPRE_IJVectorInitialize_v2(v3[i], HYPRE_MEMORY_HOST), 0);
+         ASSERT_EQ(HYPRE_IJVectorSetValues(v3[i], 3, rows, rhs), 0);
+         ASSERT_EQ(HYPRE_IJVectorAssemble(v3[i]), 0);
+      }
+      for (size_t i = 0; i < sizeof(mass_yamls) / sizeof(mass_yamls[0]); i++)
+      {
+         const double tol = i < 2 ? TEST_REAL_TOL : 1.0e-5;
+         HYPREDRV_t   obj = NULL;
+         ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+         ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+         parse_yaml_into_obj(obj, mass_yamls[i]);
+         ASSERT_EQ(HYPREDRV_LinearSystemSetDofmap(obj, 3, labels), ERROR_NONE);
+         attach_library_scalar_system(obj, A3, v3[0]);
+         for (int k = 1; k <= 2; k++)
+         {
+            HYPRE_Complex  sol[3] = {0.0, 0.0, 0.0};
+            HYPRE_IJMatrix M2 =
+               create_test_ijmatrix_2x2(2.0 * k, 1.0 * k, 1.0 * k, 2.0 * k);
+            ASSERT_EQ(HYPREDRV_LinearSystemSetPCDOperators(
+                         obj, (HYPRE_Matrix)Id, (HYPRE_Matrix)Id, (HYPRE_Matrix)M2),
+                      ERROR_NONE);
+            ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
+            ASSERT_EQ(HYPREDRV_PreconSetup(obj), ERROR_NONE);
+            ASSERT_EQ(HYPRE_IJVectorSetValues(v3[1], 3, rows, sol), 0);
+            ASSERT_EQ(HYPRE_IJVectorAssemble(v3[1]), 0);
+            ASSERT_EQ(HYPREDRV_PreconApply(obj, (HYPRE_Vector)v3[0], (HYPRE_Vector)v3[1]),
+                      ERROR_NONE);
+            ASSERT_EQ(get_test_ijvector_values(v3[1], 3, rows, sol), 0);
+            ASSERT_EQ_DOUBLE(sol[1], 2.0 / k, tol);
+            ASSERT_EQ_DOUBLE(sol[2], -1.0 / k, tol);
+            ASSERT_EQ(HYPREDRV_LinearSystemSetPCDOperators(
+                         obj, (HYPRE_Matrix)Id, (HYPRE_Matrix)Id, (HYPRE_Matrix)Id),
+                      ERROR_NONE);
+            ASSERT_EQ(HYPRE_IJMatrixDestroy(M2), 0);
+         }
+         ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+      }
+      for (int i = 0; i < 2; i++) ASSERT_EQ(HYPRE_IJVectorDestroy(v3[i]), 0);
+      ASSERT_EQ(HYPRE_IJMatrixDestroy(A3), 0);
+      ASSERT_EQ(HYPRE_IJMatrixDestroy(Id), 0);
+   }
+
    /* Finding 3: pre-registering PCD operators before InputArgsParse works */
    {
       HYPREDRV_t obj = NULL;

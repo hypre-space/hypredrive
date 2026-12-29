@@ -300,6 +300,9 @@ MGRPCDAttach(MGR_args *args, HYPRE_Solver parent)
    HYPRE_ParCSRMatrix source_ap = ops[1];
    if ((create && !MGRPCDCreateApSolver(args)) || !MGRPCDConvertOperators(args, ops))
       return 0;
+   NestedKrylov_args *mass = pcd->mass_solver;
+   if (mass && !hypredrv_NestedKrylovCreate(args->comm, mass, args->dofmap, NULL))
+      return 0;
    HYPRE_Solver ap_solver = nk ? (HYPRE_Solver)nk : args->csolver;
    if (pcd->reuse_ap) MGRSetSetupReuseFlag(ap_solver, args->pcd_ap == source_ap);
    args->pcd_ap = source_ap;
@@ -309,6 +312,7 @@ MGRPCDAttach(MGR_args *args, HYPRE_Solver parent)
    HYPRE_MGRPCDSetOperators(parent, ops[0], ops[1], ops[2]);
    HYPRE_MGRPCDSetApplyOrder(parent, pcd->apply_order);
    HYPRE_MGRPCDSetMassInvType(parent, pcd->mass_inv_type);
+   if (mass) HYPRE_MGRPCDSetMpSolver(parent, (HYPRE_Solver)mass);
    HYPRE_MGRPCDSetSchurSign(parent, pcd->schur_sign);
    if (hypredrv_CommAllOk(args->comm, !(HYPRE_GetError() & ~prior))) return 1;
    hypredrv_ErrorFail(ERROR_INVALID_PRECON,
@@ -733,6 +737,9 @@ hypredrv_MGRDestroyCachedSolvers(MGR_args *args, int hypre_destroyed)
    const int explicit_keep = 0;
 #endif
    HYPRE_Precision previous = hypredrv_PrecisionPush(args->precision);
+   /* Unlike the Ap solver, the one for Mp is set up every time: never kept. */
+   if (hypredrv_MGRUsesPCD(args) && args->coarsest_level.pcd.mass_solver)
+      hypredrv_NestedKrylovRelease(args->coarsest_level.pcd.mass_solver);
    if (!explicit_keep || !args->keep_csolver)
    {
       if (args->coarsest_level.krylov)

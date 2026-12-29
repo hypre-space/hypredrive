@@ -43,7 +43,15 @@ preconditioner:
         apply_order: 1
         schur_sign: 1  # The momentum and continuity couplings have opposite signs.
         reuse_ap: on
-        mass_inv_type: lumped
+        # A few Jacobi-PCG iterations solve with Mp. Lumping it instead costs
+        # about a third more linear iterations. This does not hold for the
+        # stabilized Q1-Q1 pair, which does better with the lumped mass.
+        mass_solver:
+          pcg:
+            max_iter: 5
+            relative_tol: 0.0
+            print_level: 0
+            preconditioner: jacobi
         # Ap (pressure Laplacian) is SPD (pinned), so solve it with PCG
         # preconditioned by a single AMG V-cycle.
         pcg:
