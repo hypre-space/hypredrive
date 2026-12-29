@@ -2523,10 +2523,12 @@ preconditioner:
   The ``lidcavity`` example in ``examples/src/C_lidcavity`` keeps the
   pressure Laplacian fixed while updating :math:`F_p` at every Newton step.
   Its momentum and continuity blocks use :math:`-B^T` and :math:`B`,
-  respectively. Both inputs set ``schur_sign`` to 1 for the resulting positive
+  respectively. All inputs set ``schur_sign`` to 1 for the resulting positive
   Schur complement and ``apply_order`` to 1 to apply the Laplacian inverse last.
   Use ``-pcd -i fgmres-mgr-pcd.yml`` for stabilized Q1-Q1 or
-  ``-disc q2q1 -pcd -i fgmres-mgr-pcd-q2q1.yml`` for Taylor-Hood Q2-Q1.
+  ``-disc q2q1 -pcd -i fgmres-mgr-pcd-q2q1.yml`` for Taylor-Hood Q2-Q1. The
+  corresponding 3D inputs are ``fgmres-mgr-pcd-3d.yml`` and
+  ``fgmres-mgr-pcd-q2q1-3d.yml``.
 
 This example shows the default values for ``preconditioner:mgr``:
 

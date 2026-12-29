@@ -148,8 +148,14 @@ if(HYPREDRV_ENABLE_TESTING)
                      -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-al-q2q1.yml
                 FIXED_SIZE
             )
+            add_executable_test(lidcavity_test_mgr_al_q2q1_3d_1proc lidcavity 1
+                ARGS -v 1 --dim 3 -disc q2q1 -Re 1000 -n 5 5 5 -dt 1 -tf 1 -al 0.1
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-al-q2q1-3d.yml
+                RUN_SERIAL FIXED_SIZE
+            )
             foreach(_al_test IN ITEMS lidcavity_test_mgr_al_q2q1_re1000_1proc
-                    lidcavity_test_mgr_al_q2q1_re1000_4proc)
+                    lidcavity_test_mgr_al_q2q1_re1000_4proc
+                    lidcavity_test_mgr_al_q2q1_3d_1proc)
                 if(TEST ${_al_test})
                     set_property(TEST ${_al_test} APPEND PROPERTY
                         FAIL_REGULAR_EXPRESSION "Lin:[ \t]*([2-9][0-9]|[0-9][0-9][0-9])")
@@ -158,6 +164,11 @@ if(HYPREDRV_ENABLE_TESTING)
             add_executable_test(lidcavity_test_mgr_pcd_3d_1proc lidcavity 1
                 ARGS --dim 3 -n 6 6 6 -dt 0.1 -tf 0.1 -pcd
                      -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-3d.yml
+            )
+            add_executable_test(lidcavity_test_mgr_pcd_q2q1_3d_1proc lidcavity 1
+                ARGS -v 1 --dim 3 -disc q2q1 -Re 400 -n 5 5 5 -dt 1 -tf 1 -pcd
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-q2q1-3d.yml
+                RUN_SERIAL FIXED_SIZE
             )
             if(HYPREDRV_HAVE_HYPRE_30100_DEV50 AND NOT _hypredrv_gpu_enabled)
                 # The energy guards the viscous, convective and lid terms of the operator
@@ -185,6 +196,7 @@ if(HYPREDRV_ENABLE_TESTING)
             endif()
             foreach(_pcd_test IN ITEMS lidcavity_test_mgr_pcd_1proc
                     lidcavity_test_mgr_pcd_3d_1proc
+                    lidcavity_test_mgr_pcd_q2q1_3d_1proc
                     lidcavity_test_mgr_pcd_4proc lidcavity_test_mgr_pcd_q2q1_1proc
                     lidcavity_test_mgr_pcd_q2q1_4proc
                     lidcavity_test_mgr_pcd_q2q1_re1000_1proc)

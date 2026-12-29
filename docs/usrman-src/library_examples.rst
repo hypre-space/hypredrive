@@ -2551,6 +2551,13 @@ be faster where it converges well. The option adds a grad-div term to the moment
 equations, which changes the discrete solution slightly; the difference vanishes with
 mesh refinement.
 
+3D Q2-Q1 runs (serial only) have their own inputs: ``fgmres-mgr-pcd-q2q1-3d.yml`` with
+``-pcd`` and ``fgmres-mgr-al-q2q1-3d.yml`` with ``-al 0.1``. At large time
+steps, the second is faster and takes fewer iterations; at small ones, PCD does. The grids
+that fit in a serial run are coarse, so the grad-div term changes the solution more than
+in 2D. Without it, Newton's method can diverge at high Reynolds numbers unless the time
+step is small.
+
 The sweep is configurable through environment overrides
 (``N``, ``TF``, ``RE_LIST``, ``CFL_LIST``, ``PGRID``, ``MPI_RANKS``, ``EXEC``):
 
