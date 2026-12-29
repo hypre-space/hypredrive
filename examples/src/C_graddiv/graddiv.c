@@ -73,7 +73,11 @@ static const char *default_config_stokes = "linear_system:\n"
                                            "    max_iter: 200\n"
                                            "    krylov_dim: 200\n"
                                            "    print_level: 1\n"
+#ifdef HYPRE_SINGLE
+                                           "    relative_tol: 1.0e-5\n"
+#else
                                            "    relative_tol: 1.0e-8\n"
+#endif
                                            "preconditioner:\n"
                                            "  mgr:\n"
                                            "    tolerance: 0.0\n"

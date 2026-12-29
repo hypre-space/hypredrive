@@ -13,23 +13,23 @@
 
 struct hypredrv_struct
 {
-   MPI_Comm                comm;
-   hypredrv_Interface      iface; /* of every attachment; fixed while any exists */
-   input_args             *iargs;
-   IntArray               *dofmap;
-   hypredrv_MatrixSlot     mat_A, mat_M;
-   const input_args       *precmat_sequence_cache_args;
-   hypredrv_VectorSlot     vec_b, vec_x, vec_x0, vec_xref;
-   HYPRE_IJVector          vec_nn, vec_ns;
-   HYPRE_IJVector         *vec_s;
-   hypredrv_MatrixSlot     mat_G, mat_C, mat_coarse_schur[MAX_MGR_LEVELS - 1];
-   hypredrv_MatrixSlot     mat_pcd[3]; /* Fp, Ap, Mp: always borrowed */
-   HYPRE_Precon            precon;
-   hypredrv_Solver        *solver;
-   hypredrv_Solver        *kept_solver;
-   hypredrv_VectorTags    *vector_tags;
-   Scaling_context        *scaling_ctx;
-   Stats                  *stats;
+   MPI_Comm             comm;
+   hypredrv_Interface   iface; /* of every attachment; fixed while any exists */
+   input_args          *iargs;
+   IntArray            *dofmap;
+   hypredrv_MatrixSlot  mat_A, mat_M;
+   const input_args    *precmat_sequence_cache_args;
+   hypredrv_VectorSlot  vec_b, vec_x, vec_x0, vec_xref;
+   HYPRE_IJVector       vec_nn, vec_ns;
+   HYPRE_IJVector      *vec_s;
+   hypredrv_MatrixSlot  mat_G, mat_C, mat_coarse_schur[MAX_MGR_LEVELS - 1];
+   hypredrv_MatrixSlot  mat_pcd[3]; /* Fp, Ap, Mp: borrowed by default, alias-tracked */
+   HYPRE_Precon         precon;
+   hypredrv_Solver     *solver;
+   hypredrv_Solver     *kept_solver;
+   hypredrv_VectorTags *vector_tags;
+   Scaling_context     *scaling_ctx;
+   Stats               *stats;
    struct hypredrv_struct *next_live;
    PreconReuseTimesteps    precon_reuse_timesteps;
    hypredrv_VectorSlot     vec_coord[3];
@@ -55,7 +55,23 @@ hypredrv_IJUpdate(hypredrv_VectorSlot *slot, HYPRE_IJVector vector, bool owned)
                                   HYPREDRV_INTERFACE_IJ};
 }
 
+typedef struct
+{
+   hypredrv_MatrixSlot *slot;
+   HYPRE_Matrix         handle;
+   bool                 owned;
+   hypredrv_Interface   kind;
+} hypredrv_MatrixUpdate;
+
+static inline hypredrv_MatrixUpdate
+hypredrv_IJMatUpdate(hypredrv_MatrixSlot *slot, HYPRE_IJMatrix matrix, bool owned)
+{
+   return (hypredrv_MatrixUpdate){slot, (HYPRE_Matrix)matrix, owned,
+                                  HYPREDRV_INTERFACE_IJ};
+}
+
 void hypredrv_ObjectInstallVectors(hypredrv_t *, int, const hypredrv_VectorUpdate *);
+void hypredrv_ObjectInstallMatrices(hypredrv_t *, int, const hypredrv_MatrixUpdate *);
 void hypredrv_ObjectReplaceMatrix(hypredrv_t *, hypredrv_MatrixSlot *, HYPRE_Matrix, bool,
                                   hypredrv_Interface);
 static inline void

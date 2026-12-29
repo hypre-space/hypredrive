@@ -144,6 +144,12 @@ if(HYPREDRV_ENABLE_TESTING)
                     ARGS --dim 3 -disc rt0 -al 1 -n 7 7 7 -P 2 2 1 -dt 0.1 -tf 0.2 -v 1
                     REQUIRE_CONTAINS "Final kinetic energy: 5.662"
                 )
+                foreach(_rt0_test IN ITEMS lidcavity_test_rt0_1proc lidcavity_test_rt0_4proc)
+                    if(TEST ${_rt0_test})
+                        set_property(TEST ${_rt0_test} APPEND PROPERTY
+                            FAIL_REGULAR_EXPRESSION "Lin:[ \t]*300")
+                    endif()
+                endforeach()
                 add_executable_test(lidcavity_test_rt0_ads_reuse_1proc lidcavity 1
                     ARGS --dim 3 -disc rt0 -al 1 -n 5 5 5 -dt 0.1 -tf 0.2
                          -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-rt0-ads-reuse.yml

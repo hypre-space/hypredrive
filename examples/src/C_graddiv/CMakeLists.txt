@@ -51,10 +51,13 @@ if(HYPREDRV_ENABLE_TESTING)
         add_executable_test(graddiv_test_stokes_default_1proc graddiv 1
             ARGS -stokes -n 5 5 5
         )
-        if(TEST graddiv_test_ads_stokes_1proc)
-            set_property(TEST graddiv_test_ads_stokes_1proc APPEND PROPERTY
-                FAIL_REGULAR_EXPRESSION "did not converge" "200 *[|]")
-        endif()
+        foreach(_stokes_test IN ITEMS graddiv_test_ads_stokes_1proc
+                graddiv_test_stokes_default_1proc)
+            if(TEST ${_stokes_test})
+                set_property(TEST ${_stokes_test} APPEND PROPERTY
+                    FAIL_REGULAR_EXPRESSION "did not converge" "200 *[|]")
+            endif()
+        endforeach()
     endif()
     add_executable_test(graddiv_test_4proc graddiv 4
         ARGS -n 9 9 9 -P 2 2 1 -ns 1 -v 1

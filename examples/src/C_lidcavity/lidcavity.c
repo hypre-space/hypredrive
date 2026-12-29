@@ -19,6 +19,13 @@
 #include "../common/example_mpi.h"
 #include "HYPREDRV.h"
 #include "HYPREDRV_utils.h"
+#if defined(HYPRE_USING_GPU) &&                                          \
+   !(defined(HYPRE_RELEASE_NUMBER) &&                                    \
+     (HYPRE_RELEASE_NUMBER > 23200 ||                                    \
+      (HYPRE_RELEASE_NUMBER == 23200 && defined(HYPRE_DEVELOP_NUMBER) && \
+       HYPRE_DEVELOP_NUMBER >= 24)))
+#include "_hypre_parcsr_mv.h"
+#endif
 
 /* HYPREDRV_HYPRE_RELEASE_NUMBER is provided by the internal hypredrive headers
    only; examples see hypre's own HYPRE_RELEASE_NUMBER through HYPREDRV.h */
@@ -221,7 +228,11 @@ static const char *default_config_rt0 = "linear_system:\n"
                                         "    max_iter: 300\n"
                                         "    krylov_dim: 300\n"
                                         "    print_level: 0\n"
+#ifdef HYPRE_SINGLE
+                                        "    relative_tol: 1.0e-5\n"
+#else
                                         "    relative_tol: 1.0e-8\n"
+#endif
                                         "preconditioner:\n"
                                         "  mgr:\n"
                                         "    tolerance: 0.0\n"
@@ -249,6 +260,7 @@ typedef struct
    HYPRE_Int  visualize;         /* Visualize displacement in VTK format */
    HYPRE_Int  verbose;           /* Verbosity level bitset */
    HYPRE_Real final_time;        /* Final simulation time */
+   HYPRE_Int  nsteps;            /* Exact number of time steps (0 = use final_time) */
    HYPRE_Int  dim;               /* Spatial dimension: 2 (default) or 3 */
    HYPRE_Int  N[3];              /* Grid dimensions (nodes) */
    HYPRE_Int  P[3];              /* Processor grid dims */
@@ -413,6 +425,7 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
    params->visualize  = 0;
    params->verbose    = 3;
    params->final_time = 50;
+   params->nsteps     = 0;
    /* Pre-scan for --dim so -n/-P/-L know how many values to read. */
    params->dim = 2;
    for (int i = 1; i < argc; i++)
@@ -590,6 +603,16 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
       {
          if (MissingValues(argc, argv, i, 1, myid)) return 1;
          params->final_time = atof(argv[++i]);
+      }
+      else if (!strcmp(argv[i], "-nsteps") || !strcmp(argv[i], "--num-steps"))
+      {
+         if (MissingValues(argc, argv, i, 1, myid)) return 1;
+         params->nsteps = atoi(argv[++i]);
+         if (params->nsteps < 1)
+         {
+            if (!myid) printf("Error: -nsteps requires a value >= 1\n");
+            return 1;
+         }
       }
       else if (!strcmp(argv[i], "-ntol") || !strcmp(argv[i], "--newton-tol"))
       {
@@ -2051,7 +2074,16 @@ DiscretizationComputeNorms(Discretization *disc, HYPRE_IJVector b, double *norm_
 #if defined(HYPRE_USING_GPU)
    /* IJVectorGetValues expects its output in the vector's memory space.
     * The host norm calculation is the last use of this right-hand side. */
+#if defined(HYPRE_RELEASE_NUMBER) &&                                   \
+   (HYPRE_RELEASE_NUMBER > 23200 ||                                    \
+    (HYPRE_RELEASE_NUMBER == 23200 && defined(HYPRE_DEVELOP_NUMBER) && \
+     HYPRE_DEVELOP_NUMBER >= 24))
    HYPRE_IJVectorMigrate(b, HYPRE_MEMORY_HOST);
+#else
+   void *b_obj = NULL;
+   HYPRE_IJVectorGetObject(b, &b_obj);
+   if (b_obj) hypre_ParVectorMigrate((hypre_ParVector *)b_obj, HYPRE_MEMORY_HOST);
+#endif
 #endif
    if (disc->params->dim == 3 && disc->params->disc == 2)
    {
@@ -3588,8 +3620,8 @@ GatherElementVelocity(DistMesh2D *mesh, const HYPRE_BigInt ng[4][2], HYPRE_Real 
          continue;
       }
 
-      double *src = NULL;
-      int     off = 0;
+      const HYPRE_Real *src = NULL;
+      int               off = 0;
       if (lx == -1 && ly >= 0 && ly < ny)
       {
          src = g_u->recv_bufs[0];
@@ -4729,9 +4761,13 @@ main(int argc, char *argv[])
    int     newton_iter, t_step = 0;
 
    /* Time solver loop */
-   for (t_step = 0; current_time < params.final_time; ++t_step)
+   for (t_step = 0;
+        params.nsteps > 0 ? (t_step < params.nsteps)
+                          : ((t_step == 0 && current_time < params.final_time) ||
+                             (params.final_time - current_time > 1.0e-12 * params.dt));
+        ++t_step)
    {
-      if (current_time + params.dt > params.final_time)
+      if (params.nsteps == 0 && current_time + params.dt > params.final_time)
       {
          params.dt = params.final_time - current_time;
       }
@@ -4889,8 +4925,8 @@ main(int argc, char *argv[])
                   u_cur[i] = ls_u_saved[i] + alpha * ls_du[i];
             }
             if (params.verbose > 0 && alpha < 1.0 && !myid)
-               printf("    [line search] alpha=%.3g (res %.2e -> %.2e)\n", alpha,
-                      res_norm, res_try);
+               printf("    [line search] alpha=%.3g (res %.2e -> %.2e)\n", (double)alpha,
+                      (double)res_norm, (double)res_try);
          }
 
          /* Report running log */
@@ -4929,8 +4965,10 @@ main(int argc, char *argv[])
       /* Save output */
       if (params.visualize && params.dim != 3)
       {
-         int is_last_timestep = (current_time >= params.final_time);
-         int write_all        = (params.visualize & 0x4) != 0;
+         int is_last_timestep =
+            params.nsteps > 0 ? (t_step + 1 >= params.nsteps)
+                              : (params.final_time - current_time <= 1.0e-12 * params.dt);
+         int write_all = (params.visualize & 0x4) != 0;
          if (write_all || is_last_timestep)
          {
             /* Re-fetch: a Newton pass that hit the iteration cap corrected (and,

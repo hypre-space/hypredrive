@@ -348,10 +348,9 @@ elif [[ "$MODE" == "cfl-study" ]]; then
         [[ "$config" == *"-pcd"* ]] && extra_flags="-pcd"
         for cfl in ${CFL_LIST}; do
             dt=$(awk -v c="${cfl}" -v hh="${h}" 'BEGIN { printf "%.10f", c * hh }')
-            tf=$(awk -v d="${dt}" -v ns="${NSTEPS}" 'BEGIN { printf "%.10f", d * ns }')
             log="${logdir}/${label//[()]/}_cfl${cfl}.log"
             $MPIEXEC_EXECUTABLE $MPIEXEC_NUMPROC_FLAG $MPI_RANKS $EXEC \
-                -n "${N}" "${N}" "${PARGS[@]}" -Re "${RE}" -dt "${dt}" -tf "${tf}" \
+                -n "${N}" "${N}" "${PARGS[@]}" -Re "${RE}" -dt "${dt}" -nsteps "${NSTEPS}" \
                 $extra_flags -i "$config" -v 1 > "$log" 2>&1
             rc=$?
             # Convergence gate: a diverging run prints Inf/NaN and the linear

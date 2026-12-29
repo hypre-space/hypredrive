@@ -7,7 +7,7 @@ solver:
     max_iter: 200
     krylov_dim: 200
     print_level: 1
-    relative_tol: 1.0e-8
+    relative_tol: 1.0e-5
 preconditioner:
   mgr:
     tolerance: 0.0

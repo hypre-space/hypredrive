@@ -171,9 +171,11 @@ hypredrv_PreconSetPCDOperators(hypredrv_t *hypredrv, HYPRE_IJMatrix Fp, HYPRE_IJ
    for (int i = 0; i < 3; i++) hypredrv_ObjectPrepareExecution(hypredrv, mats[i], 1);
    status = hypredrv_RecordHypreError("PCD operator migration", HYPRE_GetError());
    if ((status = OpStatusSync(hypredrv->comm, status)) != ERROR_NONE) return status;
-   for (int i = 0; i < 3; i++)
-      hypredrv->mat_pcd[i] =
-         (hypredrv_MatrixSlot){(HYPRE_Matrix)mats[i], false, HYPREDRV_INTERFACE_IJ};
+   const hypredrv_MatrixUpdate upd[] = {
+      hypredrv_IJMatUpdate(&hypredrv->mat_pcd[0], Fp, false),
+      hypredrv_IJMatUpdate(&hypredrv->mat_pcd[1], Ap, false),
+      hypredrv_IJMatUpdate(&hypredrv->mat_pcd[2], Mp, false)};
+   hypredrv_ObjectInstallMatrices(hypredrv, 3, upd);
    HYPRE_Precon precon = hypredrv->precon;
    if (precon && precon->args->method == PRECON_MGR &&
        hypredrv_MGRUsesPCD(&precon->args->mgr))
@@ -753,12 +755,15 @@ ConvertAuxOperators(HYPRE_Precon p, HYPRE_ParCSRMatrix *G, HYPRE_ParCSRMatrix *C
    bool ok = (bool)(ConvertAuxMatrix(p, G, &p->copies.G) &&
                     ConvertAuxMatrix(p, C, &p->copies.C));
    for (int i = 0; ok && i < 3; i++) ok = ConvertVector(p, &xyz[i], &p->copies.coord[i]);
-   if (!ok)
+   if (!hypredrv_CommAllOk(p->comm, ok))
+   {
       hypredrv_ErrorFail(ERROR_ALLOCATION,
                          "Failed to convert the %s auxiliary operators to the "
                          "preconditioner precision",
                          p->args->method == PRECON_AMS ? "AMS" : "ADS");
-   return ok;
+      return false;
+   }
+   return true;
 }
 #endif
 
@@ -774,6 +779,15 @@ PreconAttachMGRAux(HYPRE_Precon p)
       G = hypredrv_IJMatrixParCSR(ops->G);
       C = hypredrv_IJMatrixParCSR(ops->C);
       for (int i = 0; i < 3; i++) xyz[i] = hypredrv_IJVectorParVector(ops->coord[i]);
+      bool have_ops = (bool)(G && C && xyz[0] && xyz[1] && xyz[2]);
+      if (!hypredrv_CommAllOk(p->comm, have_ops))
+      {
+         hypredrv_ErrorFail(
+            ERROR_INVALID_PRECON,
+            "MGR F-relaxation 'ads' requires discrete gradient, discrete curl, "
+            "and three coordinate vectors");
+         return false;
+      }
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
       if (!ConvertAuxOperators(p, &G, &C, xyz)) return false;
 #endif
@@ -790,22 +804,24 @@ PreconAttachMGRAux(HYPRE_Precon p)
 static int
 PreconAttachOperators(HYPRE_Precon p, const PreconOperators *ops)
 {
-   if (!ops) return 0;
-   bool               ads = p->args->method == PRECON_ADS;
-   HYPRE_ParCSRMatrix G   = hypredrv_IJMatrixParCSR(ops->G);
-   HYPRE_ParCSRMatrix C   = ads ? hypredrv_IJMatrixParCSR(ops->C) : NULL;
-   HYPRE_ParVector    xyz[3];
-   for (int i = 0; i < 3; i++) xyz[i] = hypredrv_IJVectorParVector(ops->coord[i]);
-   bool coords = (bool)(xyz[0] && xyz[1] && xyz[2]);
+   bool               ads    = p->args->method == PRECON_ADS;
+   HYPRE_ParCSRMatrix G      = ops ? hypredrv_IJMatrixParCSR(ops->G) : NULL;
+   HYPRE_ParCSRMatrix C      = (ops && ads) ? hypredrv_IJMatrixParCSR(ops->C) : NULL;
+   HYPRE_ParVector    xyz[3] = {NULL, NULL, NULL};
+   for (int i = 0; ops && i < 3; i++) xyz[i] = hypredrv_IJVectorParVector(ops->coord[i]);
+   bool coords   = (bool)(xyz[0] && xyz[1] && xyz[2]);
+   bool complete = (bool)(G && coords && (!ads || C));
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
-   if (!ConvertAuxOperators(p, &G, &C, xyz)) return 0;
+   if (hypredrv_CommAllOk(p->comm, complete) && !ConvertAuxOperators(p, &G, &C, xyz))
+      return 0;
 #endif
+   if (!ops) return 0;
    if (G) (ads ? HYPRE_ADSSetDiscreteGradient : HYPRE_AMSSetDiscreteGradient)(p->main, G);
    if (C) HYPRE_ADSSetDiscreteCurl(p->main, C);
    if (coords)
       (ads ? HYPRE_ADSSetCoordinateVectors
            : HYPRE_AMSSetCoordinateVectors)(p->main, xyz[0], xyz[1], xyz[2]);
-   return (int)(G && coords && (!ads || C));
+   return (int)complete;
 }
 
 static void
@@ -1036,11 +1052,26 @@ PreconNativeSetup(HYPRE_Precon precon, HYPRE_ParCSRMatrix par_A, HYPRE_ParVector
    HYPRE_Int ierr = HYPRE_ERROR_GENERIC;
    if (prepared)
    {
+      HYPRE_Int       prior    = HYPRE_GetError();
       HYPRE_Precision previous = hypredrv_PrecisionPush(precon->precision);
       ierr                     = precon->ops->setup(precon->main, par_A, par_b, par_x);
       hypredrv_PrecisionPop(previous);
-      precon->setup_called      = 1;
-      precon->operators_changed = 0;
+      HYPRE_Int new_err = (ierr | HYPRE_GetError()) & ~prior;
+      bool      pcd_failed =
+         (bool)(precon->args->method == PRECON_MGR &&
+                hypredrv_MGRUsesPCD(&precon->args->mgr) &&
+                !hypredrv_CommAllOk(precon->comm, !(new_err & ~HYPRE_ERROR_CONV)));
+      if (pcd_failed)
+      {
+         hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                            "MGR PCD setup rejected the pressure operators");
+         if (!ierr) ierr = HYPRE_ERROR_GENERIC;
+      }
+      else
+      {
+         precon->setup_called      = 1;
+         precon->operators_changed = 0;
+      }
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
       HYPRE_ParVector held[2] = {pair[0], pair[1]};
       pair[0]                 = c->setup_b;

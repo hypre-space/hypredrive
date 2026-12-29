@@ -1723,7 +1723,7 @@ test_mgr_pcd_operators(void)
    };
    for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
    {
-      const double sign = (i % 2) ? -1.0 : 1.0, tol = i < 4 ? 1.0e-12 : 1.0e-6;
+      const double sign = (i % 2) ? -1.0 : 1.0, tol = i < 4 ? TEST_REAL_TOL : 1.0e-6;
       HYPREDRV_t   obj = NULL;
       ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
       ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
@@ -1764,6 +1764,64 @@ test_mgr_pcd_operators(void)
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
       ASSERT_EQ(HYPRE_IJMatrixDestroy(Fp2), 0);
       ASSERT_EQ(HYPRE_IJMatrixDestroy(Ap2), 0);
+   }
+
+   /* Finding 3: pre-registering PCD operators before InputArgsParse works */
+   {
+      HYPREDRV_t obj = NULL;
+      ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+      ASSERT_EQ(SET_PCD(obj, Fp, Ap), ERROR_NONE);
+      parse_yaml_into_obj(obj, PCD_TEST_YAML("", "        schur_sign: 1\n"));
+      ASSERT_EQ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 1, 2), ERROR_NONE);
+      attach_library_scalar_system(obj, A, b);
+      ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_PreconSetup(obj), ERROR_NONE);
+      check_pcd_apply(obj, b, x, 0.1, TEST_REAL_TOL);
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   }
+
+   /* Finding 4: owned matrix shared with PCD survives clearing its other attachment */
+   {
+      HYPREDRV_t     obj    = NULL;
+      HYPRE_IJMatrix A_own  = create_test_ijmatrix_2x2(4.0, 1.0, 1.0, 3.0);
+      HYPRE_IJVector b_own  = create_test_ijvector_2x1(4.0, 2.0);
+      HYPRE_IJMatrix Ap_own = create_test_ijmatrix_1x1(5.0);
+      ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+      parse_yaml_into_obj(obj, PCD_TEST_YAML("", "        schur_sign: 1\n"));
+      ASSERT_EQ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 1, 2), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)A_own), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetRHS(obj, (HYPRE_Vector)b_own), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)Ap_own),
+                ERROR_NONE);
+      ASSERT_EQ(SET_PCD(obj, Fp, Ap_own), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, NULL), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_PreconSetup(obj), ERROR_NONE);
+      check_pcd_apply(obj, b, x, 0.1, TEST_REAL_TOL);
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   }
+
+   /* Finding 5: incompatible PCD pressure layout fails setup and preserves state */
+   {
+      HYPREDRV_t     obj    = NULL;
+      HYPRE_IJMatrix Mp_bad = create_test_ijmatrix_2x2(4.0, 0.0, 0.0, 4.0);
+      ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+      parse_yaml_into_obj(obj, PCD_TEST_YAML("", "        schur_sign: 1\n"));
+      ASSERT_EQ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 1, 2), ERROR_NONE);
+      attach_library_scalar_system(obj, A, b);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetPCDOperators(
+                   obj, (HYPRE_Matrix)Fp, (HYPRE_Matrix)Ap, (HYPRE_Matrix)Mp_bad),
+                ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_LinearSolverCreate(obj), ERROR_NONE);
+      ASSERT_HAS_FLAG(HYPREDRV_LinearSolverSetup(obj), ERROR_INVALID_PRECON);
+      clear_errors();
+      ASSERT_NE(HYPREDRV_LinearSolverApply(obj), ERROR_NONE);
+      clear_errors();
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+      ASSERT_EQ(HYPRE_IJMatrixDestroy(Mp_bad), 0);
    }
 #undef SET_PCD
 #else
