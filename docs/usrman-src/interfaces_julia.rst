@@ -235,6 +235,7 @@ they must outlive the session). Indices are zero-based.
      - ``set_matrix_handle!``, ``set_prec_matrix_handle!``,
        ``set_discrete_gradient_handle!``, ``set_discrete_curl_handle!``,
        ``set_coordinates_handles!``, ``set_coarse_schur_handle!``,
+       ``set_pcd_operators_handles!``,
        ``set_rhs_handle!``, ``set_solution_handle!``,
        ``set_reference_solution_handle!``
    * - State vectors

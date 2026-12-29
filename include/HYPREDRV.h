@@ -827,8 +827,9 @@ extern "C"
     * Registration is collective on the object's communicator and works before
     * parsing. Non-NULL inputs must be assembled ParCSR IJMatrices; NULL clears the
     * gradient. Failure preserves installed operators and consumers. Changing the
-    * handle invalidates an existing AMS or ADS preconditioner and its Krylov solver
-    * on every rank. Reattaching the same handle preserves them and its ownership.
+    * handle invalidates an existing AMS or ADS preconditioner, or an MGR one with ADS
+    * F-relaxation, and its Krylov solver on every rank. Reattaching the same handle
+    * preserves them and its ownership.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param G The HYPRE_Matrix object for the discrete gradient.
@@ -854,8 +855,9 @@ extern "C"
     * Registration is collective on the object's communicator and works before
     * parsing. Non-NULL inputs must be assembled ParCSR IJMatrices; NULL clears the
     * curl. Failure preserves installed operators and consumers. Changing the handle
-    * invalidates an existing ADS preconditioner and its Krylov solver on every rank.
-    * Reattaching the same handle preserves them and its ownership.
+    * invalidates an existing ADS preconditioner, or an MGR one with ADS F-relaxation,
+    * and its Krylov solver on every rank. Reattaching the same handle preserves them
+    * and its ownership.
     *
     * @param hypredrv The HYPREDRV_t object.
     * @param C The HYPRE_Matrix object for the discrete curl.
@@ -883,7 +885,8 @@ extern "C"
     * IJVectors with matching row distributions. NULL clears an individual coordinate;
     * completeness is checked when the preconditioner is used. A rejected tuple
     * preserves installed coordinates and consumers. Changing any handle invalidates
-    * an existing AMS or ADS preconditioner and its Krylov solver on every rank.
+    * an existing AMS or ADS preconditioner, or an MGR one with ADS F-relaxation, and
+    * its Krylov solver on every rank.
     * Duplicate handles are allowed. Aliases with other vector attachments retain
     * their original ownership and remain alive while any attachment uses them.
     *
@@ -1251,6 +1254,53 @@ extern "C"
 
    HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSystemSetPrecMatrix(HYPREDRV_t hypredrv,
                                                                       HYPRE_Matrix mat);
+
+   /**
+    * @brief Set the pressure-space operators used by the PCD (pressure
+    * convection-diffusion) coarsest-level solver of the MGR preconditioner.
+    *
+    * The PCD preconditioner approximates the inverse of the pressure Schur
+    * complement by \f$ S^{-1} \approx -M_p^{-1} F_p A_p^{-1} \f$ by default.
+    * The sign and order are configurable through schur_sign and apply_order.
+    * The application assembles the three pressure operators following
+    * MGR's coarse grid numbering (rank-major scan of per-rank coarse DOF counts,
+    * preserving local DOF order).
+    *
+    * Registration is collective on the object's communicator and works before
+    * parsing. The three inputs must be assembled ParCSR IJMatrices; NULL is rejected.
+    * Failure preserves the installed operators.
+    *
+    * @param hypredrv The HYPREDRV_t object.
+    * @param mat_fp Pressure convection-diffusion matrix
+    *               \f$F_p = M_p/\Delta t + N_p(u) + \nu A_p\f$.
+    * @param mat_ap Pressure Laplacian matrix.
+    * @param mat_mp Pressure mass matrix.
+    *
+    * @return Returns an error code with 0 indicating success. Any non-zero value
+    * indicates a failure, and the error code can be further described using
+    * HYPREDRV_ErrorCodeDescribe(error_code).
+    *
+    * @note Ownership: always borrowed, also without library mode. Keep the matrices
+    * alive through setup and solve.
+    *
+    * @note Call this function again after changing any operator, also in place. An
+    * existing preconditioner that uses them must then be set up again before the next
+    * solve, even if the reuse policy keeps it. Enable reuse_ap only when the pressure
+    * Laplacian keeps its handle, values and partitioning across setups.
+    *
+    * @note The \e pcd coarsest-level solver requires hypre > 3.2.1 (develop >= 12),
+    * detected when configuring the build. Without it this function only stores the
+    * operators, and creating a solver that uses \e pcd fails.
+    *
+    * Example Usage:
+    * @code
+    *    HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetPCDOperators(
+    *       hypredrv, (HYPRE_Matrix)ij_Fp, (HYPRE_Matrix)ij_Ap, (HYPRE_Matrix)ij_Mp));
+    * @endcode
+    */
+
+   HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSystemSetPCDOperators(
+      HYPREDRV_t hypredrv, HYPRE_Matrix mat_fp, HYPRE_Matrix mat_ap, HYPRE_Matrix mat_mp);
 
    /**
     * @brief Set the degree of freedom (DOF) map for the linear system of a HYPREDRV

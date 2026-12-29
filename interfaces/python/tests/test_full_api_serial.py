@@ -66,6 +66,11 @@ def test_native_handles_and_values(base_options):
         drv.set_coordinates_handle(None, None, None)
         drv.set_discrete_gradient_handle(None)
         drv.set_discrete_curl_handle(None)
+        # The solver above does not use these: any assembled matrix is accepted.
+        drv.set_pcd_operators_handle(*[drv.get_matrix_handle()] * 3)
+        with pytest.raises(hd.HypreDriveError):
+            drv.set_pcd_operators_handle(None, None, None)
+        hd.clear_error()
 
 
 def test_native_handle_setters_refresh_rows(base_options):

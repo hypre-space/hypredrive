@@ -547,6 +547,14 @@ class driver
    {
       HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetCoordinates(handle_, x, y, z));
    }
+   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetPCDOperators.
+   /// @see HYPREDRV_LinearSystemSetPCDOperators
+   void
+   set_pcd_operators(HYPRE_Matrix mat_fp, HYPRE_Matrix mat_ap, HYPRE_Matrix mat_mp)
+   {
+      HYPREDRIVE_CXX_CHECK(
+         HYPREDRV_LinearSystemSetPCDOperators(handle_, mat_fp, mat_ap, mat_mp));
+   }
    /// @brief C++ wrapper for HYPREDRV_LinearSystemSetDofmap.
    /// @see HYPREDRV_LinearSystemSetDofmap
    void

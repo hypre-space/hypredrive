@@ -651,6 +651,9 @@ enum
    HYPREDRV_MATLAB_SLOT_COORD_X,
    HYPREDRV_MATLAB_SLOT_COORD_Y,
    HYPREDRV_MATLAB_SLOT_COORD_Z,
+   HYPREDRV_MATLAB_SLOT_PCD_FP,
+   HYPREDRV_MATLAB_SLOT_PCD_AP,
+   HYPREDRV_MATLAB_SLOT_PCD_MP,
    HYPREDRV_MATLAB_SLOT_COARSE_SCHUR = 1000,   /* + MGR level */
    HYPREDRV_MATLAB_SLOT_STATE        = 1 << 20 /* + state index */
 };
@@ -1725,6 +1728,27 @@ HYPREDRV_MatlabCmdLinearSystemSetCoordinates(int nlhs, mxArray *plhs[], int na,
 }
 
 static void
+HYPREDRV_MatlabCmdLinearSystemSetPCDOperators(int nlhs, mxArray *plhs[], int na,
+                                              const mxArray *a[])
+{
+   HD_UNUSED;
+   HYPREDRV_t drv = HYPREDRV_MatlabArgDriver(a[0]);
+   uint64_t   ids[3] = {0, 0, 0};
+   void      *ops[3] = {NULL, NULL, NULL};
+   for (int i = 0; i < 3; i++)
+   {
+      ops[i] = HYPREDRV_MatlabArgObject(a[i + 1], HYPREDRV_MATLAB_KIND_MATRIX, a[0], 0,
+                                        &ids[i]);
+   }
+   HD_CHECK(HYPREDRV_LinearSystemSetPCDOperators(
+      drv, (HYPRE_Matrix)ops[0], (HYPRE_Matrix)ops[1], (HYPRE_Matrix)ops[2]));
+   uint64_t did = HYPREDRV_MatlabHandleId(a[0]);
+   HYPREDRV_MatlabAttach(did, HYPREDRV_MATLAB_SLOT_PCD_FP, ids[0]);
+   HYPREDRV_MatlabAttach(did, HYPREDRV_MATLAB_SLOT_PCD_AP, ids[1]);
+   HYPREDRV_MatlabAttach(did, HYPREDRV_MATLAB_SLOT_PCD_MP, ids[2]);
+}
+
+static void
 HYPREDRV_MatlabCmdLinearSystemSetCoarseSchur(int nlhs, mxArray *plhs[], int na,
                                              const mxArray *a[])
 {
@@ -2164,6 +2188,7 @@ static const HYPREDRV_MatlabCommand HYPREDRV_matlab_commands[] = {
    HD_CMD("set_discrete_gradient", HYPREDRV_MatlabCmdLinearSystemSetDiscreteGradient, 2, 2),
    HD_CMD("set_discrete_curl", HYPREDRV_MatlabCmdLinearSystemSetDiscreteCurl, 2, 2),
    HD_CMD("set_coordinates", HYPREDRV_MatlabCmdLinearSystemSetCoordinates, 2, 4),
+   HD_CMD("set_pcd_operators", HYPREDRV_MatlabCmdLinearSystemSetPCDOperators, 4, 4),
    HD_CMD("set_coarse_schur", HYPREDRV_MatlabCmdLinearSystemSetCoarseSchur, 3, 3),
    HD_CMD("set_rhs", HYPREDRV_MatlabCmdLinearSystemSetRHS, 2, 2),
    HD_CMD("set_rhs_array", HYPREDRV_MatlabCmdSetRhsFromArray, 2, 2),

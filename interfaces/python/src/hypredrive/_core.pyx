@@ -685,6 +685,15 @@ cdef class HypreDriveCore:
                    <_c.HYPRE_Vector>_as_ptr(z, "z")),
                "HYPREDRV_LinearSystemSetCoordinates")
 
+    def set_pcd_operators_handle(self, object Fp, object Ap, object Mp):
+        self._require_open()
+        _check(_c.HYPREDRV_LinearSystemSetPCDOperators(
+                   self._handle,
+                   <_c.HYPRE_Matrix>_as_ptr(Fp, "Fp"),
+                   <_c.HYPRE_Matrix>_as_ptr(Ap, "Ap"),
+                   <_c.HYPRE_Matrix>_as_ptr(Mp, "Mp")),
+               "HYPREDRV_LinearSystemSetPCDOperators")
+
     def set_rhs_handle(self, object vec):
         self._require_open()
         _check(_c.HYPREDRV_LinearSystemSetRHS(

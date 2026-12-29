@@ -101,6 +101,10 @@ cdef extern from "HYPREDRV.h" nogil:
                                                  HYPRE_Vector x,
                                                  HYPRE_Vector y,
                                                  HYPRE_Vector z)
+    uint32_t HYPREDRV_LinearSystemSetPCDOperators(HYPREDRV_t hypredrv,
+                                                  HYPRE_Matrix mat_fp,
+                                                  HYPRE_Matrix mat_ap,
+                                                  HYPRE_Matrix mat_mp)
     uint32_t HYPREDRV_LinearSystemSetRHS(HYPREDRV_t hypredrv, HYPRE_Vector vec)
     uint32_t HYPREDRV_LinearSystemSetSolution(HYPREDRV_t hypredrv,
                                               HYPRE_Vector vec)

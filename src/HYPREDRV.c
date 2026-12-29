@@ -381,6 +381,11 @@ HYPREDRV_FWD_IJ(
 HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetCoarseSchur(HYPREDRV_t hypredrv, int level,
                                                     HYPRE_Matrix mat_S),
                 hypredrv_PreconSetCoarseSchur(hypredrv, level, (HYPRE_IJMatrix)mat_S))
+HYPREDRV_FWD_IJ(
+   HYPREDRV_LinearSystemSetPCDOperators(HYPREDRV_t hypredrv, HYPRE_Matrix mat_fp,
+                                        HYPRE_Matrix mat_ap, HYPRE_Matrix mat_mp),
+   hypredrv_PreconSetPCDOperators(hypredrv, (HYPRE_IJMatrix)mat_fp,
+                                  (HYPRE_IJMatrix)mat_ap, (HYPRE_IJMatrix)mat_mp))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetInitialGuess(HYPREDRV_t hypredrv, HYPRE_Vector vec),
              hypredrv_LinearSystemSetInitialGuess(hypredrv, GUESS_REPLACE, vec))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetSolution(HYPREDRV_t hypredrv, HYPRE_Vector vec),

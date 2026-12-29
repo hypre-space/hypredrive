@@ -2358,6 +2358,16 @@ preconditioner:
     <https://hypre.readthedocs.io/en/latest/api-sol-parcsr.html#_CPPv427HYPRE_MGRSetLevelFRelaxType12HYPRE_SolverP9HYPRE_Int>`_. Default
     value is `7` (Jacobi). Use ``none`` to deactivate F-relaxation.
 
+    ``ads`` applies one ADS V-cycle to an H(div) velocity block. It requires HYPRE
+    3.1.0-dev50 or newer, runs on CPUs only, is available at MGR level 0 of the
+    outermost MGR only, and needs the discrete gradient, discrete curl and vertex
+    coordinates (``HYPREDRV_LinearSystemSetDiscreteGradient()``,
+    ``HYPREDRV_LinearSystemSetDiscreteCurl()`` and
+    ``HYPREDRV_LinearSystemSetCoordinates()``) before the solver is created. Its options
+    are those of the :ref:`ADS <ads>` preconditioner. A component ``reuse`` block on it
+    is ignored with a warning, because an ADS setup cannot outlive the F block it was
+    built from.
+
     A nested managed ``amg`` F-relaxation may opt into
     ``symmetric_diagonal_scaling: on``. On CPUs this clones the extracted F block,
     forms the diagonal congruence ``D^{-1/2} A_FF D^{-1/2}``, and maps the AMG
@@ -2436,6 +2446,70 @@ preconditioner:
   level.
 
   ``coarsest_level`` also supports the same nested Krylov solver block described above.
+
+  The pressure convection-diffusion (PCD) coarse solver requires hypre
+  newer than 3.2.1 (develop version 12 or later). Before
+  creating the solver, pass the pressure convection-diffusion matrix
+  :math:`F_p`, Laplacian :math:`A_p`, and mass matrix :math:`M_p` to
+  ``HYPREDRV_LinearSystemSetPCDOperators`` in that order. Use MGR's coarse
+  grid numbering and partitioning. The application owns the matrices.
+  Supply them again after updating any operator and run setup before solving,
+  even if the preconditioner is retained between linear systems. Solving without
+  that setup is an error.
+
+  PCD overwrites the pressure correction. For a coarse right-hand side
+  :math:`f`, the default order (0) computes
+  :math:`u = s M_p^{-1} F_p A_p^{-1} f`. Order 1 reverses the inverses and
+  computes :math:`u = s A_p^{-1} F_p M_p^{-1} f`. The default sign
+  :math:`s=-1` corresponds to a negative pressure Schur complement.
+  Set ``schur_sign`` to 1 for the positive convention.
+
+  .. code-block:: yaml
+
+      coarsest_level:
+        pcd:
+          apply_order: 0
+          schur_sign: -1
+          mass_inv_type: lumped  # row sums of Mp, or diagonal for diag(Mp)
+          reuse_ap: off
+          amg:
+            max_iter: 1
+            coarsening:
+              strong_th: 0.25
+
+  The driver supplies an :math:`A_p` solver to hypre. The default BoomerAMG
+  configuration uses pivoted LU on the coarse grid. For singular pressure
+  operators, pin a pressure value or choose a suitable solver. The fallback
+  in hypre's internally created solver does not apply to injected solvers.
+  A nested Krylov block (``pcg``, ``gmres``, ``fgmres``, or ``bicgstab``)
+  can replace the ``amg`` block.
+
+  .. code-block:: yaml
+
+      coarsest_level:
+        pcd:
+          apply_order: 1
+          schur_sign: 1
+          reuse_ap: on
+          pcg:
+            max_iter: 5
+            preconditioner:
+              amg:
+                max_iter: 1
+
+  Enable ``reuse_ap`` only when the Laplacian values, partitioning and
+  matrix object stay fixed. By default, setup rebuilds the pressure solver
+  even when the application updates the matrix in place. A ``reuse`` block on
+  ``coarsest_level`` applies to that pressure solver too. The mass inverse
+  is recomputed on each setup.
+
+  The ``lidcavity`` example in ``examples/src/C_lidcavity`` keeps the
+  pressure Laplacian fixed while updating :math:`F_p` at every Newton step.
+  Its momentum and continuity blocks use :math:`-B^T` and :math:`B`,
+  respectively. Both inputs set ``schur_sign`` to 1 for the resulting positive
+  Schur complement and ``apply_order`` to 1 to apply the Laplacian inverse last.
+  Use ``-pcd -i fgmres-mgr-pcd.yml`` for stabilized Q1-Q1 or
+  ``-disc q2q1 -pcd -i fgmres-mgr-pcd-q2q1.yml`` for Taylor-Hood Q2-Q1.
 
 This example shows the default values for ``preconditioner:mgr``:
 

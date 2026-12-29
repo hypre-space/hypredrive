@@ -21,6 +21,7 @@ export hypredrive_error, SolveInfo, hypredrive_initialize, hypredrive_library_pa
        set_solver_preset!, linear_system_build!, linear_system_read_matrix!,
        set_matrix_handle!, set_prec_matrix_handle!, set_discrete_gradient_handle!,
        set_discrete_curl_handle!, set_coordinates_handles!, set_coarse_schur_handle!,
+       set_pcd_operators_handles!,
        set_rhs_handle!, set_solution_handle!, set_reference_solution_handle!,
        set_interleaved_dofmap!, set_contiguous_dofmap!, read_dofmap!, print_dofmap,
        print_linear_system, compute_eigenspectrum!, set_near_null_space!, set_null_space!,
@@ -1428,6 +1429,16 @@ function set_coordinates_handles!(session::HypreDriveSession, x::Ptr{Cvoid},
     _check(ccall(_sym(:HYPREDRV_LinearSystemSetCoordinates), UInt32,
                  (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), drv, x, y, z),
            "set coordinates handles")
+    return session
+end
+
+"Attach the externally owned pressure HYPRE_Matrix operators of MGR's `pcd` solver."
+function set_pcd_operators_handles!(session::HypreDriveSession, fp::Ptr{Cvoid},
+                                    ap::Ptr{Cvoid}, mp::Ptr{Cvoid})
+    drv = _require_open(session)
+    _check(ccall(_sym(:HYPREDRV_LinearSystemSetPCDOperators), UInt32,
+                 (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), drv, fp, ap, mp),
+           "set PCD operator handles")
     return session
 end
 

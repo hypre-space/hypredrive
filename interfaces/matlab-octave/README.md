@@ -249,6 +249,7 @@ hypredrive_mex('destroy', drv);
 | `set_matrix`, `set_prec_matrix`, `set_discrete_gradient`, `set_discrete_curl` `(h, hA)` | `HYPREDRV_LinearSystemSetMatrix`, `SetPrecMatrix`, `SetDiscreteGradient`, `SetDiscreteCurl` |
 | `set_rhs`, `set_initial_guess`, `set_solution`, `set_reference_solution` `(h, hv)` | `HYPREDRV_LinearSystemSetRHS`, `SetInitialGuess`, `SetSolution`, `SetReferenceSolution` (`[]` clears) |
 | `set_coordinates(h, hx[, hy[, hz]])`, `set_coarse_schur(h, level, hA)` | `HYPREDRV_LinearSystemSetCoordinates`, `SetCoarseSchur` |
+| `set_pcd_operators(h, hFp, hAp, hMp)` | `HYPREDRV_LinearSystemSetPCDOperators` |
 | `reset_initial_guess(h)` | `HYPREDRV_LinearSystemResetInitialGuess` |
 | `set_dofmap(h, ints)`, `set_interleaved_dofmap(h, nblk, ntypes)`, `set_contiguous_dofmap(h, nblk, ntypes)`, `print_dofmap(h, file)` | `HYPREDRV_LinearSystemSetDofmap`, `SetInterleavedDofmap`, `SetContiguousDofmap`, `PrintDofmap` |
 | `set_near_null_space(h, M)`, `set_null_space(h, M)` | `HYPREDRV_LinearSystemSetNearNullSpace`, `SetNullSpace` |

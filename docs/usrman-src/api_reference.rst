@@ -115,6 +115,7 @@ Linear System Setup
 - :cpp:func:`HYPREDRV_LinearSystemSetDiscreteGradient` - Attach a discrete gradient operator.
 - :cpp:func:`HYPREDRV_LinearSystemSetDiscreteCurl` - Attach a discrete curl operator.
 - :cpp:func:`HYPREDRV_LinearSystemSetCoordinates` - Attach coordinate data for the linear system.
+- :cpp:func:`HYPREDRV_LinearSystemSetPCDOperators` - Attach the pressure operators of MGR's PCD coarsest-level solver.
 - :cpp:func:`HYPREDRV_LinearSystemSetInitialGuess` - Set or rebuild the initial guess vector.
 - :cpp:func:`HYPREDRV_LinearSystemSetSolution` - Set the vector that receives the solver result.
 - :cpp:func:`HYPREDRV_LinearSystemSetReferenceSolution` - Set the reference solution used for error-aware workflows.

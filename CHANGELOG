@@ -9,6 +9,9 @@
 
 Unreleased
 
+- Add the PCD coarsest-level solver to MGR and HYPREDRV_LinearSystemSetPCDOperators (requires HYPRE develop newer than 3.2.1)
+- Add ADS F-relaxation to MGR (requires HYPRE 3.1.0 or newer)
+- Add 3D, RT0-P0, PCD, and augmented Lagrangian options to the lidcavity example, and Stokes modes to the graddiv example
 - Add the Rust interface (#268)
 - Add public API to update the Krylov tolerance between solves (#269)
 - Expose every public HYPREDRV_ API in all language interfaces (#270)

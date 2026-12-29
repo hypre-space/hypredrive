@@ -1,0 +1,45 @@
+linear_system:
+  dof_labels:
+    v_x: 0
+    v_y: 1
+    v_z: 2
+    p:   3
+
+solver:
+  fgmres:
+    max_iter: 200
+    krylov_dim: 200
+    print_level: 0
+    relative_tol: 1.0e-6
+
+preconditioner:
+  mgr:
+    tolerance: 0.0
+    max_iter: 1
+    print_level: 0
+    coarse_th: 0.0
+    level:
+      0:
+        f_dofs: [v_x, v_y, v_z]
+        f_relaxation:
+          amg:
+            print_level: 0
+            max_iter: 1
+            coarsening:
+              strong_th: 0.5
+              num_functions: 3
+        g_relaxation: none
+        restriction_type: injection
+        prolongation_type: blk-absrowsum
+        coarse_level_type: galerkin
+
+    coarsest_level:
+      pcd:
+        apply_order: 1
+        schur_sign: 1  # The momentum and continuity couplings have opposite signs.
+        reuse_ap: on
+        mass_inv_type: lumped
+        amg:
+          max_iter: 1
+          coarsening:
+            strong_th: 0.25

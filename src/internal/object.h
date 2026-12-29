@@ -23,6 +23,7 @@ struct hypredrv_struct
    HYPRE_IJVector          vec_nn, vec_ns;
    HYPRE_IJVector         *vec_s;
    hypredrv_MatrixSlot     mat_G, mat_C, mat_coarse_schur[MAX_MGR_LEVELS - 1];
+   hypredrv_MatrixSlot     mat_pcd[3]; /* Fp, Ap, Mp: always borrowed */
    HYPRE_Precon            precon;
    hypredrv_Solver        *solver;
    hypredrv_Solver        *kept_solver;

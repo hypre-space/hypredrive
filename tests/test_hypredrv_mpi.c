@@ -1836,6 +1836,7 @@ test_precon_operator_preflight_is_collective(void)
                                {hypredrv_VectorSlotIJ(&obj->vec_b),
                                 hypredrv_VectorSlotIJ(&obj->vec_b),
                                 hypredrv_VectorSlotIJ(&obj->vec_b)},
+                               NULL,
                                NULL};
    HYPRE_IJMatrix  shell    = NULL;
    if (!rank)

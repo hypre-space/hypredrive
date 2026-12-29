@@ -884,6 +884,25 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
         self.check("HYPREDRV_LinearSystemSetCoordinates", status)
     }
 
+    /// Set the pressure convection-diffusion, Laplacian and mass matrices used by
+    /// the `pcd` coarsest-level solver of MGR. Call it again after changing any of
+    /// them, also in place, and set the solver up before the next solve.
+    ///
+    /// # Safety
+    ///
+    /// The handles must be assembled ParCSR `HYPRE_IJMatrix`es in MGR's coarse grid
+    /// numbering that outlive this driver (always borrowed). Null is rejected. Call
+    /// collectively.
+    pub unsafe fn set_pcd_operators(
+        &mut self,
+        fp: Matrix,
+        ap: Matrix,
+        mp: Matrix,
+    ) -> Result<(), Error> {
+        let status = unsafe { ffi::HYPREDRV_LinearSystemSetPCDOperators(self.handle, fp, ap, mp) };
+        self.check("HYPREDRV_LinearSystemSetPCDOperators", status)
+    }
+
     /// Provide a user coarse Schur-complement matrix for MGR level `level` (null clears it).
     ///
     /// # Safety

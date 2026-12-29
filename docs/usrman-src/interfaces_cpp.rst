@@ -207,6 +207,8 @@ to the generated API reference.
      - :cpp:func:`HYPREDRV_LinearSystemSetDiscreteCurl`
    * - ``hypredrive::driver::set_coordinates``
      - :cpp:func:`HYPREDRV_LinearSystemSetCoordinates`
+   * - ``hypredrive::driver::set_pcd_operators``
+     - :cpp:func:`HYPREDRV_LinearSystemSetPCDOperators`
    * - ``hypredrive::driver::set_dofmap``
      - :cpp:func:`HYPREDRV_LinearSystemSetDofmap`
    * - ``hypredrive::driver::set_interleaved_dofmap``

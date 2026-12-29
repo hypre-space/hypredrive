@@ -43,6 +43,19 @@ if(HYPREDRV_ENABLE_TESTING)
         ARGS -n 9 9 9 -ns 1 -v 1
         RUN_SERIAL
     )
+    if(HYPREDRV_HAVE_HYPRE_30100_DEV50 AND NOT _hypredrv_gpu_enabled)
+        add_executable_test(graddiv_test_ads_stokes_1proc graddiv 1
+            ARGS -stokes -n 5 5 5 -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-ads-stokes.yml
+        )
+        # -stokes without -i uses the built-in MGR configuration
+        add_executable_test(graddiv_test_stokes_default_1proc graddiv 1
+            ARGS -stokes -n 5 5 5
+        )
+        if(TEST graddiv_test_ads_stokes_1proc)
+            set_property(TEST graddiv_test_ads_stokes_1proc APPEND PROPERTY
+                FAIL_REGULAR_EXPRESSION "did not converge" "200 *[|]")
+        endif()
+    endif()
     add_executable_test(graddiv_test_4proc graddiv 4
         ARGS -n 9 9 9 -P 2 2 1 -ns 1 -v 1
     )

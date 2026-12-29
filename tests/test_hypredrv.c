@@ -513,6 +513,7 @@ test_hypredrv_missing_objects_and_outputs(void)
    REJECTED(HYPREDRV_InputArgsSetPreconPreset(NULL, "poisson"));
    REJECTED(HYPREDRV_InputArgsSetSolverPreset(NULL, "poisson"));
    REJECTED(HYPREDRV_LinearSystemSetDiscreteCurl(NULL, NULL));
+   REJECTED(HYPREDRV_LinearSystemSetPCDOperators(NULL, NULL, NULL, NULL));
    REJECTED(HYPREDRV_LinearSystemReadDofmap(NULL));
    REJECTED(HYPREDRV_LinearSystemCopySolutionValues(NULL, 0, NULL));
    REJECTED(HYPREDRV_LinearSystemGetSolutionLength(NULL, &length));
@@ -524,6 +525,7 @@ test_hypredrv_missing_objects_and_outputs(void)
    REJECTED(HYPREDRV_InputArgsGetNumLinearSystems(obj, NULL));
    REJECTED(HYPREDRV_InputArgsGetNumPreconVariants(obj, NULL));
    REJECTED(HYPREDRV_InputArgsGetNumPreconVariants(obj, &count));
+   REJECTED(HYPREDRV_LinearSystemSetPCDOperators(obj, NULL, NULL, NULL));
    REJECTED(HYPREDRV_LinearSystemPrint(obj));
    REJECTED(HYPREDRV_LinearSystemPrintDofmap(obj, "unused"));
    REJECTED(HYPREDRV_LinearSystemGetSolutionLength(obj, NULL));
@@ -1654,6 +1656,146 @@ test_hypredrv_state_vectors_and_api_misc(void)
    ASSERT_EQ(HYPREDRV_AnnotateLevelBegin(obj, 1, "late", 0), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_AnnotateLevelEnd(obj, 1, "late", 0), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
+}
+
+/*-----------------------------------------------------------------------------
+ * MGR with the PCD coarsest-level solver
+ *-----------------------------------------------------------------------------*/
+
+#define PCD_TEST_YAML(outer, pcd)                                                  \
+   "general:\n  statistics: off\n  exec_policy: host\n"                            \
+   "linear_system:\n  init_guess_mode: zeros\n"                                    \
+   "solver:\n  gmres:\n    max_iter: 5\n"                                          \
+   "preconditioner:\n" outer "  mgr:\n    level:\n      0:\n        f_dofs: [0]\n" \
+   "        f_relaxation: jacobi\n        g_relaxation: none\n"                    \
+   "        restriction_type: injection\n        prolongation_type: jacobi\n"      \
+   "        coarse_level_type: rap\n    coarsest_level:\n      pcd:\n" pcd
+
+#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+/* The matrix [4 1; 1 3] with b = [4 2] gives the coarse residual 1, hence the
+ * correction c = sign * Fp / (Ap * Mp) and the solution [1 - c/4, c]. */
+static void
+check_pcd_apply(HYPREDRV_t obj, HYPRE_IJVector b, HYPRE_IJVector x, double correction,
+                double tol)
+{
+   HYPRE_BigInt  rows[2] = {0, 1};
+   HYPRE_Complex sol[2]  = {0.0, 0.0};
+   ASSERT_EQ(HYPRE_IJVectorSetValues(x, 2, rows, sol), 0);
+   ASSERT_EQ(HYPRE_IJVectorAssemble(x), 0);
+   ASSERT_EQ(HYPREDRV_PreconApply(obj, (HYPRE_Vector)b, (HYPRE_Vector)x), ERROR_NONE);
+   ASSERT_EQ(get_test_ijvector_values(x, 2, rows, sol), 0);
+   ASSERT_EQ_DOUBLE(sol[0], 1.0 - correction / 4.0, tol);
+   ASSERT_EQ_DOUBLE(sol[1], correction, tol);
+}
+#endif
+
+static void
+test_mgr_pcd_operators(void)
+{
+   reset_state();
+   ASSERT_EQ(HYPREDRV_Initialize(), ERROR_NONE);
+   HYPRE_IJMatrix A  = create_test_ijmatrix_2x2(4.0, 1.0, 1.0, 3.0);
+   HYPRE_IJVector b  = create_test_ijvector_2x1(4.0, 2.0);
+   HYPRE_IJVector x  = create_test_ijvector_2x1(0.0, 0.0);
+   HYPRE_IJMatrix Fp = create_test_ijmatrix_1x1(2.0);
+   HYPRE_IJMatrix Ap = create_test_ijmatrix_1x1(5.0);
+   HYPRE_IJMatrix Mp = create_test_ijmatrix_1x1(4.0);
+
+#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+#define SET_PCD(obj, F, L)                                                         \
+   HYPREDRV_LinearSystemSetPCDOperators(obj, (HYPRE_Matrix)(F), (HYPRE_Matrix)(L), \
+                                        (HYPRE_Matrix)Mp)
+   const char *yamls[] = {
+      PCD_TEST_YAML("", "        schur_sign: 1\n"),
+      PCD_TEST_YAML("", "        mass_inv_type: diagonal\n        apply_order: 1\n"
+                        "        pcg:\n          max_iter: 5\n"),
+      /* The reuse policy keeps the preconditioner, and reuse_ap its Ap solver */
+      PCD_TEST_YAML("  reuse:\n    linear_system_ids: [0]\n",
+                    "        schur_sign: 1\n        reuse_ap: on\n"),
+      PCD_TEST_YAML("  reuse:\n    linear_system_ids: [0]\n", "        schur_sign: -1\n"),
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+      /* The operators are converted to the preconditioner's precision */
+      PCD_TEST_YAML("", "        schur_sign: 1\n        reuse_ap: on\n"
+                        "    precision: single\n"),
+      PCD_TEST_YAML("", "        pcg:\n          max_iter: 5\n    precision: single\n"),
+#endif
+   };
+   for (size_t i = 0; i < sizeof(yamls) / sizeof(yamls[0]); i++)
+   {
+      const double sign = (i % 2) ? -1.0 : 1.0, tol = i < 4 ? 1.0e-12 : 1.0e-6;
+      HYPREDRV_t   obj = NULL;
+      ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+      parse_yaml_into_obj(obj, yamls[i]);
+      ASSERT_EQ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 1, 2), ERROR_NONE);
+      attach_library_scalar_system(obj, A, b);
+
+      /* Missing operators are reported at creation, and a rejected set installs none */
+      ASSERT_HAS_FLAG(HYPREDRV_PreconCreate(obj), ERROR_INVALID_PRECON);
+      clear_errors();
+      ASSERT_HAS_FLAG(SET_PCD(obj, Fp, NULL), ERROR_INVALID_VAL);
+      clear_errors();
+      ASSERT_NULL(obj->mat_pcd[0].handle);
+
+      ASSERT_EQ(SET_PCD(obj, Fp, Ap), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_PreconSetup(obj), ERROR_NONE);
+      check_pcd_apply(obj, b, x, sign * 0.1, tol);
+
+      /* New operators keep the preconditioner but must be set up before they apply */
+      HYPRE_Precon   precon = obj->precon;
+      HYPRE_IJMatrix Fp2    = create_test_ijmatrix_1x1(6.0);
+      ASSERT_EQ(SET_PCD(obj, Fp2, Ap), ERROR_NONE);
+      ASSERT_PTR_EQ(obj->precon, precon);
+      ASSERT_HAS_FLAG(HYPREDRV_PreconApply(obj, (HYPRE_Vector)b, (HYPRE_Vector)x),
+                      ERROR_INVALID_PRECON);
+      clear_errors();
+      ASSERT_EQ(HYPREDRV_PreconCreate(obj), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_PreconSetup(obj), ERROR_NONE);
+      check_pcd_apply(obj, b, x, sign * 0.3, tol);
+
+      /* Another Laplacian is set up also with reuse_ap */
+      HYPRE_IJMatrix Ap2 = create_test_ijmatrix_1x1(3.0);
+      ASSERT_EQ(SET_PCD(obj, Fp2, Ap2), ERROR_NONE);
+      ASSERT_EQ(HYPREDRV_PreconSetup(obj), ERROR_NONE);
+      check_pcd_apply(obj, b, x, sign * 0.5, tol);
+
+      ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+      ASSERT_EQ(HYPRE_IJMatrixDestroy(Fp2), 0);
+      ASSERT_EQ(HYPRE_IJMatrixDestroy(Ap2), 0);
+   }
+#undef SET_PCD
+#else
+   HYPREDRV_t obj = NULL;
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+   parse_yaml_into_obj(obj, PCD_TEST_YAML("", "        schur_sign: 1\n"));
+   ASSERT_EQ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 1, 2), ERROR_NONE);
+   attach_library_scalar_system(obj, A, b);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetPCDOperators(obj, (HYPRE_Matrix)Fp, (HYPRE_Matrix)Ap,
+                                                  (HYPRE_Matrix)Mp),
+             ERROR_NONE);
+   ASSERT_HAS_FLAG(HYPREDRV_PreconCreate(obj), ERROR_INVALID_PRECON);
+   clear_errors();
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+#endif
+
+   /* The operators are borrowed, also without library mode */
+   HYPREDRV_t owner = NULL;
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &owner), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetPCDOperators(owner, (HYPRE_Matrix)Fp,
+                                                  (HYPRE_Matrix)Ap, (HYPRE_Matrix)Mp),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_Destroy(&owner), ERROR_NONE);
+   ASSERT_EQ_DOUBLE(get_test_ijmatrix_1x1(Fp), 2.0, 1.0e-12);
+
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(Fp), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(Ap), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(Mp), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(x), 0);
+   ASSERT_EQ(HYPRE_IJVectorDestroy(b), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(A), 0);
    ASSERT_EQ(HYPREDRV_Finalize(), ERROR_NONE);
 }
 
@@ -3001,6 +3143,7 @@ main(int argc, char **argv)
    RUN_TEST(test_hypredrv_presets_variants_and_getters);
    RUN_TEST(test_hypredrv_solver_lifecycle_and_precons);
    RUN_TEST(test_hypredrv_state_vectors_and_api_misc);
+   RUN_TEST(test_mgr_pcd_operators);
    RUN_TEST(test_hypredrv_ownership_and_setters);
    RUN_TEST(test_hypredrv_precon_reuse_schedules);
    RUN_TEST(test_hypredrv_adaptive_reuse_and_context);

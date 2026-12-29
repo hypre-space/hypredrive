@@ -13,6 +13,9 @@
 /* Define to 1 if Caliper instrumentation is enabled. */
 #cmakedefine HYPREDRV_USING_CALIPER
 
+/* Define to 1 when the linked hypre provides the custom MGR-PCD API. */
+#cmakedefine HYPREDRV_HAVE_HYPRE_MGRPCD 1
+
 /* Define to 1 when hypredrive is built in Debug mode. */
 #cmakedefine HYPREDRV_USING_DEBUG 1
 

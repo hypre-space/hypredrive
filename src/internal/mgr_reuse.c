@@ -10,8 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "_hypre_utilities.h" /* hypre_Solver */
+#include "_hypre_parcsr_mv.h" /* hypre_ParCSRMatrix, hypre_Solver */
 #include "internal/error.h"
+#include "internal/linsys.h"
 #include "internal/mgr_internal.h"
 #include "logging.h"
 
@@ -94,7 +95,8 @@ MGRComponentIsManaged(MGRComponentKind kind, const MGRComponent_args *cfg)
    if (cfg->use_krylov && cfg->krylov) return true;
    MGRManagedMethod m = hypredrv_MGRResolveMethod(kind, cfg->type);
    if (m == MGR_METHOD_NONE) return false;
-   if (m == MGR_METHOD_SCHWARZ || (kind == MGR_COMPONENT_COARSE && m == MGR_METHOD_FSAI))
+   if (m == MGR_METHOD_SCHWARZ || m == MGR_METHOD_PCD ||
+       (kind == MGR_COMPONENT_COARSE && m == MGR_METHOD_FSAI))
       return (bool)(hypredrv_MGRMethodSpecGet(m)->setup != NULL);
    return true;
 }
@@ -124,9 +126,11 @@ hypredrv_MGRListComponents(MGR_args *args, MGRComponent out[MGR_MAX_COMPONENTS])
       out[n++] = MGR_COMP(&args->level[l].g_relaxation, &args->keep_grelax[l],
                           &args->grelax[l], MGR_COMPONENT_GRELAX, a, l);
    }
-   out[n++] = MGR_COMP(&args->coarsest_level, &args->keep_csolver, &args->csolver,
-                       MGR_COMPONENT_COARSE, args->num_active_levels, -1);
-   return n;
+   out[n] = MGR_COMP(&args->coarsest_level, &args->keep_csolver, &args->csolver,
+                     MGR_COMPONENT_COARSE, args->num_active_levels, -1);
+   /* The component of a PCD solver is its solver for Ap. */
+   if (hypredrv_MGRUsesPCD(args)) out[n].krylov = args->coarsest_level.pcd.krylov;
+   return n + 1;
 }
 
 static const char *const g_comp_names[3] = {[MGR_COMPONENT_FRELAX] = "f_relaxation",
@@ -179,7 +183,7 @@ hypredrv_MGRProjectNestedRemainingRBMs(NestedKrylov_args *krylov, MGR_args *mgr_
 bool
 hypredrv_MGRSolveBypassesHypre(const MGR_args *args)
 {
-   return (bool)(!args->num_active_levels &&
+   return (bool)(!args->num_active_levels && !hypredrv_MGRUsesPCD(args) &&
                  (args->csolver ? args->csolver_type != 0
                                 : args->coarsest_level.krylov &&
                                      args->coarsest_level.krylov->runtime));
@@ -211,6 +215,126 @@ MGRCoarseSolverDestroy(MGR_args *args)
    args->csolver_type = -1;
 }
 
+#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+static int MGRSetSetupReuseFlag(HYPRE_Solver solver, int set_reuse);
+
+static bool
+MGRPCDCreateApSolver(MGR_args *args)
+{
+   NestedKrylov_args *nk = args->coarsest_level.pcd.krylov;
+   args->pcd_ap          = NULL;
+   MGRCoarseSolverDestroy(args);
+   if (nk)
+   {
+      hypredrv_NestedKrylovRelease(nk);
+      return (
+         bool)(hypredrv_MGRProjectNestedRemainingRBMs(nk, args,
+                                                      args->num_active_levels) &&
+               hypredrv_NestedKrylovCreate(args->comm, nk, args->dofmap, args->vec_nn));
+   }
+   HYPRE_Solver cand = NULL;
+   hypredrv_MGRMethodCreate(MGR_METHOD_PCD, &args->coarsest_level, &cand, true);
+   if (!hypredrv_MGRVerifyCandidate(args->comm, cand, hypredrv_AMGDestroy,
+                                    "MGR PCD pressure solver"))
+      return false;
+   args->csolver      = cand;
+   args->csolver_type = MGR_SOLVER_TYPE_PCD;
+   return true;
+}
+
+/* hypre reads the operators in place, so they must be at the MGR precision. */
+static bool
+MGRPCDConvertOperators(MGR_args *args, HYPRE_ParCSRMatrix ops[3])
+{
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+   for (int i = 0; i < 3; i++)
+   {
+      HYPRE_ParCSRMatrix *copy = &args->pcd_copy[i];
+      if (hypre_ParCSRMatrixPrecision((hypre_ParCSRMatrix *)ops[i]) == args->precision)
+         continue;
+      bool ok = (bool)(!*copy ||
+                       hypredrv_PrecisionMatrixRefresh(args->comm, ops[i], copy, NULL) !=
+                          PRECISION_REFRESH_FAILED);
+      if (!*copy)
+         *copy = hypredrv_PrecisionMatrixClone(args->comm, ops[i], args->precision);
+      if (!ok || !*copy)
+      {
+         hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                            "Failed to convert the PCD pressure operators to the "
+                            "preconditioner precision");
+         return false;
+      }
+      ops[i] = *copy;
+   }
+#else
+   (void)args;
+   (void)ops;
+#endif
+   return true;
+}
+
+/* Installs PCD as the coarsest solver, on the pressure operators and Ap solver as they
+ * are now. */
+static int
+MGRPCDAttach(MGR_args *args, HYPRE_Solver parent)
+{
+   MGRPCD_args       *pcd    = &args->coarsest_level.pcd;
+   NestedKrylov_args *nk     = pcd->krylov;
+   HYPRE_ParCSRMatrix ops[3] = {NULL, NULL, NULL};
+   for (int i = 0; args->pcd_ops && i < 3; i++)
+      ops[i] = hypredrv_IJMatrixParCSR(hypredrv_MatrixSlotIJ(&args->pcd_ops[i]));
+   if (!ops[0] || !ops[1] || !ops[2])
+      hypredrv_ErrorFail(
+         ERROR_INVALID_PRECON,
+         "MGR coarsest_level 'pcd' requires the pressure operators (Fp, Ap, Mp) to be "
+         "passed via HYPREDRV_LinearSystemSetPCDOperators before solver creation");
+   if (hypredrv_MGRHypreErrorOutstanding())
+      hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                         "Cannot set up MGR PCD with an outstanding hypre error");
+   bool cached = (bool)(nk ? nk->runtime != NULL
+                           : args->csolver && args->csolver_type == MGR_SOLVER_TYPE_PCD);
+   int  create = 0;
+   if (!hypredrv_MGRAdmitCollective(args->comm, !cached, MGR_SOLVER_TYPE_PCD, nk != NULL,
+                                    &create, "MGR PCD setup failed on another rank"))
+      return 0;
+   HYPRE_ParCSRMatrix source_ap = ops[1];
+   if ((create && !MGRPCDCreateApSolver(args)) || !MGRPCDConvertOperators(args, ops))
+      return 0;
+   HYPRE_Solver ap_solver = nk ? (HYPRE_Solver)nk : args->csolver;
+   if (pcd->reuse_ap) MGRSetSetupReuseFlag(ap_solver, args->pcd_ap == source_ap);
+   args->pcd_ap = source_ap;
+
+   HYPRE_Int prior = HYPRE_GetError(); /* the setters return hypre's sticky flag */
+   HYPRE_MGRPCDSetApSolver(parent, ap_solver);
+   HYPRE_MGRPCDSetOperators(parent, ops[0], ops[1], ops[2]);
+   HYPRE_MGRPCDSetApplyOrder(parent, pcd->apply_order);
+   HYPRE_MGRPCDSetMassInvType(parent, pcd->mass_inv_type);
+   HYPRE_MGRPCDSetSchurSign(parent, pcd->schur_sign);
+   if (hypredrv_CommAllOk(args->comm, !(HYPRE_GetError() & ~prior))) return 1;
+   hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                      "Failed to configure the MGR PCD coarse solver");
+   return 0;
+}
+#endif
+
+bool
+hypredrv_MGRPrepareSetup(MGR_args *args, HYPRE_Solver parent)
+{
+#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+   if (hypredrv_MGRUsesPCD(args))
+   {
+      HYPRE_Precision previous = hypredrv_PrecisionPush(args->precision);
+      int             attached = MGRPCDAttach(args, parent);
+      hypredrv_PrecisionPop(previous);
+      return (bool)attached;
+   }
+#else
+   (void)args;
+   (void)parent;
+#endif
+   return true;
+}
+
 int
 hypredrv_MGRCoarseSolverAttach(MGR_args *args, HYPRE_Solver parent, int refresh,
                                const Stats *stats, int next_ls_id)
@@ -221,6 +345,14 @@ hypredrv_MGRCoarseSolverAttach(MGR_args *args, HYPRE_Solver parent, int refresh,
                          "MGR coarse solver requires a parent hierarchy");
       return 0;
    }
+#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+   if (hypredrv_MGRUsesPCD(args))
+   {
+      HYPREDRV_LOG_COMMF(2, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats), next_ls_id,
+                         "MGR coarsest solver selected: pcd");
+      return MGRPCDAttach(args, parent);
+   }
+#endif
    MGRComponent_args   *cfg    = &args->coarsest_level;
    HYPRE_Int            type   = cfg->type == -1 ? 0 : cfg->type;
    MGRManagedMethod     method = hypredrv_MGRResolveMethod(MGR_COMPONENT_COARSE, type);
@@ -273,9 +405,9 @@ MGRHasNestedFRelaxWrapper(const MGR_args *args)
    return false;
 }
 
-/* hypre solves read the matrix they are given, except two that read the matrix of their
- * setup: rap-mod-ilu0 and the v(1,0) F-relaxation of an MGR. The parent or the
- * application may have freed or replaced it by the time a kept component runs. */
+/* hypre solves read the matrix they are given, except three that read the matrix of
+ * their setup: rap-mod-ilu0, ADS and the v(1,0) F-relaxation of an MGR. The parent or
+ * the application may have freed or replaced it by the time a kept component runs. */
 enum
 {
    MGR_FRLX_TYPE_VCYCLE  = 1,
@@ -299,21 +431,28 @@ AMGReadsSetupMatrix(const AMG_args *amg)
 static bool MGRNodeReadsSetupMatrix(const MGR_args *, void *);
 
 static bool
+NestedKrylovReadsSetupMatrix(const NestedKrylov_args *krylov)
+{
+   const precon_args *precon = &krylov->precon;
+   if (!krylov->has_precon) return false;
+   return (
+      bool)((precon->method == PRECON_ILU && ILUReadsSetupMatrix(&precon->ilu)) ||
+            (precon->method == PRECON_BOOMERAMG && AMGReadsSetupMatrix(&precon->amg)) ||
+            (precon->method == PRECON_MGR &&
+             hypredrv_MGRWalkTree(&precon->mgr, MGRNodeReadsSetupMatrix, NULL)));
+}
+
+static bool
 MGRComponentReadsSetupMatrix(MGRComponentKind kind, const MGRComponent_args *cfg)
 {
-   if (cfg->use_krylov && cfg->krylov)
-   {
-      const precon_args *precon = &cfg->krylov->precon;
-      if (!cfg->krylov->has_precon) return false;
-      return (bool)((precon->method == PRECON_ILU && ILUReadsSetupMatrix(&precon->ilu)) ||
-                    (precon->method == PRECON_BOOMERAMG &&
-                     AMGReadsSetupMatrix(&precon->amg)) ||
-                    (precon->method == PRECON_MGR &&
-                     hypredrv_MGRWalkTree(&precon->mgr, MGRNodeReadsSetupMatrix, NULL)));
-   }
+   if (cfg->use_krylov && cfg->krylov) return NestedKrylovReadsSetupMatrix(cfg->krylov);
    MGRManagedMethod method = hypredrv_MGRResolveMethod(kind, cfg->type);
-   return (bool)((method == MGR_METHOD_ILU && ILUReadsSetupMatrix(&cfg->ilu)) ||
-                 (method == MGR_METHOD_AMG && AMGReadsSetupMatrix(&cfg->amg)));
+   if (method == MGR_METHOD_PCD && cfg->pcd.krylov)
+      return NestedKrylovReadsSetupMatrix(cfg->pcd.krylov);
+   return (bool)(method == MGR_METHOD_ADS ||
+                 (method == MGR_METHOD_ILU && ILUReadsSetupMatrix(&cfg->ilu)) ||
+                 ((method == MGR_METHOD_AMG || method == MGR_METHOD_PCD) &&
+                  AMGReadsSetupMatrix(&cfg->amg)));
 }
 
 static bool
@@ -330,11 +469,23 @@ MGRNodeReadsSetupMatrix(const MGR_args *args, void *ctx)
    return MGRComponentReadsSetupMatrix(MGR_COMPONENT_COARSE, &args->coarsest_level);
 }
 
+/* Whether the Ap solver outlives its setup on `reuse_ap`, by which the application
+ * promises that Ap stays alive and unchanged. A converted copy of Ap does not. */
+static bool
+MGRPCDKeepsApSolver(const MGRComponent_args *coarsest)
+{
+   return (bool)(coarsest->type == MGR_SOLVER_TYPE_PCD && !coarsest->use_krylov &&
+                 coarsest->pcd.reuse_ap &&
+                 (coarsest->amg.precision == HYPRE_OBJECT_PRECISION ||
+                  !MGRComponentReadsSetupMatrix(MGR_COMPONENT_COARSE, coarsest)));
+}
+
 static int
 MGRReuseShouldKeep(const MGRComponent *c, const IntArray *starts, const Stats *stats,
                    int next_ls_id)
 {
    const MGRComponentReuse_args *r = &c->config->reuse;
+   if (c->kind == MGR_COMPONENT_COARSE && MGRPCDKeepsApSolver(c->config)) return 1;
    return r->present && r->args.policy == PRECON_REUSE_POLICY_STATIC &&
           !MGRComponentReadsSetupMatrix(c->kind, c->config) &&
           !hypredrv_PreconReuseShouldRebuildStatic(&r->args, starts, stats, next_ls_id);
@@ -358,6 +509,12 @@ MGRSetSetupReuseFlag(HYPRE_Solver solver, int set_reuse)
 static void
 MGRRefreshOneComponent(MGR_args *args, HYPRE_Solver parent, const MGRComponent *c)
 {
+   if (c->kind == MGR_COMPONENT_COARSE && hypredrv_MGRUsesPCD(args))
+   {
+      /* The setup attaches PCD again: only the Ap solver may hold on to an old one. */
+      MGRSetSetupReuseFlag(c->krylov ? (HYPRE_Solver)c->krylov : *c->native, 0);
+      return;
+   }
    if (c->krylov)
    {
       NestedKrylov_args *nk  = c->krylov;
@@ -539,7 +696,12 @@ hypredrv_MGRSelectCachedSolversToKeep(MGR_args *args, const IntArray *starts,
 {
    MGRResetKeepFlags(args);
 #if HYPRE_CHECK_MIN_VERSION(30100, 50)
-   if (!args || MGRHasNestedFRelaxWrapper(args)) return;
+   if (!args) return;
+   if (MGRHasNestedFRelaxWrapper(args))
+   {
+      args->keep_csolver = (HYPRE_Int)MGRPCDKeepsApSolver(&args->coarsest_level);
+      return;
+   }
    MGRComponent comps[MGR_MAX_COMPONENTS];
    for (int i = 0, n = hypredrv_MGRListComponents(args, comps); i < n; i++)
    {
@@ -575,7 +737,10 @@ hypredrv_MGRDestroyCachedSolvers(MGR_args *args, int hypre_destroyed)
    {
       if (args->coarsest_level.krylov)
          hypredrv_NestedKrylovRelease(args->coarsest_level.krylov);
+      if (hypredrv_MGRUsesPCD(args) && args->coarsest_level.pcd.krylov)
+         hypredrv_NestedKrylovRelease(args->coarsest_level.pcd.krylov);
       MGRCoarseSolverDestroy(args);
+      args->pcd_ap = NULL;
    }
    for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
    {
@@ -624,6 +789,7 @@ hypredrv_MGRDestroy(MGR_args *args, HYPRE_Solver *solver_ptr, int was_setup)
       /* Likewise borrowed by the parent just destroyed. */
       for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
          hypredrv_PrecisionMatrixDestroy(&args->coarse_schur_copy[i]);
+      for (int i = 0; i < 3; i++) hypredrv_PrecisionMatrixDestroy(&args->pcd_copy[i]);
    }
 }
 
@@ -636,6 +802,7 @@ hypredrv_MGRForgetCachedSolvers(MGR_args *args)
          hypredrv_AMGDestroyRBMs(&args->level[i].f_relaxation.amg);
    args->csolver      = NULL;
    args->csolver_type = -1;
+   args->pcd_ap       = NULL;
    memset(args->frelax, 0, sizeof(args->frelax));
    memset(args->frelax_meta, 0, sizeof(args->frelax_meta));
    memset(args->grelax, 0, sizeof(args->grelax));

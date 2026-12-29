@@ -139,7 +139,8 @@ hypredrv_ObjectHasAttachments(const hypredrv_t *hypredrv)
              hypredrv->vec_x.handle || hypredrv->vec_x0.handle ||
              hypredrv->vec_xref.handle || hypredrv->mat_G.handle ||
              hypredrv->mat_C.handle || hypredrv->vec_coord[0].handle ||
-             hypredrv->vec_coord[1].handle || hypredrv->vec_coord[2].handle);
+             hypredrv->vec_coord[1].handle || hypredrv->vec_coord[2].handle ||
+             hypredrv->mat_pcd[0].handle);
    for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
       attached = (bool)(attached || hypredrv->mat_coarse_schur[i].handle);
    return attached;
@@ -587,7 +588,7 @@ ValidateSolverSystem(hypredrv_t *hypredrv, SolverPreparation op, bool has_pm,
    bool precon_bad =
       (bool)(!hypredrv->precon ||
              (k_req[op].apply && hypredrv->precon->args->method != PRECON_NONE &&
-              !hypredrv->precon_is_setup));
+              (!hypredrv->precon_is_setup || hypredrv->precon->operators_changed)));
    if ((!k_req[op].solver || has_pm) && precon_bad)
       hypredrv_ErrorFail(ERROR_INVALID_PRECON, "%s",
                          k_req[op].apply
@@ -891,7 +892,8 @@ hypredrv_ObjectPreconCreate(hypredrv_t *hypredrv)
                              {hypredrv_VectorSlotIJ(&hypredrv->vec_coord[0]),
                               hypredrv_VectorSlotIJ(&hypredrv->vec_coord[1]),
                               hypredrv_VectorSlotIJ(&hypredrv->vec_coord[2])},
-                             hypredrv->mat_coarse_schur};
+                             hypredrv->mat_coarse_schur,
+                             hypredrv->mat_pcd};
       hypredrv_PreconCreate(hypredrv->comm, pargs, hypredrv->dofmap, hypredrv->vec_nn,
                             &hypredrv->precon, hypredrv->stats, next_ls_id, &ops);
       if (!hypredrv_ErrorCodeActive() && hypredrv->precon &&
@@ -1067,8 +1069,8 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
    int          rerun_mgr =
       hypredrv->precon && pargs->method == PRECON_MGR &&
       hypredrv_MGRComponentReuseSetupMode(&pargs->mgr, hypredrv->stats, next_ls_id);
-   int skip_precon =
-      hypredrv->precon && hypredrv->precon_is_setup && !should_rebuild && !rerun_mgr;
+   int skip_precon = hypredrv->precon && hypredrv->precon_is_setup && !should_rebuild &&
+                     !rerun_mgr && !hypredrv->precon->operators_changed;
    HYPREDRV_LOG_OBJECTF(2, hypredrv,
                         "solver setup decisions: rebuild_precon=%d rerun_mgr_setup=%d "
                         "skip_precon_setup=%d",

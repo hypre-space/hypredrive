@@ -2092,3 +2092,28 @@ if(HYPREDRV_ENABLE_COMPRESSION)
 else()
     message(STATUS "Compression support disabled (HYPREDRV_ENABLE_COMPRESSION=OFF)")
 endif()
+
+# MGR-PCD is in hypre since 3.2.1 (develop 12). Look for its declarations rather than
+# the version, which shallow clones and earlier PCD branches do not report correctly.
+set(HYPREDRV_HAVE_HYPRE_MGRPCD FALSE)
+hypredrv_collect_hypre_include_dirs(_hypredrv_custom_api_includes INCLUDE_SOURCE_SUBDIRS)
+foreach(_hypredrv_api_dir IN LISTS _hypredrv_custom_api_includes)
+    if(EXISTS "${_hypredrv_api_dir}/HYPRE_parcsr_ls.h")
+        if(NOT HYPREDRV_HAVE_HYPRE_MGRPCD)
+            file(STRINGS "${_hypredrv_api_dir}/HYPRE_parcsr_ls.h"
+                 _hypredrv_pcd_decl REGEX "HYPRE_MGRPCDSet[A-Za-z]+[ 	]*[(]")
+            # PCD branches before the merge used an unsigned, additive correction.
+            if(_hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetOperators" AND
+               _hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetApSolver" AND
+               _hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetApplyOrder" AND
+               _hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetMassInvType" AND
+               _hypredrv_pcd_decl MATCHES "HYPRE_MGRPCDSetSchurSign")
+                set(HYPREDRV_HAVE_HYPRE_MGRPCD TRUE)
+            endif()
+        endif()
+        if(HYPREDRV_HAVE_HYPRE_MGRPCD)
+            break()
+        endif()
+    endif()
+endforeach()
+message(STATUS "HYPRE MGR-PCD API available: ${HYPREDRV_HAVE_HYPRE_MGRPCD}")

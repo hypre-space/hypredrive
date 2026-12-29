@@ -274,7 +274,7 @@ must outlive the driver.
    * - Linear system (``unsafe``, raw handles)
      - ``set_matrix``, ``set_precon_matrix``, ``set_discrete_gradient``,
        ``set_discrete_curl``, ``set_coordinates``, ``set_coarse_schur``,
-       ``set_rhs_vector``, ``set_solution_vector``,
+       ``set_pcd_operators``, ``set_rhs_vector``, ``set_solution_vector``,
        ``set_reference_solution``, ``matrix``, ``rhs_vector``,
        ``solution_vector``, ``rhs_values_ptr``, ``solution_values_ptr``
    * - State vectors

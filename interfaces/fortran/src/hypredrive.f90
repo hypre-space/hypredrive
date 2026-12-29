@@ -38,7 +38,7 @@ module hypredrive
    public :: HYPREDRV_LinearSystemSetNearNullSpace, HYPREDRV_LinearSystemSetNullSpace
    public :: HYPREDRV_ErrorCodeClear, HYPREDRV_LinearSystemSetCoarseSchur
    public :: HYPREDRV_LinearSystemSetCoordinates, HYPREDRV_LinearSystemSetDiscreteCurl
-   public :: HYPREDRV_LinearSystemSetDiscreteGradient
+   public :: HYPREDRV_LinearSystemSetDiscreteGradient, HYPREDRV_LinearSystemSetPCDOperators
    public :: HYPREDRV_LinearSystemGetSolutionValues, HYPREDRV_LinearSystemCopySolutionValues
    public :: HYPREDRV_LinearSystemGetSolutionLength, HYPREDRV_LinearSystemGetSolutionNorm
    public :: HYPREDRV_LinearSystemGetSolution, HYPREDRV_LinearSystemGetRHSValues
@@ -96,6 +96,13 @@ module hypredrive
          bind(C, name="HYPREDRV_LinearSystemSetCoordinates") result(ierr)
          import :: c_int32_t, c_ptr
          type(c_ptr), value :: hypredrv, x, y, z
+         integer(c_int32_t) :: ierr
+      end function
+
+      function HYPREDRV_LinearSystemSetPCDOperators(hypredrv, mat_fp, mat_ap, mat_mp) &
+         bind(C, name="HYPREDRV_LinearSystemSetPCDOperators") result(ierr)
+         import :: c_int32_t, c_ptr
+         type(c_ptr), value :: hypredrv, mat_fp, mat_ap, mat_mp
          integer(c_int32_t) :: ierr
       end function
 

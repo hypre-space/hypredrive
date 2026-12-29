@@ -26,7 +26,6 @@
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define HL(a) (a), ARRAY_SIZE(a)
 #define HE NULL, 0
-#define HS(a, off) ((a) + (off)), (ARRAY_SIZE(a) - (off))
 #define HNF(v, nm, ttl, h, gk, gv, ch, rs, flg) \
    static const HelpNode v = {(nm), (ttl), (h), (gk), (gv), ch, (rs), (flg)}
 #define HN(v, nm, ttl, pfx, ch, flg)                          \
@@ -109,6 +108,11 @@ static const struct
    {"chebyshev", "scale", "Scale Chebyshev coefficients"},
    {"mgr", "relax_type", "Default MGR relaxation type"},
    {"ads", "cycle_type", "ADS auxiliary-space solver cycle type"},
+   {"pcd", "apply_order", "Apply the pressure Laplacian inverse first (0) or last (1)"},
+   {"pcd", "mass_inv_type",
+    "Mass inverse from the row sums (lumped) or the diagonal of the pressure mass"},
+   {"pcd", "schur_sign", "Sign of the pressure correction"},
+   {"pcd", "reuse_ap", "Keep the setup of an unchanged pressure Laplacian's solver"},
    {"history", "level", "Solver level id sampled by the history source"},
    {"linear_system", "interface", "Matrix/vector interface: ij, struct or sstruct"},
    {"solver", "amg", "BoomerAMG as the solver (no preconditioner section)"},
@@ -330,8 +334,8 @@ static const struct
 
 static const HelpNode NRoot, NGen, NLS, NPrSys, NPrSel, NEig, NScl, NSolv, NPCG, NGMRES,
    NFGMRES, NBiCG, NPre, NAMG, NAMGi, NAMGa, NAMGc, NAMGr, NAMGs, NCheb, NILU, NFSAI,
-   NAMS, NADS, NMGR, NMGRl, NMGRc, NMGRf, NMGRg, NReuse, NRGrd, NRAdp, NRScr, NRMn, NRXf,
-   NRHs, NDSLU, NMUMPS, NMICNTL, NMCNTL, NPFMG, NSMG, NSysPFMG, NSplit, NSSAMG;
+   NAMS, NADS, NMGR, NMGRl, NMGRc, NMGRp, NMGRf, NMGRg, NReuse, NRGrd, NRAdp, NRScr, NRMn,
+   NRXf, NRHs, NDSLU, NMUMPS, NMICNTL, NMCNTL, NPFMG, NSMG, NSysPFMG, NSplit, NSSAMG;
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
 static const HelpNode NSwz;
 #endif
@@ -361,12 +365,20 @@ static const HelpNode *const ChAMGr[] = {&NCheb};
 static const HelpNode *const ChAMGs[] = {&NFSAI, &NILU};
 static const HelpNode *const ChMGR[]  = {&NMGRl, &NMGRc};
 static const HelpNode *const ChMGRl[] = {&NMGRf, &NMGRg};
-static const HelpNode *const ChMGRf[] = {&NMGR,  &NAMG,   &NILU,    &NFSAI,
+static const HelpNode *const ChMGRf[] = {&NMGR,  &NAMG,   &NILU,    &NFSAI, &NADS,
                                          &NPCG,  &NGMRES, &NFGMRES, &NBiCG,
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
                                          &NSwz,
 #endif
                                          &NDSLU, &NMUMPS, &NReuse};
+static const HelpNode *const ChMGRc[] = {&NMGRp, &NAMG,   &NILU,    &NFSAI,
+                                         &NPCG,  &NGMRES, &NFGMRES, &NBiCG,
+#if HYPRE_CHECK_MIN_VERSION(30100, 55)
+                                         &NSwz,
+#endif
+                                         &NDSLU, &NMUMPS, &NReuse};
+static const HelpNode *const ChMGRp[] = {&NAMG,  &NPCG,  &NGMRES, &NFGMRES,
+                                         &NBiCG, &NDSLU, &NMUMPS};
 /* Global relaxation takes no direct solver. */
 static const HelpNode *const ChMGRg[] = {&NAMG,   &NILU,    &NFSAI, &NPCG,
                                          &NGMRES, &NFGMRES, &NBiCG,
@@ -429,7 +441,10 @@ HN(NADS, "ads", "ADS preconditioner", ADS, HE, 0);
 HNF(NMGR, "mgr", "MGR preconditioner", "<value>", hypredrv_MGRGetValidKeys, HelpMGRValues,
     HL(ChMGR), -1, 0);
 HN(NMGRl, "level", "MGR level item", MGRlvl, HL(ChMGRl), HELP_FLAG_NUMERIC);
-HN(NMGRc, "coarsest_level", "MGR coarsest_level section", MGRcls, HS(ChMGRf, 1), 0);
+HN(NMGRc, "coarsest_level", "MGR coarsest_level section", MGRcls, HL(ChMGRc), 0);
+HN(NMGRp, "pcd",
+   "Pressure convection-diffusion coarse solver (requires hypre > 3.2.1, develop >= 12)",
+   MGRPCD, HL(ChMGRp), 0);
 HN(NMGRf, "f_relaxation", "MGR f_relaxation section", MGRfrlx, HL(ChMGRf), 0);
 HN(NMGRg, "g_relaxation", "MGR g_relaxation section", MGRgrlx, HL(ChMGRg), 0);
 HR(NReuse, "reuse", "preconditioner reuse section", HL(ChReuse), ROOT, 0);

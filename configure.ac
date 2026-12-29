@@ -189,6 +189,20 @@ AC_COMPILE_IFELSE([AC_LANG_PROGRAM([#include <HYPRE_config.h>],
                                     #endif])],
                   [AC_MSG_RESULT([sufficient])],
                   [AC_MSG_ERROR([HYPRE library version is too old. Use hypre >= 2.20.0])])
+
+dnl MGR-PCD is in hypre since 3.2.1 (develop 12). Check its declarations rather than
+dnl the version: PCD branches before the merge lack HYPRE_MGRPCDSetSchurSign
+AC_MSG_CHECKING([for the HYPRE MGR-PCD API])
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([#include <HYPRE_parcsr_ls.h>],
+                                   [(void)&HYPRE_MGRPCDSetOperators;
+                                    (void)&HYPRE_MGRPCDSetApSolver;
+                                    (void)&HYPRE_MGRPCDSetApplyOrder;
+                                    (void)&HYPRE_MGRPCDSetMassInvType;
+                                    (void)&HYPRE_MGRPCDSetSchurSign;])],
+                  [AC_MSG_RESULT([yes])
+                   AC_DEFINE([HYPREDRV_HAVE_HYPRE_MGRPCD], [1],
+                             [Define to 1 if hypre provides the signed MGR-PCD API])],
+                  [AC_MSG_RESULT([no])])
 AC_LANG_POP([C])
 
 AC_CONFIG_MACRO_DIRS([m4])

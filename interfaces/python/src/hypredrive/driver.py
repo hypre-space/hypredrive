@@ -706,6 +706,11 @@ class HypreDrive:
         self._require_open()
         self._core.set_coordinates_handle(x, y, z)
 
+    def set_pcd_operators_handle(self, Fp: Any, Ap: Any, Mp: Any) -> None:
+        """Attach the pressure operators (``HYPRE_IJMatrix`` addresses) for MGR's ``pcd``."""
+        self._require_open()
+        self._core.set_pcd_operators_handle(Fp, Ap, Mp)
+
     def set_rhs_handle(self, vec: Any) -> None:
         """Attach a ``HYPRE_IJVector`` address as the RHS."""
         self._require_open()
