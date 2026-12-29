@@ -130,6 +130,13 @@ if(HYPREDRV_ENABLE_TESTING)
                 ARGS -v 1 -disc q2q1 -n 12 12 -P 2 2 -dt 0.1 -tf 0.3 -pcd
                      -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-q2q1.yml
             )
+            # Convection-dominated velocity block: a velocity solver that is not
+            # robust makes every linear solve after the first hit the iteration limit
+            add_executable_test(lidcavity_test_mgr_pcd_q2q1_re1000_1proc lidcavity 1
+                ARGS -v 1 -disc q2q1 -Re 1000 -n 17 17 -dt 3.125 -tf 3.125 -pcd
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-q2q1.yml
+                RUN_SERIAL FIXED_SIZE
+            )
             add_executable_test(lidcavity_test_mgr_pcd_3d_1proc lidcavity 1
                 ARGS --dim 3 -n 6 6 6 -dt 0.1 -tf 0.1 -pcd
                      -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-3d.yml
@@ -161,7 +168,8 @@ if(HYPREDRV_ENABLE_TESTING)
             foreach(_pcd_test IN ITEMS lidcavity_test_mgr_pcd_1proc
                     lidcavity_test_mgr_pcd_3d_1proc
                     lidcavity_test_mgr_pcd_4proc lidcavity_test_mgr_pcd_q2q1_1proc
-                    lidcavity_test_mgr_pcd_q2q1_4proc)
+                    lidcavity_test_mgr_pcd_q2q1_4proc
+                    lidcavity_test_mgr_pcd_q2q1_re1000_1proc)
                 if(TEST ${_pcd_test})
                     set_property(TEST ${_pcd_test} APPEND PROPERTY
                         FAIL_REGULAR_EXPRESSION "Lin:[ \t]*200")

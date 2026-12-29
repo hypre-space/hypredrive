@@ -2539,7 +2539,9 @@ the discretizations), and wall times. For each discretization the table reports 
 built-in default solver and an MGR-PCD variant (rows labelled ``q1q1-pcd`` and
 ``q2q1-pcd``), enabled with the ``-pcd`` option and the ``fgmres-mgr-pcd.yml`` /
 ``fgmres-mgr-pcd-q2q1.yml`` configurations; for Q2-Q1 the SPD pressure Laplacian is solved
-with PCG preconditioned by AMG. The sweep is configurable through environment overrides
+with PCG preconditioned by AMG, and the velocity AMG uses an ILU smoother because the
+unstabilized Q2 momentum block makes Gauss-Seidel diverge at high Reynolds numbers. The
+sweep is configurable through environment overrides
 (``N``, ``TF``, ``RE_LIST``, ``CFL_LIST``, ``PGRID``, ``MPI_RANKS``, ``EXEC``):
 
 .. code-block:: bash

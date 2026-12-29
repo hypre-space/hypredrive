@@ -23,6 +23,16 @@ preconditioner:
           amg:
             max_iter: 1
             tolerance: 0.0
+            # The Q2 momentum block has no convection stabilization, so the
+            # default Gauss-Seidel smoother diverges on it at high Reynolds
+            # numbers and large time steps. ILU on the finest level does not.
+            smoother:
+              type: ilu
+              num_levels: 1
+              num_sweeps: 1
+              ilu:
+                type: bj-iluk
+                fill_level: 1
         g_relaxation: none
         restriction_type: injection
         prolongation_type: blk-absrowsum
