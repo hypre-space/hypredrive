@@ -108,7 +108,7 @@ if(HYPREDRV_ENABLE_TESTING)
         )
         hypredrv_append_test_environment(lidcavity_test_adaptive_reuse_1proc
             "HYPREDRV_LOG_LEVEL=2")
-        if(HYPREDRV_HAVE_HYPRE_MGRPCD)
+        if(HYPREDRV_HAVE_HYPRE_30201_DEV12)
             # The driver assembles the pressure operators for hypre's PCD solver.
             add_executable_test(lidcavity_test_mgr_pcd_1proc lidcavity 1
                 ARGS -v 1 -n 12 12 -dt 0.1 -tf 0.3 -pcd

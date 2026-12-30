@@ -1060,6 +1060,7 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
     hypredrv_check_hypre_version(30200 0)
     hypredrv_check_hypre_version(30200 1)
     hypredrv_check_hypre_version(30201 5)
+    hypredrv_check_hypre_version(30201 12)
     hypredrv_check_hypre_version(30100 5)
     hypredrv_check_hypre_version(30100 38)
     hypredrv_check_hypre_version(30100 50)

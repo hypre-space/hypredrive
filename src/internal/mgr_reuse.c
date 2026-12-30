@@ -215,7 +215,7 @@ MGRCoarseSolverDestroy(MGR_args *args)
    args->csolver_type = -1;
 }
 
-#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+#if HYPRE_CHECK_MIN_VERSION(30201, 12)
 static int MGRSetSetupReuseFlag(HYPRE_Solver solver, int set_reuse);
 
 static bool
@@ -324,7 +324,7 @@ MGRPCDAttach(MGR_args *args, HYPRE_Solver parent)
 bool
 hypredrv_MGRPrepareSetup(MGR_args *args, HYPRE_Solver parent)
 {
-#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+#if HYPRE_CHECK_MIN_VERSION(30201, 12)
    if (hypredrv_MGRUsesPCD(args))
    {
       HYPRE_Precision previous = hypredrv_PrecisionPush(args->precision);
@@ -349,7 +349,7 @@ hypredrv_MGRCoarseSolverAttach(MGR_args *args, HYPRE_Solver parent, int refresh,
                          "MGR coarse solver requires a parent hierarchy");
       return 0;
    }
-#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+#if HYPRE_CHECK_MIN_VERSION(30201, 12)
    if (hypredrv_MGRUsesPCD(args))
    {
       HYPREDRV_LOG_COMMF(2, MPI_COMM_WORLD, hypredrv_MGRLogObjectName(stats), next_ls_id,

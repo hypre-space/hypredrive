@@ -10,7 +10,6 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include "HYPREDRV_config.h" /* HYPREDRV_HAVE_HYPRE_MGRPCD */
 #include "internal/field.h"
 #include "internal/mgr.h"
 #include "internal/solver.h"

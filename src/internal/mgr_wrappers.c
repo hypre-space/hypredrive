@@ -45,7 +45,7 @@
 #define MGR_ADS_OPS NULL, NULL, NULL
 #endif
 /* The PCD solver itself lives in hypre: these are of its solver for Ap. */
-#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+#if HYPRE_CHECK_MIN_VERSION(30201, 12)
 #define MGR_PCD_OPS HYPRE_BoomerAMGSetup, HYPRE_BoomerAMGSolve, hypredrv_AMGDestroy
 #else
 #define MGR_PCD_OPS NULL, NULL, NULL

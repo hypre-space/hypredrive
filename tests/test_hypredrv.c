@@ -1672,7 +1672,7 @@ test_hypredrv_state_vectors_and_api_misc(void)
    "        restriction_type: injection\n        prolongation_type: jacobi\n"      \
    "        coarse_level_type: rap\n    coarsest_level:\n      pcd:\n" pcd
 
-#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+#if HYPRE_CHECK_MIN_VERSION(30201, 12)
 /* The matrix [4 1; 1 3] with b = [4 2] gives the coarse residual 1, hence the
  * correction c = sign * Fp / (Ap * Mp) and the solution [1 - c/4, c]. */
 static void
@@ -1702,7 +1702,7 @@ test_mgr_pcd_operators(void)
    HYPRE_IJMatrix Ap = create_test_ijmatrix_1x1(5.0);
    HYPRE_IJMatrix Mp = create_test_ijmatrix_1x1(4.0);
 
-#ifdef HYPREDRV_HAVE_HYPRE_MGRPCD
+#if HYPRE_CHECK_MIN_VERSION(30201, 12)
 #define SET_PCD(obj, F, L)                                                         \
    HYPREDRV_LinearSystemSetPCDOperators(obj, (HYPRE_Matrix)(F), (HYPRE_Matrix)(L), \
                                         (HYPRE_Matrix)Mp)
