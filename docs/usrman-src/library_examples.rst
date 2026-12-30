@@ -1329,7 +1329,8 @@ the input dimensions :math:`L=(L_x, L_y, L_z)` and zeros clamped DOFs:
    /* rbm layout (SoA): [Tx block | Ty block | Tz block | Rx block | Ry block | Rz block] */
 
    /* Tell libHYPREDRV about the near-nullspace modes (data is copied internally; free rbm afterwards) */
-   HYPREDRV_LinearSystemSetNearNullSpace(hdrv, num_entries, num_components, rbm);
+   HYPREDRV_LinearSystemSetAuxVectorFromArray(hdrv, HYPREDRV_AUX_VEC_NEAR_NULLSPACE,
+                                              num_entries, num_components, rbm);
    free(rbm);
 
 Using RBMs in libHYPREDRV
@@ -1366,8 +1367,9 @@ Using RBMs in libHYPREDRV
     after the call returns.
 
 .. note::
-   Near-null-space modes are different from the *exact* null-space modes that
-   ``HYPREDRV_LinearSystemSetNullSpace`` sets. Near-null-space modes inform the
+   Near-null-space modes are different from the *exact* null-space modes registered with
+   key ``"nullspace"`` via ``HYPREDRV_LinearSystemSetAuxVectorFromArray()`` (or
+   ``HYPREDRV_LinearSystemSetAuxVector()``). Near-null-space modes inform the
    preconditioner, and `hypredrive` does not project them from the solution. In contrast,
    it projects exact modes from each solution to fix the gauge. See the Q2-Q1 cavity
    example below. A clamped elastic body's RBMs are near modes, not exact modes.
@@ -2523,8 +2525,8 @@ local pressure block follows them on each rank. ``HYPREDRV_LinearSystemSetDofmap
 
 This mode does not pin pressure. The enclosed flow determines pressure only up to a
 constant. The driver registers this constant mode with
-``HYPREDRV_LinearSystemSetNullSpace``. `hypredrive` projects the mode from each solution
-and fixes the pressure gauge.
+``HYPREDRV_LinearSystemSetAuxVectorFromArray()`` (key ``"nullspace"``). `hypredrive`
+projects the mode from each solution and fixes the pressure gauge.
 
 By default, Q2-Q1 uses a two-level MGR preconditioner. The velocity DOF types are F
 points, and pressure is the C point. Prolongation uses ``blk-absrowsum``. The Q2-Q1 path
@@ -2859,7 +2861,8 @@ the ``examples/src/C_lidcavity/`` directory and are listed below:
   solver (``fgmres-mgr-pcd.yml``); requires running the driver with the
   ``-pcd`` option so that the pressure operators :math:`M_p`, :math:`A_p`, and
   :math:`F_p` are assembled and passed via
-  ``HYPREDRV_LinearSystemSetPCDOperators``. By default, :math:`F_p` has the
+  ``HYPREDRV_LinearSystemSetAuxMatrix()`` (keys ``"pcd_fp"``, ``"pcd_ap"``,
+  ``"pcd_mp"``). By default, :math:`F_p` has the
   SUPG (streamline diffusion) term, except with 2D Q2-Q1
   (``-pcd-supg`` and ``-pcd-galerkin`` select a variant). PCD needs the fewest FGMRES iterations
   at large CFL numbers.
@@ -3219,9 +3222,10 @@ AMS accelerates the edge system by mapping curl-free error components into nodal
 
 - The **discrete gradient** :math:`G` is an edge-by-node incidence matrix. Its edge row
   contains :math:`-1` at the tail and :math:`+1` at the head. Pass it with
-  ``HYPREDRV_LinearSystemSetDiscreteGradient()``.
+  ``HYPREDRV_LinearSystemSetAuxMatrix()`` (key ``"discrete_gradient"``).
 - The **vertex coordinate vectors** :math:`x,y,z`, passed with
-  ``HYPREDRV_LinearSystemSetCoordinates()``.
+  ``HYPREDRV_LinearSystemSetAuxVector()`` (keys ``"coord_x"``, ``"coord_y"``,
+  ``"coord_z"``).
 
 The example assembles :math:`G` as an ``HYPRE_IJMatrix`` (edges :math:`\times` nodes) and
 the coordinates as three nodal ``HYPRE_IJVector`` objects. Note that these inputs are
@@ -3237,11 +3241,14 @@ The driver builds the IJ objects itself and hands them to HYPREDRV in library mo
 
    HYPREDRV_LinearSystemSetMatrix(hypredrv, (HYPRE_Matrix) A);
    HYPREDRV_LinearSystemSetRHS(hypredrv, (HYPRE_Vector) b);
-   HYPREDRV_LinearSystemSetDiscreteGradient(hypredrv, (HYPRE_Matrix) G);
-   HYPREDRV_LinearSystemSetCoordinates(hypredrv,
-                                       (HYPRE_Vector) xcoord,
-                                       (HYPRE_Vector) ycoord,
-                                       (HYPRE_Vector) zcoord);
+   HYPREDRV_LinearSystemSetAuxMatrix(hypredrv, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT,
+                                     (HYPRE_Matrix) G);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_X,
+                                     (HYPRE_Vector) xcoord);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_Y,
+                                     (HYPRE_Vector) ycoord);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_Z,
+                                     (HYPRE_Vector) zcoord);
 
 The ``examples/src/C_maxwell/pcg-ams.yml`` file configures the PCG solver and AMS
 preconditioner. Run a typical case with this command:
@@ -3464,11 +3471,12 @@ the *nodal* space. It therefore needs the **whole discrete de Rham sequence**
 operator inputs in addition to the system matrix:
 
 - The **discrete gradient** :math:`G` (edge :math:`\times` node), passed with
-  ``HYPREDRV_LinearSystemSetDiscreteGradient()``.
+  ``HYPREDRV_LinearSystemSetAuxMatrix()`` (key ``"discrete_gradient"``).
 - The **discrete curl** :math:`C` (face :math:`\times` edge incidence with right-hand-rule
-  signs), passed with ``HYPREDRV_LinearSystemSetDiscreteCurl()``.
+  signs), passed with ``HYPREDRV_LinearSystemSetAuxMatrix()`` (key ``"discrete_curl"``).
 - The **vertex coordinate vectors**, passed with
-  ``HYPREDRV_LinearSystemSetCoordinates()``.
+  ``HYPREDRV_LinearSystemSetAuxVector()`` (keys ``"coord_x"``, ``"coord_y"``,
+  ``"coord_z"``).
 
 The example constructs :math:`G` and :math:`C` to satisfy :math:`C\,G=0`
 exactly. This identity means that the discrete curl of a gradient is zero. ADS
@@ -3483,12 +3491,16 @@ Linear System Creation
 
    HYPREDRV_LinearSystemSetMatrix(hypredrv, (HYPRE_Matrix) A);
    HYPREDRV_LinearSystemSetRHS(hypredrv, (HYPRE_Vector) b);
-   HYPREDRV_LinearSystemSetDiscreteGradient(hypredrv, (HYPRE_Matrix) G);
-   HYPREDRV_LinearSystemSetDiscreteCurl(hypredrv, (HYPRE_Matrix) C);
-   HYPREDRV_LinearSystemSetCoordinates(hypredrv,
-                                       (HYPRE_Vector) xcoord,
-                                       (HYPRE_Vector) ycoord,
-                                       (HYPRE_Vector) zcoord);
+   HYPREDRV_LinearSystemSetAuxMatrix(hypredrv, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT,
+                                     (HYPRE_Matrix) G);
+   HYPREDRV_LinearSystemSetAuxMatrix(hypredrv, HYPREDRV_AUX_MAT_DISCRETE_CURL,
+                                     (HYPRE_Matrix) C);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_X,
+                                     (HYPRE_Vector) xcoord);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_Y,
+                                     (HYPRE_Vector) ycoord);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_Z,
+                                     (HYPRE_Vector) zcoord);
 
 The solver/preconditioner come from ``examples/src/C_graddiv/pcg-ads.yml`` (PCG + ADS):
 

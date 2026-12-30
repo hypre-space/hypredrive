@@ -231,8 +231,10 @@ solve_library_system(const void *config, double *result)
    STEP(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, NUM_BLOCKS, 2));
    STEP(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, NUM_ROWS - 1, rhs));
    STEP(HYPREDRV_LinearSystemSetInitialGuess(obj, NULL));
-   STEP(HYPREDRV_LinearSystemSetNearNullSpace(obj, NUM_ROWS, 1, mode));
-   STEP(HYPREDRV_LinearSystemSetNullSpace(obj, NUM_ROWS, 1, mode));
+   STEP(HYPREDRV_LinearSystemSetAuxVectorFromArray(obj, HYPREDRV_AUX_VEC_NEAR_NULLSPACE,
+                                                   NUM_ROWS, 1, mode));
+   STEP(HYPREDRV_LinearSystemSetAuxVectorFromArray(obj, HYPREDRV_AUX_VEC_NULLSPACE,
+                                                   NUM_ROWS, 1, mode));
    STEP(HYPREDRV_LinearSystemSetPrecMatrix(obj, NULL));
    STEP(HYPREDRV_AnnotateLevelBegin(obj, 0, "timestep", 0));
    STEP(HYPREDRV_LinearSolverCreate(obj));

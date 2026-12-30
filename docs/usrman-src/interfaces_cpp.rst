@@ -201,14 +201,12 @@ to the generated API reference.
      - :cpp:func:`HYPREDRV_LinearSystemResetInitialGuess`
    * - ``hypredrive::driver::set_prec_matrix``
      - :cpp:func:`HYPREDRV_LinearSystemSetPrecMatrix`
-   * - ``hypredrive::driver::set_discrete_gradient``
-     - :cpp:func:`HYPREDRV_LinearSystemSetDiscreteGradient`
-   * - ``hypredrive::driver::set_discrete_curl``
-     - :cpp:func:`HYPREDRV_LinearSystemSetDiscreteCurl`
-   * - ``hypredrive::driver::set_coordinates``
-     - :cpp:func:`HYPREDRV_LinearSystemSetCoordinates`
-   * - ``hypredrive::driver::set_pcd_operators``
-     - :cpp:func:`HYPREDRV_LinearSystemSetPCDOperators`
+   * - ``hypredrive::driver::set_aux_matrix``
+     - :cpp:func:`HYPREDRV_LinearSystemSetAuxMatrix`
+   * - ``hypredrive::driver::set_aux_vector``
+     - :cpp:func:`HYPREDRV_LinearSystemSetAuxVector`
+   * - ``hypredrive::driver::set_aux_vector_from_array``
+     - :cpp:func:`HYPREDRV_LinearSystemSetAuxVectorFromArray`
    * - ``hypredrive::driver::set_dofmap``
      - :cpp:func:`HYPREDRV_LinearSystemSetDofmap`
    * - ``hypredrive::driver::set_interleaved_dofmap``
@@ -221,12 +219,6 @@ to the generated API reference.
      - :cpp:func:`HYPREDRV_LinearSystemPrintDofmap`
    * - ``hypredrive::driver::print_system``
      - :cpp:func:`HYPREDRV_LinearSystemPrint`
-   * - ``hypredrive::driver::set_near_null_space``
-     - :cpp:func:`HYPREDRV_LinearSystemSetNearNullSpace`
-   * - ``hypredrive::driver::set_coarse_schur``
-     - :cpp:func:`HYPREDRV_LinearSystemSetCoarseSchur`
-   * - ``hypredrive::driver::set_null_space``
-     - :cpp:func:`HYPREDRV_LinearSystemSetNullSpace`
    * - ``hypredrive::driver::get_solution_values_raw``
      - :cpp:func:`HYPREDRV_LinearSystemGetSolutionValues`
    * - ``hypredrive::driver::get_solution_length``

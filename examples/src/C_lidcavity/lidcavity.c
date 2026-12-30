@@ -1418,7 +1418,7 @@ NewtonSystemFinish(HYPREDRV_t hypredrv, HYPRE_IJMatrix A, HYPRE_IJVector b,
  * over the velocity nodes, followed by the pressure block. The discrete
  * inf-sup stability of the Q2-Q1 pair makes stabilization unnecessary, and
  * the pressure is NOT pinned: its constant null space mode is projected out
- * by hypredrive via HYPREDRV_LinearSystemSetNullSpace().
+ * by hypredrive via HYPREDRV_LinearSystemSetAuxVectorFromArray("nullspace", ...).
  *--------------------------------------------------------------------------*/
 static const HYPRE_Real gauss3_x[3] = {-0.7745966692414834, 0.0, 0.7745966692414834};
 static const HYPRE_Real gauss3_w[3] = {5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0};
@@ -2063,13 +2063,14 @@ DiscretizationSetNullSpace(Discretization *disc, HYPREDRV_t hypredrv)
                 Nz       = disc->mesh->gdims[2];
       HYPRE_BigInt Nvel  = (HYPRE_BigInt)(2 * Nx - 1) * (2 * Ny - 1) * (2 * Nz - 1);
       HYPRE_BigInt ndofs = 3 * Nvel + (HYPRE_BigInt)Nx * Ny * Nz;
-      HYPREDRV_SAFE_CALL(
-         HYPREDRV_LinearSystemSetNullSpace(hypredrv, (int)ndofs, 1, disc->nullspace));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+         hypredrv, HYPREDRV_AUX_VEC_NULLSPACE, (int)ndofs, 1, disc->nullspace));
    }
    else if (disc->params->disc == 1)
    {
-      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetNullSpace(
-         hypredrv, (int)(2 * disc->q2q1->Wv + disc->q2q1->Wp), 1, disc->nullspace));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+         hypredrv, HYPREDRV_AUX_VEC_NULLSPACE, (int)(2 * disc->q2q1->Wv + disc->q2q1->Wp),
+         1, disc->nullspace));
    }
    return 0;
 }
@@ -4736,13 +4737,16 @@ main(int argc, char *argv[])
    {
       /* RT0/H(div): register ADS aux operators (G, C, coords) and the AL scaled-mass
        * PCD Schur operators once; constant in the mesh. */
-      HYPREDRV_SAFE_CALL(
-         HYPREDRV_LinearSystemSetDiscreteGradient(hypredrv, (HYPRE_Matrix)disc->rt0_G));
-      HYPREDRV_SAFE_CALL(
-         HYPREDRV_LinearSystemSetDiscreteCurl(hypredrv, (HYPRE_Matrix)disc->rt0_C));
-      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetCoordinates(
-         hypredrv, (HYPRE_Vector)disc->rt0_coord[0], (HYPRE_Vector)disc->rt0_coord[1],
-         (HYPRE_Vector)disc->rt0_coord[2]));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT, (HYPRE_Matrix)disc->rt0_G));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_DISCRETE_CURL, (HYPRE_Matrix)disc->rt0_C));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+         hypredrv, HYPREDRV_AUX_VEC_COORD_X, (HYPRE_Vector)disc->rt0_coord[0]));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+         hypredrv, HYPREDRV_AUX_VEC_COORD_Y, (HYPRE_Vector)disc->rt0_coord[1]));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+         hypredrv, HYPREDRV_AUX_VEC_COORD_Z, (HYPRE_Vector)disc->rt0_coord[2]));
    }
 
    /* The scaled-mass Schur operators of the augmented Lagrangian are constant:
@@ -4750,15 +4754,29 @@ main(int argc, char *argv[])
     * before the sign. Set them once, since each call forces a new MGR setup. */
    if (params.disc == 2)
    {
-      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetPCDOperators(
-         hypredrv, (HYPRE_Matrix)disc->rt0_Fp, (HYPRE_Matrix)disc->rt0_Mp,
-         (HYPRE_Matrix)disc->rt0_Mp));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_FP, (HYPRE_Matrix)disc->rt0_Fp));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_AP, (HYPRE_Matrix)disc->rt0_Mp));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_MP, (HYPRE_Matrix)disc->rt0_Mp));
    }
    else if (params.use_pcd && params.al_gamma > 0.0)
    {
-      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetPCDOperators(
-         hypredrv, (HYPRE_Matrix)pcd->Fp_al, (HYPRE_Matrix)pcd->Mp,
-         (HYPRE_Matrix)pcd->Mp));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_FP, (HYPRE_Matrix)pcd->Fp_al));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_AP, (HYPRE_Matrix)pcd->Mp));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_MP, (HYPRE_Matrix)pcd->Mp));
+   }
+   else if (params.use_pcd)
+   {
+      /* Ap and Mp are constant on the fixed mesh; only Fp updates per Newton step. */
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_AP, (HYPRE_Matrix)pcd->Ap));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_MP, (HYPRE_Matrix)pcd->Mp));
    }
 
    double  current_time = 0.0;
@@ -4863,9 +4881,8 @@ main(int argc, char *argv[])
             {
                BuildPCDFp(mesh, &params, u_now, disc->g_u_k, pcd);
             }
-            HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetPCDOperators(
-               hypredrv, (HYPRE_Matrix)pcd->Fp, (HYPRE_Matrix)pcd->Ap,
-               (HYPRE_Matrix)pcd->Mp));
+            HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+               hypredrv, HYPREDRV_AUX_MAT_PCD_FP, (HYPRE_Matrix)pcd->Fp));
          }
 
          if (params.verbose & 0x4)

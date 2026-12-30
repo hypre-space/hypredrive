@@ -7,7 +7,7 @@ AC_INIT([hypredrive],
 AM_INIT_AUTOMAKE([-Wall -Werror foreign subdir-objects])
 
 dnl Shared-library ABI generation; keep cmake/HYPREDRV_ABI.cmake aligned.
-HYPREDRV_ABI_VERSION=1
+HYPREDRV_ABI_VERSION=2
 AC_SUBST([HYPREDRV_ABI_VERSION])
 AC_DEFINE_UNQUOTED([HYPREDRV_ABI_VERSION], [$HYPREDRV_ABI_VERSION],
                    [Shared-library ABI generation])

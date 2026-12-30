@@ -74,7 +74,7 @@ SlotsSettleOwnership(const Slot *before, Slot *after, int nslots, bool is_matrix
 
 enum
 {
-   OBJ_VEC_SLOTS = 7,
+   OBJ_VEC_SLOTS = 8,
    OBJ_MAT_SLOTS = MAX_MGR_LEVELS + 6
 };
 
@@ -83,9 +83,9 @@ hypredrv_ObjectInstallVectors(hypredrv_t *hypredrv, int count,
                               const hypredrv_VectorUpdate *updates)
 {
    hypredrv_VectorSlot *slots[OBJ_VEC_SLOTS] = {
-      &hypredrv->vec_b,       &hypredrv->vec_x,        &hypredrv->vec_x0,
-      &hypredrv->vec_xref,    &hypredrv->vec_coord[0], &hypredrv->vec_coord[1],
-      &hypredrv->vec_coord[2]};
+      &hypredrv->vec_b,        &hypredrv->vec_x,        &hypredrv->vec_x0,
+      &hypredrv->vec_xref,     &hypredrv->vec_coord[0], &hypredrv->vec_coord[1],
+      &hypredrv->vec_coord[2], &hypredrv->vec_nn};
    Slot before[OBJ_VEC_SLOTS], after[OBJ_VEC_SLOTS];
    bool clear_tags = false;
    for (int i = 0; i < OBJ_VEC_SLOTS; i++)
@@ -157,10 +157,24 @@ hypredrv_ObjectHasAttachments(const hypredrv_t *hypredrv)
              hypredrv->vec_xref.handle || hypredrv->mat_G.handle ||
              hypredrv->mat_C.handle || hypredrv->vec_coord[0].handle ||
              hypredrv->vec_coord[1].handle || hypredrv->vec_coord[2].handle ||
-             hypredrv->mat_pcd[0].handle);
+             hypredrv->mat_pcd[0].handle || hypredrv->mat_pcd[1].handle ||
+             hypredrv->mat_pcd[2].handle);
    for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
       attached = (bool)(attached || hypredrv->mat_coarse_schur[i].handle);
    return attached;
+}
+
+bool
+hypredrv_ObjectHasVectorHandle(const hypredrv_t *hypredrv, HYPRE_Vector handle)
+{
+   if (!handle) return false;
+   const hypredrv_VectorSlot *slots[OBJ_VEC_SLOTS] = {
+      &hypredrv->vec_b,        &hypredrv->vec_x,        &hypredrv->vec_x0,
+      &hypredrv->vec_xref,     &hypredrv->vec_coord[0], &hypredrv->vec_coord[1],
+      &hypredrv->vec_coord[2], &hypredrv->vec_nn};
+   for (int i = 0; i < OBJ_VEC_SLOTS; i++)
+      if (slots[i]->handle == handle) return true;
+   return false;
 }
 
 uint32_t
@@ -389,12 +403,11 @@ DestroyLiveObject(hypredrv_t **live_link)
       hypredrv_MatrixSlotRelease(&h->mat_coarse_schur[i]);
    for (int i = 0; i < 3; i++) hypredrv_MatrixSlotRelease(&h->mat_pcd[i]);
    h->precmat_sequence_cache_args = NULL;
-   hypredrv_VectorSlot *vecs[]    = {&h->vec_xref,    &h->vec_x0,       &h->vec_x,
-                                     &h->vec_b,       &h->vec_coord[0], &h->vec_coord[1],
-                                     &h->vec_coord[2]};
+   hypredrv_VectorSlot *vecs[]    = {&h->vec_xref,     &h->vec_x0,       &h->vec_x,
+                                     &h->vec_b,        &h->vec_coord[0], &h->vec_coord[1],
+                                     &h->vec_coord[2], &h->vec_nn};
    for (size_t i = 0; i < sizeof(vecs) / sizeof(vecs[0]); i++)
       hypredrv_VectorSlotRelease(vecs[i]);
-   if (h->vec_nn) HYPRE_IJVectorDestroy(h->vec_nn);
    if (h->vec_ns) HYPRE_IJVectorDestroy(h->vec_ns);
    hypredrv_IntArrayDestroy(&h->dofmap);
    hypredrv_PreconReuseStateDestroy(&h->precon_reuse_state);
@@ -907,6 +920,7 @@ hypredrv_ObjectPreconCreate(hypredrv_t *hypredrv)
    for (int i = 0; i < 3; i++)
       hypredrv_ObjectPrepareExecution(hypredrv,
                                       hypredrv_MatrixSlotIJ(&hypredrv->mat_pcd[i]), 1);
+   hypredrv_ObjectPrepareExecution(hypredrv, hypredrv_VectorSlotIJ(&hypredrv->vec_nn), 0);
    hypredrv_HypreConsumeErrors(hypredrv->comm);
    if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) goto cleanup;
    int  next_ls_id    = hypredrv_StatsGetLinearSystemID(hypredrv->stats) + 1;
@@ -922,8 +936,9 @@ hypredrv_ObjectPreconCreate(hypredrv_t *hypredrv)
                               hypredrv_VectorSlotIJ(&hypredrv->vec_coord[2])},
                              hypredrv->mat_coarse_schur,
                              hypredrv->mat_pcd};
-      hypredrv_PreconCreate(hypredrv->comm, pargs, hypredrv->dofmap, hypredrv->vec_nn,
-                            &hypredrv->precon, hypredrv->stats, next_ls_id, &ops);
+      hypredrv_PreconCreate(hypredrv->comm, pargs, hypredrv->dofmap,
+                            hypredrv_VectorSlotIJ(&hypredrv->vec_nn), &hypredrv->precon,
+                            hypredrv->stats, next_ls_id, &ops);
       if (!hypredrv_ErrorCodeActive() && hypredrv->precon &&
           pargs->method == PRECON_BOOMERAMG)
          hypredrv_AMGSetDofFunc(&pargs->amg, hypredrv->dofmap, hypredrv->precon->main,

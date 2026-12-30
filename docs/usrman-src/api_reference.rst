@@ -112,25 +112,20 @@ Linear System Setup
 - :cpp:func:`HYPREDRV_LinearSystemSetMatrixFromCSR` - Copy a CSR matrix into hypredrive-owned storage.
 - :cpp:func:`HYPREDRV_LinearSystemSetRHS` - Attach a user-provided right-hand side vector.
 - :cpp:func:`HYPREDRV_LinearSystemSetRHSFromArray` - Copy RHS values into hypredrive-owned storage.
-- :cpp:func:`HYPREDRV_LinearSystemSetDiscreteGradient` - Attach a discrete gradient operator.
-- :cpp:func:`HYPREDRV_LinearSystemSetDiscreteCurl` - Attach a discrete curl operator.
-- :cpp:func:`HYPREDRV_LinearSystemSetCoordinates` - Attach coordinate data for the linear system.
-- :cpp:func:`HYPREDRV_LinearSystemSetPCDOperators` - Attach the pressure operators of MGR's PCD coarsest-level solver.
+- :cpp:func:`HYPREDRV_LinearSystemSetAuxMatrix` - Attach or clear an auxiliary matrix by key (discrete gradient, discrete curl, MGR coarse Schur, PCD operators).
+- :cpp:func:`HYPREDRV_LinearSystemSetAuxVector` - Attach or clear an auxiliary vector handle by key (coordinates, near-nullspace, nullspace).
+- :cpp:func:`HYPREDRV_LinearSystemSetAuxVectorFromArray` - Copy auxiliary vector modes (near-nullspace, nullspace) from a host array.
 - :cpp:func:`HYPREDRV_LinearSystemSetInitialGuess` - Set or rebuild the initial guess vector.
 - :cpp:func:`HYPREDRV_LinearSystemSetSolution` - Set the vector that receives the solver result.
 - :cpp:func:`HYPREDRV_LinearSystemSetReferenceSolution` - Set the reference solution used for error-aware workflows.
 - :cpp:func:`HYPREDRV_LinearSystemResetInitialGuess` - Restore the initial guess to its configured original state.
 - :cpp:func:`HYPREDRV_LinearSystemSetPrecMatrix` - Set the matrix used for preconditioner setup.
-- :cpp:func:`HYPREDRV_LinearSystemSetCoarseSchur` - Set a coarse-level Schur-complement matrix.
 - :cpp:func:`HYPREDRV_LinearSystemSetDofmap` - Set an explicit local degree-of-freedom map.
 - :cpp:func:`HYPREDRV_LinearSystemSetInterleavedDofmap` - Build an interleaved degree-of-freedom map.
 - :cpp:func:`HYPREDRV_LinearSystemSetContiguousDofmap` - Build a contiguous degree-of-freedom map.
 - :cpp:func:`HYPREDRV_LinearSystemReadDofmap` - Read the degree-of-freedom map from file input.
 - :cpp:func:`HYPREDRV_LinearSystemPrintDofmap` - Write the current degree-of-freedom map to text output.
 - :cpp:func:`HYPREDRV_LinearSystemPrint` - Print the current matrix, RHS, and DOF map to files.
-- :cpp:func:`HYPREDRV_LinearSystemSetNearNullSpace` - Attach near-nullspace vectors such as rigid-body modes.
-- :cpp:func:`HYPREDRV_LinearSystemSetNullSpace` - Attach exact null space modes that
-  hypredrive projects out of computed solutions.
 
 Linear System Accessors
 ~~~~~~~~~~~~~~~~~~~~~~~

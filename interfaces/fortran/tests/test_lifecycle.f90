@@ -53,11 +53,14 @@ program test_lifecycle
    call HYPREDRV_Check(HYPREDRV_AnnotateLevelBegin(drv, 0_c_int, 'initialize-level'//c_null_char, -1_c_int))
    call HYPREDRV_Check(HYPREDRV_AnnotateLevelEnd(drv, 0_c_int, 'initialize-level'//c_null_char, -1_c_int))
    call HYPREDRV_ErrorCodeClear()
-   ! NULL operands clear the corresponding registrations.
-   call HYPREDRV_Check(HYPREDRV_LinearSystemSetCoarseSchur(drv, 0_c_int, c_null_ptr))
-   call HYPREDRV_Check(HYPREDRV_LinearSystemSetDiscreteGradient(drv, c_null_ptr))
-   call HYPREDRV_Check(HYPREDRV_LinearSystemSetDiscreteCurl(drv, c_null_ptr))
-   call HYPREDRV_Check(HYPREDRV_LinearSystemSetCoordinates(drv, c_null_ptr, c_null_ptr, c_null_ptr))
+   ! NULL operands clear the corresponding auxiliary registrations.
+   call HYPREDRV_Check(HYPREDRV_LinearSystemSetAuxMatrix(drv, 'coarse_schur:0'//c_null_char, c_null_ptr))
+   call HYPREDRV_Check(HYPREDRV_LinearSystemSetAuxMatrix(drv, 'discrete_gradient'//c_null_char, c_null_ptr))
+   call HYPREDRV_Check(HYPREDRV_LinearSystemSetAuxMatrix(drv, 'discrete_curl'//c_null_char, c_null_ptr))
+   call HYPREDRV_Check(HYPREDRV_LinearSystemSetAuxMatrix(drv, 'pcd_fp'//c_null_char, c_null_ptr))
+   call HYPREDRV_Check(HYPREDRV_LinearSystemSetAuxVector(drv, 'coord_x'//c_null_char, c_null_ptr))
+   call HYPREDRV_Check(HYPREDRV_LinearSystemSetAuxVector(drv, 'coord_y'//c_null_char, c_null_ptr))
+   call HYPREDRV_Check(HYPREDRV_LinearSystemSetAuxVector(drv, 'coord_z'//c_null_char, c_null_ptr))
    call HYPREDRV_Check(HYPREDRV_Destroy(drv))
    if (c_associated(drv)) stop 'HYPREDRV_Destroy did not clear handle'
    call HYPREDRV_Check(HYPREDRV_Finalize())

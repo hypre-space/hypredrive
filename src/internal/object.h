@@ -13,23 +13,23 @@
 
 struct hypredrv_struct
 {
-   MPI_Comm             comm;
-   hypredrv_Interface   iface; /* of every attachment; fixed while any exists */
-   input_args          *iargs;
-   IntArray            *dofmap;
-   hypredrv_MatrixSlot  mat_A, mat_M;
-   const input_args    *precmat_sequence_cache_args;
-   hypredrv_VectorSlot  vec_b, vec_x, vec_x0, vec_xref;
-   HYPRE_IJVector       vec_nn, vec_ns;
-   HYPRE_IJVector      *vec_s;
-   hypredrv_MatrixSlot  mat_G, mat_C, mat_coarse_schur[MAX_MGR_LEVELS - 1];
-   hypredrv_MatrixSlot  mat_pcd[3]; /* Fp, Ap, Mp: borrowed by default, alias-tracked */
-   HYPRE_Precon         precon;
-   hypredrv_Solver     *solver;
-   hypredrv_Solver     *kept_solver;
-   hypredrv_VectorTags *vector_tags;
-   Scaling_context     *scaling_ctx;
-   Stats               *stats;
+   MPI_Comm                comm;
+   hypredrv_Interface      iface; /* of every attachment; fixed while any exists */
+   input_args             *iargs;
+   IntArray               *dofmap;
+   hypredrv_MatrixSlot     mat_A, mat_M;
+   const input_args       *precmat_sequence_cache_args;
+   hypredrv_VectorSlot     vec_b, vec_x, vec_x0, vec_xref, vec_nn;
+   HYPRE_IJVector          vec_ns;
+   HYPRE_IJVector         *vec_s;
+   hypredrv_MatrixSlot     mat_G, mat_C, mat_coarse_schur[MAX_MGR_LEVELS - 1];
+   hypredrv_MatrixSlot     mat_pcd[3]; /* Fp, Ap, Mp: follows lib_mode, alias-tracked */
+   HYPRE_Precon            precon;
+   hypredrv_Solver        *solver;
+   hypredrv_Solver        *kept_solver;
+   hypredrv_VectorTags    *vector_tags;
+   Scaling_context        *scaling_ctx;
+   Stats                  *stats;
    struct hypredrv_struct *next_live;
    PreconReuseTimesteps    precon_reuse_timesteps;
    hypredrv_VectorSlot     vec_coord[3];
@@ -82,6 +82,7 @@ hypredrv_ObjectReplaceIJMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
                                 HYPREDRV_INTERFACE_IJ);
 }
 bool     hypredrv_ObjectHasAttachments(const hypredrv_t *);
+bool     hypredrv_ObjectHasVectorHandle(const hypredrv_t *, HYPRE_Vector);
 uint32_t hypredrv_ObjectCheckInit(void);
 uint32_t hypredrv_ObjectCheckLive(hypredrv_t *);
 void     hypredrv_ObjectInitialize(void);

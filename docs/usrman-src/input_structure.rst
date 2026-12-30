@@ -1786,7 +1786,8 @@ preconditioner:
   - ``nodal`` - turn on/off nodal (block) coarsening, in which the strength of connection
     matrix is built from small blocks of unknowns rather than single entries. Required for
     the rigid-body-mode (GM/LN) interpolation used by 3D elasticity, and combined with the
-    near-null-space modes set through ``HYPREDRV_LinearSystemSetNearNullSpace``. Available
+    near-null-space modes set through ``HYPREDRV_LinearSystemSetAuxVectorFromArray()``
+    (or ``HYPREDRV_LinearSystemSetAuxVector()``) with key ``"near_nullspace"``. Available
     values are any non-negative integer. Default value is `0` (off).
 
   - ``nodal_type`` - norm used to build the nodal strength matrix. For available options,
@@ -2361,9 +2362,9 @@ preconditioner:
     ``ads`` applies one ADS V-cycle to an H(div) velocity block. It requires HYPRE
     3.1.0-dev50 or newer, runs on CPUs only, is available at MGR level 0 of the
     outermost MGR only, and needs the discrete gradient, discrete curl and vertex
-    coordinates (``HYPREDRV_LinearSystemSetDiscreteGradient()``,
-    ``HYPREDRV_LinearSystemSetDiscreteCurl()`` and
-    ``HYPREDRV_LinearSystemSetCoordinates()``) before the solver is created. Its options
+    coordinates via ``HYPREDRV_LinearSystemSetAuxMatrix()`` (``"discrete_gradient"``,
+    ``"discrete_curl"``) and ``HYPREDRV_LinearSystemSetAuxVector()`` (``"coord_x"``,
+    ``"coord_y"``, ``"coord_z"``) before the solver is created. Its options
     are those of the :ref:`ADS <ads>` preconditioner. A component ``reuse`` block on it
     is ignored with a warning, because an ADS setup cannot outlive the F block it was
     built from.
@@ -2449,13 +2450,14 @@ preconditioner:
 
   The pressure convection-diffusion (PCD) coarse solver requires hypre
   newer than 3.2.1 (develop version 12 or later). Before
-  creating the solver, pass the pressure convection-diffusion matrix
-  :math:`F_p`, Laplacian :math:`A_p`, and mass matrix :math:`M_p` to
-  ``HYPREDRV_LinearSystemSetPCDOperators`` in that order. Use MGR's coarse
-  grid numbering and partitioning. The application owns the matrices.
-  Supply them again after updating any operator and run setup before solving,
-  even if the preconditioner is retained between linear systems. Solving without
-  that setup is an error.
+  creating the solver, register the pressure convection-diffusion matrix
+  :math:`F_p`, Laplacian :math:`A_p`, and mass matrix :math:`M_p` via
+  ``HYPREDRV_LinearSystemSetAuxMatrix()`` with keys ``"pcd_fp"``, ``"pcd_ap"``,
+  and ``"pcd_mp"``. Use MGR's coarse grid numbering and partitioning.
+  Ownership follows library mode (borrowed when ``HYPREDRV_SetLibraryMode()``
+  is active). Supply an updated operator again after changing its entries and
+  run setup before solving, even if the preconditioner is retained between
+  linear systems. Solving without that setup is an error.
 
   PCD overwrites the pressure correction. For a coarse right-hand side
   :math:`f`, the default order (0) computes
@@ -2587,8 +2589,8 @@ The auxiliary-space Maxwell solver (AMS) preconditioner targets definite Maxwell
 In addition to the system matrix, AMS requires two operator inputs from the
 programmatic API. These inputs do not have YAML keys:
 
-- The **discrete gradient** ``G`` through ``HYPREDRV_LinearSystemSetDiscreteGradient()``.
-- The **vertex coordinate vectors** through ``HYPREDRV_LinearSystemSetCoordinates()``.
+- The **discrete gradient** ``G`` through ``HYPREDRV_LinearSystemSetAuxMatrix()`` with key ``"discrete_gradient"``.
+- The **vertex coordinate vectors** through ``HYPREDRV_LinearSystemSetAuxVector()`` with keys ``"coord_x"``, ``"coord_y"``, and ``"coord_z"``.
 
 See the ``examples/src/C_maxwell`` driver for a complete usage example. The scalar
 options below map directly to the corresponding ``HYPRE_AMSSet*`` routines.
@@ -2630,9 +2632,9 @@ The auxiliary-space divergence solver (ADS) preconditioner targets grad-div prob
 discretized with Raviart-Thomas (face) elements in H(div). In addition to the system
 matrix it requires three operator inputs provided through the programmatic API:
 
-- The **discrete gradient** ``G`` through ``HYPREDRV_LinearSystemSetDiscreteGradient()``.
-- The **discrete curl** ``C`` through ``HYPREDRV_LinearSystemSetDiscreteCurl()``.
-- The **vertex coordinate vectors** through ``HYPREDRV_LinearSystemSetCoordinates()``.
+- The **discrete gradient** ``G`` through ``HYPREDRV_LinearSystemSetAuxMatrix()`` with key ``"discrete_gradient"``.
+- The **discrete curl** ``C`` through ``HYPREDRV_LinearSystemSetAuxMatrix()`` with key ``"discrete_curl"``.
+- The **vertex coordinate vectors** through ``HYPREDRV_LinearSystemSetAuxVector()`` with keys ``"coord_x"``, ``"coord_y"``, and ``"coord_z"``.
 
 The scalar options map onto the corresponding ``HYPRE_ADSSet*`` routines:
 

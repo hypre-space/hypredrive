@@ -35,10 +35,8 @@ module hypredrive
    public :: HYPREDRV_LinearSystemSetDofmap, HYPREDRV_LinearSystemSetInterleavedDofmap
    public :: HYPREDRV_LinearSystemSetContiguousDofmap, HYPREDRV_LinearSystemReadDofmap
    public :: HYPREDRV_LinearSystemPrintDofmap, HYPREDRV_LinearSystemPrint
-   public :: HYPREDRV_LinearSystemSetNearNullSpace, HYPREDRV_LinearSystemSetNullSpace
-   public :: HYPREDRV_ErrorCodeClear, HYPREDRV_LinearSystemSetCoarseSchur
-   public :: HYPREDRV_LinearSystemSetCoordinates, HYPREDRV_LinearSystemSetDiscreteCurl
-   public :: HYPREDRV_LinearSystemSetDiscreteGradient, HYPREDRV_LinearSystemSetPCDOperators
+   public :: HYPREDRV_ErrorCodeClear, HYPREDRV_LinearSystemSetAuxMatrix
+   public :: HYPREDRV_LinearSystemSetAuxVector, HYPREDRV_LinearSystemSetAuxVectorFromArray
    public :: HYPREDRV_LinearSystemGetSolutionValues, HYPREDRV_LinearSystemCopySolutionValues
    public :: HYPREDRV_LinearSystemGetSolutionLength, HYPREDRV_LinearSystemGetSolutionNorm
    public :: HYPREDRV_LinearSystemGetSolution, HYPREDRV_LinearSystemGetRHSValues
@@ -84,39 +82,30 @@ module hypredrive
       subroutine HYPREDRV_ErrorCodeClear() bind(C, name="HYPREDRV_ErrorCodeClear")
       end subroutine
 
-      function HYPREDRV_LinearSystemSetCoarseSchur(hypredrv, level, mat_S) &
-         bind(C, name="HYPREDRV_LinearSystemSetCoarseSchur") result(ierr)
-         import :: c_int, c_int32_t, c_ptr
-         type(c_ptr), value :: hypredrv, mat_S
-         integer(c_int), value :: level
+      function HYPREDRV_LinearSystemSetAuxMatrix(hypredrv, key, mat) &
+         bind(C, name="HYPREDRV_LinearSystemSetAuxMatrix") result(ierr)
+         import :: c_char, c_int32_t, c_ptr
+         type(c_ptr), value :: hypredrv, mat
+         character(kind=c_char), intent(in) :: key(*)
          integer(c_int32_t) :: ierr
       end function
 
-      function HYPREDRV_LinearSystemSetCoordinates(hypredrv, x, y, z) &
-         bind(C, name="HYPREDRV_LinearSystemSetCoordinates") result(ierr)
-         import :: c_int32_t, c_ptr
-         type(c_ptr), value :: hypredrv, x, y, z
+      function HYPREDRV_LinearSystemSetAuxVector(hypredrv, key, vec) &
+         bind(C, name="HYPREDRV_LinearSystemSetAuxVector") result(ierr)
+         import :: c_char, c_int32_t, c_ptr
+         type(c_ptr), value :: hypredrv, vec
+         character(kind=c_char), intent(in) :: key(*)
          integer(c_int32_t) :: ierr
       end function
 
-      function HYPREDRV_LinearSystemSetPCDOperators(hypredrv, mat_fp, mat_ap, mat_mp) &
-         bind(C, name="HYPREDRV_LinearSystemSetPCDOperators") result(ierr)
-         import :: c_int32_t, c_ptr
-         type(c_ptr), value :: hypredrv, mat_fp, mat_ap, mat_mp
-         integer(c_int32_t) :: ierr
-      end function
-
-      function HYPREDRV_LinearSystemSetDiscreteCurl(hypredrv, C) &
-         bind(C, name="HYPREDRV_LinearSystemSetDiscreteCurl") result(ierr)
-         import :: c_int32_t, c_ptr
-         type(c_ptr), value :: hypredrv, C
-         integer(c_int32_t) :: ierr
-      end function
-
-      function HYPREDRV_LinearSystemSetDiscreteGradient(hypredrv, G) &
-         bind(C, name="HYPREDRV_LinearSystemSetDiscreteGradient") result(ierr)
-         import :: c_int32_t, c_ptr
-         type(c_ptr), value :: hypredrv, G
+      function HYPREDRV_LinearSystemSetAuxVectorFromArray(hypredrv, key, num_entries, &
+                                                          num_components, values) &
+         bind(C, name="HYPREDRV_LinearSystemSetAuxVectorFromArray") result(ierr)
+         import :: c_char, c_double, c_int, c_int32_t, c_ptr
+         type(c_ptr), value :: hypredrv
+         character(kind=c_char), intent(in) :: key(*)
+         integer(c_int), value :: num_entries, num_components
+         real(c_double), intent(in) :: values(*)
          integer(c_int32_t) :: ierr
       end function
 
@@ -369,26 +358,6 @@ module hypredrive
       function HYPREDRV_LinearSystemPrint(hypredrv) bind(C, name="HYPREDRV_LinearSystemPrint") result(ierr)
          import :: c_int32_t, c_ptr
          type(c_ptr), value :: hypredrv
-         integer(c_int32_t) :: ierr
-      end function
-
-      function HYPREDRV_LinearSystemSetNearNullSpace(hypredrv, num_entries, &
-                                                     num_components, values) &
-         bind(C, name="HYPREDRV_LinearSystemSetNearNullSpace") result(ierr)
-         import :: c_double, c_int, c_int32_t, c_ptr
-         type(c_ptr), value :: hypredrv
-         integer(c_int), value :: num_entries, num_components
-         real(c_double), intent(in) :: values(*)
-         integer(c_int32_t) :: ierr
-      end function
-
-      function HYPREDRV_LinearSystemSetNullSpace(hypredrv, num_entries, &
-                                                 num_components, values) &
-         bind(C, name="HYPREDRV_LinearSystemSetNullSpace") result(ierr)
-         import :: c_double, c_int, c_int32_t, c_ptr
-         type(c_ptr), value :: hypredrv
-         integer(c_int), value :: num_entries, num_components
-         real(c_double), intent(in) :: values(*)
          integer(c_int32_t) :: ierr
       end function
 

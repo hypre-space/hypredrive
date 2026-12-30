@@ -613,7 +613,22 @@ class HypreDrive:
         self._require_open()
         self._core.set_contiguous_dofmap(int(num_local_blocks), int(num_dof_types))
 
-    def _set_space(self, which: str, values: Any, num_components: Optional[int]) -> None:
+    def set_aux_vector(
+        self, key: str, values: Any, num_components: Optional[int] = None
+    ) -> None:
+        """Provide auxiliary vector modes from a NumPy array (e.g. ``"near_nullspace"``
+        or ``"nullspace"``).
+
+        ``values`` is either a 2-D ``(num_components, num_entries)`` array, a
+        1-D array of ``num_components`` modes stored back-to-back, or ``None``
+        to clear the installed modes. Data is copied; the matrix must be set first.
+        """
+        self._require_open()
+        if values is None:
+            if num_components not in (None, 0):
+                raise ValueError("clearing auxiliary vector modes requires zero components")
+            self._core.set_aux_vector_from_array(key, 0, 0, None)
+            return
         arr = np.asarray(values)
         if arr.ndim == 2:
             # (num_components, num_entries): modes stored back-to-back.
@@ -627,30 +642,7 @@ class HypreDrive:
                 raise ValueError("values length must be a multiple of num_components")
             num_entries = arr.size // int(num_components)
         arr = _as_real_array(arr, "values")
-        getattr(self._core, which)(int(num_entries), int(num_components), arr)
-
-    def set_near_null_space(self, values: Any, num_components: Optional[int] = None) -> None:
-        """Provide near-null-space modes (e.g. rigid-body modes).
-
-        ``values`` is either a 2-D ``(num_components, num_entries)`` array or a
-        1-D array of ``num_components`` modes stored back-to-back. Data is
-        copied; the matrix must be set first.
-        """
-        self._require_open()
-        self._set_space("set_near_null_space", values, num_components)
-
-    def set_null_space(self, values: Any, num_components: Optional[int] = None) -> None:
-        """Set exact modes in the same layout as :meth:`set_near_null_space`.
-
-        Pass ``None`` to clear the installed modes and disable projection.
-        """
-        self._require_open()
-        if values is None:
-            if num_components not in (None, 0):
-                raise ValueError("clearing the null space requires zero components")
-            self._core.set_null_space(0, 0, None)
-        else:
-            self._set_space("set_null_space", values, num_components)
+        self._core.set_aux_vector_from_array(key, int(num_entries), int(num_components), arr)
 
     # ------------------------------------------------------------------
     # Raw HYPRE handles
@@ -686,30 +678,15 @@ class HypreDrive:
         self._require_open()
         self._core.set_prec_matrix_handle(mat)
 
-    def set_discrete_gradient_handle(self, G: Any) -> None:
-        """Attach the discrete gradient matrix for AMS/ADS."""
+    def set_aux_matrix_handle(self, key: str, mat: Any) -> None:
+        """Attach or clear (``None``) an auxiliary ``HYPRE_Matrix`` handle by key."""
         self._require_open()
-        self._core.set_discrete_gradient_handle(G)
+        self._core.set_aux_matrix_handle(key, mat)
 
-    def set_discrete_curl_handle(self, C: Any) -> None:
-        """Attach the discrete curl matrix for ADS."""
+    def set_aux_vector_handle(self, key: str, vec: Any) -> None:
+        """Attach or clear (``None``) an auxiliary ``HYPRE_Vector`` handle by key."""
         self._require_open()
-        self._core.set_discrete_curl_handle(C)
-
-    def set_coarse_schur_handle(self, level: int, mat: Any) -> None:
-        """Attach a user coarse Schur operator for an MGR level (``None`` clears)."""
-        self._require_open()
-        self._core.set_coarse_schur_handle(int(level), mat)
-
-    def set_coordinates_handle(self, x: Any, y: Any, z: Any) -> None:
-        """Attach vertex coordinate vectors (``HYPRE_IJVector`` addresses) for AMS/ADS."""
-        self._require_open()
-        self._core.set_coordinates_handle(x, y, z)
-
-    def set_pcd_operators_handle(self, Fp: Any, Ap: Any, Mp: Any) -> None:
-        """Attach the pressure operators (``HYPRE_IJMatrix`` addresses) for MGR's ``pcd``."""
-        self._require_open()
-        self._core.set_pcd_operators_handle(Fp, Ap, Mp)
+        self._core.set_aux_vector_handle(key, vec)
 
     def set_rhs_handle(self, vec: Any) -> None:
         """Attach a ``HYPRE_IJVector`` address as the RHS."""

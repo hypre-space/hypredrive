@@ -526,14 +526,22 @@ static void
 NullSpaceInstall(hypredrv_t *hypredrv, bool exact, int num_components,
                  HYPRE_IJVector *replacement)
 {
-   HYPRE_IJVector *slot = (exact) ? &hypredrv->vec_ns : &hypredrv->vec_nn;
-   if (*slot) HYPRE_IJVectorDestroy(*slot);
-   *slot        = *replacement;
+   if (exact)
+   {
+      if (hypredrv->vec_ns) HYPRE_IJVectorDestroy(hypredrv->vec_ns);
+      hypredrv->vec_ns = *replacement;
+      *replacement     = NULL;
+      hypredrv->num_ns = num_components;
+      return;
+   }
+   const hypredrv_VectorUpdate upd =
+      hypredrv_IJUpdate(&hypredrv->vec_nn, *replacement, true);
+   hypredrv_ObjectInstallVectors(hypredrv, 1, &upd);
    *replacement = NULL;
-   if (exact) hypredrv->num_ns = num_components;
-   else if (hypredrv_InputArgsActivePrecon(hypredrv->iargs)->method == PRECON_MGR)
+   if (hypredrv->iargs &&
+       hypredrv_InputArgsActivePrecon(hypredrv->iargs)->method == PRECON_MGR)
       hypredrv_MGRSetNearNullSpace(&hypredrv_InputArgsActivePrecon(hypredrv->iargs)->mgr,
-                                   *slot);
+                                   hypredrv_VectorSlotIJ(&hypredrv->vec_nn));
 }
 
 uint32_t
@@ -546,15 +554,13 @@ hypredrv_LinearSystemSetNullSpaceModes(hypredrv_t *hypredrv, bool exact, int num
    HYPRE_BigInt   jlower = 0, jupper = 0;
    HYPRE_Complex *scratch = NULL;
    size_t         total   = 0;
-   const char    *label   = exact ? "SetNullSpace" : "SetNearNullSpace";
+   const char    *label   = exact ? "SetAuxVectorFromArray(nullspace)"
+                                  : "SetAuxVectorFromArray(near_nullspace)";
    const int      req[2]  = {(int)exact, num_components};
-   if (!hypredrv_CommIntsAgree(comm, req, 2) || num_components < 0 ||
-       (!exact && !num_components))
+   if (!hypredrv_CommIntsAgree(comm, req, 2) || num_components < 0)
       status = hypredrv_ErrorFail(
          ERROR_INVALID_VAL,
-         "%s: mode type and component count must agree across ranks; only exact modes "
-         "may be cleared with zero components",
-         label);
+         "%s: mode type and nonnegative component count must agree across ranks", label);
    if ((status = LS_SYNC(comm, status)) != ERROR_NONE || !num_components) goto cleanup;
    status = NullSpaceValidate(hypredrv, exact, num_entries, num_components, values, label,
                               &jlower, &jupper, &total, &scratch);
@@ -570,12 +576,109 @@ hypredrv_LinearSystemSetNullSpaceModes(hypredrv_t *hypredrv, bool exact, int num
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
    status = NullSpaceBuildVector(
       comm, jlower, jupper, num_entries, num_components, values, scratch,
-      (bool)(!exact && hypredrv->iargs->ls.exec_policy), label, &replacement);
+      (bool)(!exact && hypredrv->iargs && hypredrv->iargs->ls.exec_policy), label,
+      &replacement);
 cleanup:
    free(scratch);
    status = LS_SYNC(comm, status | hypredrv_HypreConsumeErrors(comm));
    if (!status) NullSpaceInstall(hypredrv, exact, num_components, &replacement);
    if (replacement) HYPRE_IJVectorDestroy(replacement);
+   return status;
+}
+
+uint32_t
+hypredrv_LinearSystemSetAuxVectorFromArray(hypredrv_t *hypredrv, const char *key,
+                                           int num_entries, int num_components,
+                                           const HYPRE_Complex *values)
+{
+   int kind = -1;
+   if (key && !strcmp(key, "near_nullspace")) kind = 0;
+   else if (key && !strcmp(key, "nullspace")) kind = 1;
+   if (!hypredrv_CommIntsAgree(hypredrv->comm, &kind, 1) || kind < 0)
+      return hypredrv_ErrorFail(
+         ERROR_INVALID_VAL,
+         "Invalid or mismatched auxiliary vector array key '%s' (valid keys: "
+         "near_nullspace, nullspace)",
+         key ? key : "(null)");
+   return hypredrv_LinearSystemSetNullSpaceModes(hypredrv, kind == 1, num_entries,
+                                                 num_components, values);
+}
+
+uint32_t
+hypredrv_LinearSystemSetNullSpaceFromVector(hypredrv_t *hypredrv, HYPRE_IJVector vec)
+{
+   MPI_Comm comm    = hypredrv->comm;
+   int      has_vec = vec ? 1 : 0;
+   if (!hypredrv_CommIntsAgree(comm, &has_vec, 1))
+      return hypredrv_ErrorFail(
+         ERROR_INVALID_VAL,
+         "SetAuxVector(nullspace): NULL and non-NULL handles must agree across ranks");
+   if (!has_vec)
+      return hypredrv_LinearSystemSetNullSpaceModes(hypredrv, true, 0, 0, NULL);
+
+   uint32_t       status         = ERROR_NONE;
+   int            num_entries    = 0;
+   int            num_components = 1;
+   HYPRE_Complex *host_buf       = NULL;
+   status = hypredrv_IJVectorValidate(vec, false, "SetAuxVector(nullspace)", NULL);
+   if (!status)
+   {
+      HYPRE_BigInt jlower = 0, jupper = -1;
+      status = hypredrv_RecordHypreError(
+         "SetAuxVector(nullspace)", HYPRE_IJVectorGetLocalRange(vec, &jlower, &jupper));
+      if (!status)
+      {
+         if (jupper >= jlower)
+         {
+            uintmax_t span = (uintmax_t)jupper - (uintmax_t)jlower + 1u;
+            if (span > (uintmax_t)INT_MAX)
+               status = hypredrv_ErrorFail(
+                  ERROR_INVALID_VAL, "SetAuxVector(nullspace): local range exceeds int");
+            else num_entries = (int)span;
+         }
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+         num_components = (int)hypre_IJVectorNumComponents(vec);
+         if (num_components < 1) num_components = 1;
+#endif
+      }
+   }
+   if (!status && num_entries > 0)
+   {
+      if ((size_t)num_components > SIZE_MAX / sizeof(*host_buf) / (size_t)num_entries)
+      {
+         status = hypredrv_ErrorFail(
+            ERROR_INVALID_VAL, "SetAuxVector(nullspace): mode buffer overflows size_t");
+      }
+      else
+      {
+         host_buf = hypredrv_Calloc((size_t)num_entries * (size_t)num_components,
+                                    sizeof(*host_buf), "nullspace vector copy");
+         if (!host_buf) status = ERROR_ALLOCATION;
+      }
+      for (int c = 0; !status && c < num_components; c++)
+      {
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+         status = hypredrv_RecordHypreError("SetAuxVector(nullspace)",
+                                            HYPRE_IJVectorSetComponent(vec, c));
+#endif
+         if (!status)
+            status = hypredrv_RecordHypreError(
+               "SetAuxVector(nullspace)",
+               HostVectorTransfer(vec, num_entries,
+                                  host_buf + ((size_t)c * (size_t)num_entries), false));
+      }
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+      if (num_components > 1) HYPRE_IJVectorSetComponent(vec, 0);
+#endif
+   }
+   status = LS_SYNC(comm, status | hypredrv_HypreConsumeErrors(comm));
+   if (!status)
+      status = hypredrv_LinearSystemSetNullSpaceModes(hypredrv, true, num_entries,
+                                                      num_components, host_buf);
+   free(host_buf);
+   if (!status && !hypredrv->lib_mode &&
+       !hypredrv_ObjectHasVectorHandle(hypredrv, (HYPRE_Vector)vec))
+      HYPRE_IJVectorDestroy(vec);
    return status;
 }
 
@@ -594,8 +697,9 @@ hypredrv_LinearSystemProjectOutNullSpace(HYPRE_IJVector vec_ns, int num_ns,
       hypredrv_ErrorFail(
          ERROR_INVALID_VAL,
          "Null space modes are incompatible with the current linear system; call "
-         "HYPREDRV_LinearSystemSetNullSpace() again (or clear the modes with "
-         "num_components = 0) after changing the system size or distribution");
+         "HYPREDRV_LinearSystemSetAuxVectorFromArray(\"nullspace\", ...) again (or "
+         "clear the modes with num_components = 0) after changing the system size or "
+         "distribution");
       return;
    }
    HYPRE_Complex *buf = hypredrv_Calloc((size_t)num_entries * 2u, sizeof(*buf), "nsbuf");

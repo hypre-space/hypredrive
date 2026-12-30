@@ -79,12 +79,6 @@ typedef struct PreconOperators_struct
    const hypredrv_MatrixSlot *pcd; /* Fp, Ap, Mp */
 } PreconOperators;
 
-typedef enum
-{
-   PRECON_OPERATOR_GRADIENT,
-   PRECON_OPERATOR_CURL
-} hypredrv_DiscreteOperator;
-
 typedef struct precon_args_struct
 {
    precon_t method;
@@ -144,13 +138,8 @@ typedef struct hypre_Precon_struct
 
 typedef hypre_Precon *HYPRE_Precon;
 
-uint32_t       hypredrv_PreconSetDiscreteOperator(hypredrv_t *, hypredrv_DiscreteOperator,
-                                                  HYPRE_IJMatrix);
-uint32_t       hypredrv_PreconSetCoordinates(hypredrv_t *, HYPRE_IJVector, HYPRE_IJVector,
-                                             HYPRE_IJVector);
-uint32_t       hypredrv_PreconSetCoarseSchur(hypredrv_t *, int, HYPRE_IJMatrix);
-uint32_t       hypredrv_PreconSetPCDOperators(hypredrv_t *, HYPRE_IJMatrix Fp,
-                                              HYPRE_IJMatrix Ap, HYPRE_IJMatrix Mp);
+uint32_t       hypredrv_PreconSetAuxMatrix(hypredrv_t *, const char *, HYPRE_IJMatrix);
+uint32_t       hypredrv_PreconSetAuxVector(hypredrv_t *, const char *, HYPRE_IJVector);
 StrArray       hypredrv_PreconGetValidKeys(void);
 StrIntMapArray hypredrv_PreconGetValidTypeIntMap(void);
 void           hypredrv_PreconSetMethodArgs(precon_t, precon_args *, YAMLnode *);

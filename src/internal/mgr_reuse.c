@@ -286,8 +286,9 @@ MGRPCDAttach(MGR_args *args, HYPRE_Solver parent)
    if (!ops[0] || !ops[1] || !ops[2])
       hypredrv_ErrorFail(
          ERROR_INVALID_PRECON,
-         "MGR coarsest_level 'pcd' requires the pressure operators (Fp, Ap, Mp) to be "
-         "passed via HYPREDRV_LinearSystemSetPCDOperators before solver creation");
+         "MGR coarsest_level 'pcd' requires the pressure operators (pcd_fp, pcd_ap, "
+         "pcd_mp) to be passed via HYPREDRV_LinearSystemSetAuxMatrix before solver "
+         "creation");
    if (hypredrv_MGRHypreErrorOutstanding())
       hypredrv_ErrorFail(ERROR_INVALID_PRECON,
                          "Cannot set up MGR PCD with an outstanding hypre error");

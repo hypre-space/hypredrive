@@ -658,41 +658,21 @@ cdef class HypreDriveCore:
                    self._handle, <_c.HYPRE_Matrix>_as_ptr(mat, "mat")),
                "HYPREDRV_LinearSystemSetPrecMatrix")
 
-    def set_discrete_gradient_handle(self, object mat):
+    def set_aux_matrix_handle(self, str key, object mat):
         self._require_open()
-        _check(_c.HYPREDRV_LinearSystemSetDiscreteGradient(
-                   self._handle, <_c.HYPRE_Matrix>_as_ptr(mat, "G")),
-               "HYPREDRV_LinearSystemSetDiscreteGradient")
+        cdef bytes raw = self._enc(key)
+        _check(_c.HYPREDRV_LinearSystemSetAuxMatrix(
+                   self._handle, <const char *>raw,
+                   <_c.HYPRE_Matrix>_as_ptr(mat, "mat")),
+               "HYPREDRV_LinearSystemSetAuxMatrix")
 
-    def set_discrete_curl_handle(self, object mat):
+    def set_aux_vector_handle(self, str key, object vec):
         self._require_open()
-        _check(_c.HYPREDRV_LinearSystemSetDiscreteCurl(
-                   self._handle, <_c.HYPRE_Matrix>_as_ptr(mat, "C")),
-               "HYPREDRV_LinearSystemSetDiscreteCurl")
-
-    def set_coarse_schur_handle(self, int level, object mat):
-        self._require_open()
-        _check(_c.HYPREDRV_LinearSystemSetCoarseSchur(
-                   self._handle, level, <_c.HYPRE_Matrix>_as_ptr(mat, "mat_S")),
-               "HYPREDRV_LinearSystemSetCoarseSchur")
-
-    def set_coordinates_handle(self, object x, object y, object z):
-        self._require_open()
-        _check(_c.HYPREDRV_LinearSystemSetCoordinates(
-                   self._handle,
-                   <_c.HYPRE_Vector>_as_ptr(x, "x"),
-                   <_c.HYPRE_Vector>_as_ptr(y, "y"),
-                   <_c.HYPRE_Vector>_as_ptr(z, "z")),
-               "HYPREDRV_LinearSystemSetCoordinates")
-
-    def set_pcd_operators_handle(self, object Fp, object Ap, object Mp):
-        self._require_open()
-        _check(_c.HYPREDRV_LinearSystemSetPCDOperators(
-                   self._handle,
-                   <_c.HYPRE_Matrix>_as_ptr(Fp, "Fp"),
-                   <_c.HYPRE_Matrix>_as_ptr(Ap, "Ap"),
-                   <_c.HYPRE_Matrix>_as_ptr(Mp, "Mp")),
-               "HYPREDRV_LinearSystemSetPCDOperators")
+        cdef bytes raw = self._enc(key)
+        _check(_c.HYPREDRV_LinearSystemSetAuxVector(
+                   self._handle, <const char *>raw,
+                   <_c.HYPRE_Vector>_as_ptr(vec, "vec")),
+               "HYPREDRV_LinearSystemSetAuxVector")
 
     def set_rhs_handle(self, object vec):
         self._require_open()
@@ -767,24 +747,16 @@ cdef class HypreDriveCore:
         _check(_c.HYPREDRV_LinearSystemComputeEigenspectrum(self._handle),
                "HYPREDRV_LinearSystemComputeEigenspectrum")
 
-    def set_near_null_space(self, int num_entries, int num_components,
-                            object values):
+    def set_aux_vector_from_array(self, str key, int num_entries,
+                                  int num_components, object values):
         """``values``: C-contiguous HYPRE_Real array of length
         ``num_entries * num_components`` (copied by HYPREDRV), or ``None``."""
         self._require_open()
-        return self._set_space(num_entries, num_components, values, True)
-
-    def set_null_space(self, int num_entries, int num_components,
-                       object values):
-        self._require_open()
-        return self._set_space(num_entries, num_components, values, False)
-
-    cdef _set_space(self, int num_entries, int num_components, object values,
-                    bint near):
+        cdef bytes raw = self._enc(key)
         cdef const _c.HYPRE_Complex *ptr = NULL
         cdef cnp.ndarray arr
-        if num_entries < 0 or num_components < 0 or (near and num_components == 0):
-            raise ValueError("invalid null-space dimensions")
+        if num_entries < 0 or num_components < 0:
+            raise ValueError("invalid auxiliary vector dimensions")
         if values is not None:
             arr = values
             validate_native_array(arr, "values", _REAL_DTYPE)
@@ -794,14 +766,9 @@ cdef class HypreDriveCore:
                 )
             if arr.size:
                 ptr = <const _c.HYPRE_Complex *>cnp.PyArray_DATA(arr)
-        if near:
-            _check(_c.HYPREDRV_LinearSystemSetNearNullSpace(
-                       self._handle, num_entries, num_components, ptr),
-                   "HYPREDRV_LinearSystemSetNearNullSpace")
-        else:
-            _check(_c.HYPREDRV_LinearSystemSetNullSpace(
-                       self._handle, num_entries, num_components, ptr),
-                   "HYPREDRV_LinearSystemSetNullSpace")
+        _check(_c.HYPREDRV_LinearSystemSetAuxVectorFromArray(
+                   self._handle, <const char *>raw, num_entries, num_components, ptr),
+               "HYPREDRV_LinearSystemSetAuxVectorFromArray")
 
     # -- native value access (copies; never aliases HYPRE memory) -------
 

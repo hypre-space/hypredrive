@@ -764,7 +764,7 @@ fn extended_api(runtime: &Runtime<'_>) -> TestResult {
     )?;
     check(
         &comm,
-        driver.set_null_space(2, 1, &[1.0]).is_err(),
+        driver.set_aux_vector_from_array("nullspace", 2, 1, &[1.0]).is_err(),
         "mismatched null-space validation failed",
     )?;
     driver.set_matrix_csr(0, 1, &[0, 2, 4], &[0, 1, 0, 1], &[2.0, -1.0, -1.0, 2.0])?;

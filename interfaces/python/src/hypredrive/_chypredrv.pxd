@@ -93,18 +93,15 @@ cdef extern from "HYPREDRV.h" nogil:
     uint32_t HYPREDRV_LinearSystemReadMatrix(HYPREDRV_t hypredrv)
     uint32_t HYPREDRV_LinearSystemSetMatrix(HYPREDRV_t hypredrv,
                                             HYPRE_Matrix mat_A)
-    uint32_t HYPREDRV_LinearSystemSetDiscreteGradient(HYPREDRV_t hypredrv,
-                                                      HYPRE_Matrix G)
-    uint32_t HYPREDRV_LinearSystemSetDiscreteCurl(HYPREDRV_t hypredrv,
-                                                  HYPRE_Matrix C)
-    uint32_t HYPREDRV_LinearSystemSetCoordinates(HYPREDRV_t hypredrv,
-                                                 HYPRE_Vector x,
-                                                 HYPRE_Vector y,
-                                                 HYPRE_Vector z)
-    uint32_t HYPREDRV_LinearSystemSetPCDOperators(HYPREDRV_t hypredrv,
-                                                  HYPRE_Matrix mat_fp,
-                                                  HYPRE_Matrix mat_ap,
-                                                  HYPRE_Matrix mat_mp)
+    uint32_t HYPREDRV_LinearSystemSetAuxMatrix(HYPREDRV_t hypredrv,
+                                               const char *key,
+                                               HYPRE_Matrix mat)
+    uint32_t HYPREDRV_LinearSystemSetAuxVector(HYPREDRV_t hypredrv,
+                                               const char *key,
+                                               HYPRE_Vector vec)
+    uint32_t HYPREDRV_LinearSystemSetAuxVectorFromArray(
+        HYPREDRV_t hypredrv, const char *key, int num_entries,
+        int num_components, const HYPRE_Complex *values)
     uint32_t HYPREDRV_LinearSystemSetRHS(HYPREDRV_t hypredrv, HYPRE_Vector vec)
     uint32_t HYPREDRV_LinearSystemSetSolution(HYPREDRV_t hypredrv,
                                               HYPRE_Vector vec)
@@ -122,16 +119,6 @@ cdef extern from "HYPREDRV.h" nogil:
     uint32_t HYPREDRV_LinearSystemPrintDofmap(HYPREDRV_t hypredrv,
                                               const char *filename)
     uint32_t HYPREDRV_LinearSystemPrint(HYPREDRV_t hypredrv)
-    uint32_t HYPREDRV_LinearSystemSetNearNullSpace(HYPREDRV_t hypredrv,
-                                                   int num_entries,
-                                                   int num_components,
-                                                   const HYPRE_Complex *values)
-    uint32_t HYPREDRV_LinearSystemSetNullSpace(HYPREDRV_t hypredrv,
-                                               int num_entries,
-                                               int num_components,
-                                               const HYPRE_Complex *values)
-    uint32_t HYPREDRV_LinearSystemSetCoarseSchur(HYPREDRV_t hypredrv, int level,
-                                                 HYPRE_Matrix mat_S)
     uint32_t HYPREDRV_LinearSystemGetSolutionValues(
         HYPREDRV_t hypredrv, HYPRE_Complex **sol_data,
         HYPRE_MemoryLocation *memory_location)

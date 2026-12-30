@@ -2001,15 +2001,23 @@ main(int argc, char *argv[])
       if (params.stokes)
       {
          HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetDofmap(hypredrv, (int)ndof, dofmap));
-         HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetPCDOperators(
-            hypredrv, (HYPRE_Matrix)Fpal_ij, (HYPRE_Matrix)Mp_ij, (HYPRE_Matrix)Mp_ij));
+         HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+            hypredrv, HYPREDRV_AUX_MAT_PCD_FP, (HYPRE_Matrix)Fpal_ij));
+         HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+            hypredrv, HYPREDRV_AUX_MAT_PCD_AP, (HYPRE_Matrix)Mp_ij));
+         HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+            hypredrv, HYPREDRV_AUX_MAT_PCD_MP, (HYPRE_Matrix)Mp_ij));
       }
-      HYPREDRV_SAFE_CALL(
-         HYPREDRV_LinearSystemSetDiscreteGradient(hypredrv, (HYPRE_Matrix)G));
-      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetDiscreteCurl(hypredrv, (HYPRE_Matrix)C));
-      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetCoordinates(
-         hypredrv, (HYPRE_Vector)coord[0], (HYPRE_Vector)coord[1],
-         (HYPRE_Vector)coord[2]));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT, (HYPRE_Matrix)G));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_DISCRETE_CURL, (HYPRE_Matrix)C));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+         hypredrv, HYPREDRV_AUX_VEC_COORD_X, (HYPRE_Vector)coord[0]));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+         hypredrv, HYPREDRV_AUX_VEC_COORD_Y, (HYPRE_Vector)coord[1]));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+         hypredrv, HYPREDRV_AUX_VEC_COORD_Z, (HYPRE_Vector)coord[2]));
 
       for (int isolve = 0; isolve < nsolve_per_pic; isolve++)
       {

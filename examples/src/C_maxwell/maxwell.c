@@ -1017,10 +1017,14 @@ main(int argc, char *argv[])
    HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetRHS(hypredrv, (HYPRE_Vector)b));
    HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetInitialGuess(hypredrv, NULL));
    HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetPrecMatrix(hypredrv, NULL));
-   HYPREDRV_SAFE_CALL(
-      HYPREDRV_LinearSystemSetDiscreteGradient(hypredrv, (HYPRE_Matrix)G));
-   HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetCoordinates(
-      hypredrv, (HYPRE_Vector)coord[0], (HYPRE_Vector)coord[1], (HYPRE_Vector)coord[2]));
+   HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+      hypredrv, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT, (HYPRE_Matrix)G));
+   HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+      hypredrv, HYPREDRV_AUX_VEC_COORD_X, (HYPRE_Vector)coord[0]));
+   HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+      hypredrv, HYPREDRV_AUX_VEC_COORD_Y, (HYPRE_Vector)coord[1]));
+   HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+      hypredrv, HYPREDRV_AUX_VEC_COORD_Z, (HYPRE_Vector)coord[2]));
 
    for (int isolve = 0; isolve < params.nsolve; isolve++)
    {

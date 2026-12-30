@@ -796,9 +796,9 @@ SetInterface(hypredrv_t *hypredrv, hypredrv_Interface next)
    if (next != hypredrv->iface)
    {
       if (hypredrv->vec_ns) HYPRE_IJVectorDestroy(hypredrv->vec_ns);
-      if (hypredrv->vec_nn) HYPRE_IJVectorDestroy(hypredrv->vec_nn);
-      hypredrv->vec_ns = hypredrv->vec_nn = NULL;
-      hypredrv->num_ns                    = 0;
+      hypredrv_VectorSlotRelease(&hypredrv->vec_nn);
+      hypredrv->vec_ns = NULL;
+      hypredrv->num_ns = 0;
    }
    hypredrv->iface = next;
 }

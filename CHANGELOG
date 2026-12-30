@@ -9,7 +9,8 @@
 
 Unreleased
 
-- Add the PCD coarsest-level solver to MGR and HYPREDRV_LinearSystemSetPCDOperators (requires HYPRE develop newer than 3.2.1)
+- Unify auxiliary matrix and vector registration into HYPREDRV_LinearSystemSetAuxMatrix, HYPREDRV_LinearSystemSetAuxVector, and HYPREDRV_LinearSystemSetAuxVectorFromArray (bumps shared-library ABI to 2)
+- Add the PCD coarsest-level solver to MGR (requires HYPRE develop newer than 3.2.1)
 - Add ADS F-relaxation to MGR (requires HYPRE 3.1.0 or newer)
 - Add 3D, RT0-P0, PCD, and augmented Lagrangian options to the lidcavity example, and Stokes modes to the graddiv example
 - Add the Rust interface (#268)

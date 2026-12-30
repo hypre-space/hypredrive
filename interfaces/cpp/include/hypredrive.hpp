@@ -526,34 +526,27 @@ class driver
    {
       HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetPrecMatrix(handle_, m));
    }
-   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetDiscreteGradient.
-   /// @see HYPREDRV_LinearSystemSetDiscreteGradient
+   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetAuxMatrix.
+   /// @see HYPREDRV_LinearSystemSetAuxMatrix
    void
-   set_discrete_gradient(HYPRE_Matrix g)
+   set_aux_matrix(const char *key, HYPRE_Matrix mat)
    {
-      HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetDiscreteGradient(handle_, g));
+      HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetAuxMatrix(handle_, key, mat));
    }
-   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetDiscreteCurl.
-   /// @see HYPREDRV_LinearSystemSetDiscreteCurl
+   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetAuxVector.
+   /// @see HYPREDRV_LinearSystemSetAuxVector
    void
-   set_discrete_curl(HYPRE_Matrix c)
+   set_aux_vector(const char *key, HYPRE_Vector vec)
    {
-      HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetDiscreteCurl(handle_, c));
+      HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetAuxVector(handle_, key, vec));
    }
-   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetCoordinates.
-   /// @see HYPREDRV_LinearSystemSetCoordinates
+   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetAuxVectorFromArray.
+   /// @see HYPREDRV_LinearSystemSetAuxVectorFromArray
    void
-   set_coordinates(HYPRE_Vector x, HYPRE_Vector y, HYPRE_Vector z)
-   {
-      HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetCoordinates(handle_, x, y, z));
-   }
-   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetPCDOperators.
-   /// @see HYPREDRV_LinearSystemSetPCDOperators
-   void
-   set_pcd_operators(HYPRE_Matrix mat_fp, HYPRE_Matrix mat_ap, HYPRE_Matrix mat_mp)
+   set_aux_vector_from_array(const char *key, int n, int c, const complex *values)
    {
       HYPREDRIVE_CXX_CHECK(
-         HYPREDRV_LinearSystemSetPCDOperators(handle_, mat_fp, mat_ap, mat_mp));
+         HYPREDRV_LinearSystemSetAuxVectorFromArray(handle_, key, n, c, values));
    }
    /// @brief C++ wrapper for HYPREDRV_LinearSystemSetDofmap.
    /// @see HYPREDRV_LinearSystemSetDofmap
@@ -598,27 +591,6 @@ class driver
    print_system()
    {
       HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemPrint(handle_));
-   }
-   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetNearNullSpace.
-   /// @see HYPREDRV_LinearSystemSetNearNullSpace
-   void
-   set_near_null_space(int n, int c, const complex *values)
-   {
-      HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetNearNullSpace(handle_, n, c, values));
-   }
-   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetCoarseSchur.
-   /// @see HYPREDRV_LinearSystemSetCoarseSchur
-   void
-   set_coarse_schur(int level, HYPRE_Matrix mat_S)
-   {
-      HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetCoarseSchur(handle_, level, mat_S));
-   }
-   /// @brief C++ wrapper for HYPREDRV_LinearSystemSetNullSpace.
-   /// @see HYPREDRV_LinearSystemSetNullSpace
-   void
-   set_null_space(int n, int c, const complex *values)
-   {
-      HYPREDRIVE_CXX_CHECK(HYPREDRV_LinearSystemSetNullSpace(handle_, n, c, values));
    }
    /// @brief Borrow the native local solution pointer and report its memory location.
    /// @note No copy, synchronization or migration is performed. Device pointers must

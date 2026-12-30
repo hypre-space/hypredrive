@@ -19,12 +19,11 @@ export hypredrive_error, SolveInfo, hypredrive_initialize, hypredrive_library_pa
        input_warmup, input_num_repetitions, input_num_linear_systems,
        input_num_precon_variants, set_precon_variant!, set_precon_preset!,
        set_solver_preset!, linear_system_build!, linear_system_read_matrix!,
-       set_matrix_handle!, set_prec_matrix_handle!, set_discrete_gradient_handle!,
-       set_discrete_curl_handle!, set_coordinates_handles!, set_coarse_schur_handle!,
-       set_pcd_operators_handles!,
+       set_matrix_handle!, set_prec_matrix_handle!, set_aux_matrix_handle!,
+       set_aux_vector_handle!, set_aux_vector!,
        set_rhs_handle!, set_solution_handle!, set_reference_solution_handle!,
        set_interleaved_dofmap!, set_contiguous_dofmap!, read_dofmap!, print_dofmap,
-       print_linear_system, compute_eigenspectrum!, set_near_null_space!, set_null_space!,
+       print_linear_system, compute_eigenspectrum!,
        get_solution_values, get_solution_length, get_solution_handle, get_rhs_values,
        get_rhs_handle, get_matrix_handle,
        set_state_vectors!, get_state_vector_values, copy_state_vector!,
@@ -1406,49 +1405,23 @@ function set_prec_matrix_handle!(session::HypreDriveSession, mat::Ptr{Cvoid})
     return session
 end
 
-"Attach an externally owned discrete gradient HYPRE_Matrix."
-function set_discrete_gradient_handle!(session::HypreDriveSession, mat::Ptr{Cvoid})
+"Attach or clear (`C_NULL`) an externally owned auxiliary `HYPRE_Matrix` by key."
+function set_aux_matrix_handle!(session::HypreDriveSession, key::AbstractString,
+                                mat::Ptr{Cvoid})
     drv = _require_open(session)
-    _check(ccall(_sym(:HYPREDRV_LinearSystemSetDiscreteGradient), UInt32,
-                 (Ptr{Cvoid}, Ptr{Cvoid}), drv, mat), "set discrete gradient handle")
+    _check(ccall(_sym(:HYPREDRV_LinearSystemSetAuxMatrix), UInt32,
+                 (Ptr{Cvoid}, Cstring, Ptr{Cvoid}), drv, String(key), mat),
+           "set auxiliary matrix handle")
     return session
 end
 
-"Attach an externally owned discrete curl HYPRE_Matrix."
-function set_discrete_curl_handle!(session::HypreDriveSession, mat::Ptr{Cvoid})
+"Attach or clear (`C_NULL`) an externally owned auxiliary `HYPRE_Vector` by key."
+function set_aux_vector_handle!(session::HypreDriveSession, key::AbstractString,
+                                vec::Ptr{Cvoid})
     drv = _require_open(session)
-    _check(ccall(_sym(:HYPREDRV_LinearSystemSetDiscreteCurl), UInt32,
-                 (Ptr{Cvoid}, Ptr{Cvoid}), drv, mat), "set discrete curl handle")
-    return session
-end
-
-"Attach externally owned coordinate HYPRE_Vectors (`y` and `z` may be `C_NULL`)."
-function set_coordinates_handles!(session::HypreDriveSession, x::Ptr{Cvoid},
-                                  y::Ptr{Cvoid}=C_NULL, z::Ptr{Cvoid}=C_NULL)
-    drv = _require_open(session)
-    _check(ccall(_sym(:HYPREDRV_LinearSystemSetCoordinates), UInt32,
-                 (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), drv, x, y, z),
-           "set coordinates handles")
-    return session
-end
-
-"Attach the externally owned pressure HYPRE_Matrix operators of MGR's `pcd` solver."
-function set_pcd_operators_handles!(session::HypreDriveSession, fp::Ptr{Cvoid},
-                                    ap::Ptr{Cvoid}, mp::Ptr{Cvoid})
-    drv = _require_open(session)
-    _check(ccall(_sym(:HYPREDRV_LinearSystemSetPCDOperators), UInt32,
-                 (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), drv, fp, ap, mp),
-           "set PCD operator handles")
-    return session
-end
-
-"Attach an externally owned coarse Schur complement HYPRE_Matrix at `level`."
-function set_coarse_schur_handle!(session::HypreDriveSession, level::Integer,
-                                  mat::Ptr{Cvoid})
-    drv = _require_open(session)
-    _check(ccall(_sym(:HYPREDRV_LinearSystemSetCoarseSchur), UInt32,
-                 (Ptr{Cvoid}, Cint, Ptr{Cvoid}), drv, _checked_cint(level, "level"), mat),
-           "set coarse Schur handle")
+    _check(ccall(_sym(:HYPREDRV_LinearSystemSetAuxVector), UInt32,
+                 (Ptr{Cvoid}, Cstring, Ptr{Cvoid}), drv, String(key), vec),
+           "set auxiliary vector handle")
     return session
 end
 
@@ -1537,35 +1510,24 @@ function compute_eigenspectrum!(session::HypreDriveSession)
 end
 
 """
-    set_near_null_space!(session, modes::AbstractMatrix)
+    set_aux_vector!(session, key::AbstractString, modes::AbstractMatrix)
 
-Set near-nullspace modes. `modes` is `num_entries x num_components` (one column per
-mode); Julia's column-major layout matches HYPREDRV's component-major layout.
+Set auxiliary vector modes (`"near_nullspace"` or `"nullspace"`). `modes` is
+`num_entries x num_components` (one column per mode); Julia's column-major layout
+matches HYPREDRV's component-major layout. Pass a zero-column matrix to clear.
 The data is copied.
 """
-function set_near_null_space!(session::HypreDriveSession, modes::AbstractMatrix{<:Real})
+function set_aux_vector!(session::HypreDriveSession, key::AbstractString,
+                         modes::AbstractMatrix{<:Real})
     drv = _require_open(session)
     vals = Matrix{Float64}(modes)
+    ptr = isempty(vals) ? Ptr{Float64}(C_NULL) : pointer(vals)
     GC.@preserve vals begin
-        _check(ccall(_sym(:HYPREDRV_LinearSystemSetNearNullSpace), UInt32,
-                     (Ptr{Cvoid}, Cint, Cint, Ptr{Float64}), drv,
+        _check(ccall(_sym(:HYPREDRV_LinearSystemSetAuxVectorFromArray), UInt32,
+                     (Ptr{Cvoid}, Cstring, Cint, Cint, Ptr{Float64}), drv, String(key),
                      _checked_cint(size(vals, 1), "num_entries"),
-                     _checked_cint(size(vals, 2), "num_components"), pointer(vals)),
-               "set near null space")
-    end
-    return session
-end
-
-"Set nullspace modes (`num_entries x num_components`, one column per mode). Data is copied."
-function set_null_space!(session::HypreDriveSession, modes::AbstractMatrix{<:Real})
-    drv = _require_open(session)
-    vals = Matrix{Float64}(modes)
-    GC.@preserve vals begin
-        _check(ccall(_sym(:HYPREDRV_LinearSystemSetNullSpace), UInt32,
-                     (Ptr{Cvoid}, Cint, Cint, Ptr{Float64}), drv,
-                     _checked_cint(size(vals, 1), "num_entries"),
-                     _checked_cint(size(vals, 2), "num_components"), pointer(vals)),
-               "set null space")
+                     _checked_cint(size(vals, 2), "num_components"), ptr),
+               "set auxiliary vector")
     end
     return session
 end

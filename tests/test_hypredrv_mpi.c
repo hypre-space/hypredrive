@@ -2255,9 +2255,17 @@ test_mgr_ads_asymmetric_missing_operator_fails_collectively(void)
       ASSERT_EQ(HYPRE_IJVectorAssemble(xyz[d]), 0);
    }
 
-   ASSERT_EQ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, (HYPRE_Matrix)C), ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(
-                obj, (HYPRE_Vector)xyz[0], (HYPRE_Vector)xyz[1], (HYPRE_Vector)xyz[2]),
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxMatrix(obj, HYPREDRV_AUX_MAT_DISCRETE_CURL,
+                                               (HYPRE_Matrix)C),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_X,
+                                               (HYPRE_Vector)xyz[0]),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_Y,
+                                               (HYPRE_Vector)xyz[1]),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_Z,
+                                               (HYPRE_Vector)xyz[2]),
              ERROR_NONE);
    /* Rank 0 intentionally omits G; other ranks provide it. */
    if (rank != 0)
