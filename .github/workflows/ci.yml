@@ -1002,6 +1002,11 @@ jobs:
         timeout-minutes: 10
         env:
           OMP_NUM_THREADS: 1
+          # macos-latest runners have 3 vCPUs, so 4- and 8-rank MPICH tests
+          # oversubscribe and spin-starve inside CH4 POSIX collectives unless
+          # device collectives are disabled and heavy yield is enabled.
+          MPIR_CVAR_DEVICE_COLLECTIVES: none
+          MPIR_CVAR_ENABLE_HEAVY_YIELD: 1
         run: |
           if ctest --test-dir "$BUILD_DIR" --output-on-failure --no-tests=error --timeout 60; then
             exit 0
