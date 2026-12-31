@@ -2271,7 +2271,10 @@ test_mgr_ads_asymmetric_missing_operator_fails_collectively(void)
    if (rank != 0)
       obj->mat_G = (hypredrv_MatrixSlot){(HYPRE_Matrix)G, false, HYPREDRV_INTERFACE_IJ};
 
+   /* Verbose logging (coverage builds) prints a failure banner that CTest rejects. */
+   hypredrv_LogReset();
    ASSERT_TRUE(HYPREDRV_PreconCreate(obj) & ERROR_INVALID_PRECON);
+   hypredrv_LogInitializeFromEnv();
    hypredrv_ErrorStateReset();
    HYPRE_ClearAllErrors();
 

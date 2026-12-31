@@ -392,6 +392,7 @@ FIELD_MAP(k_mgr_pcd_sign, {"-1", -1}, {"1", 1}, {"+1", 1});
    _X(_s, mass_solver, FIELD_CUSTOM, .set = MGRPCDMassSolverSet)     \
    _X(_s, amg, FIELD_CUSTOM, .set = MGRPCDAMGSet)
 
+// NOLINTNEXTLINE(bugprone-sizeof-expression): descriptors record each member's size.
 FIELD_SCHEMA(MGRPCD, MGRPCD_args, .init = MGRPCDInit, .parse = MGRPCDParse)
 
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)

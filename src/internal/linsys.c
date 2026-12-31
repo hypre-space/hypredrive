@@ -604,6 +604,70 @@ hypredrv_LinearSystemSetAuxVectorFromArray(hypredrv_t *hypredrv, const char *key
                                                  num_components, values);
 }
 
+static uint32_t
+NullSpaceVectorShape(HYPRE_IJVector vec, int *num_entries_out, int *num_components_out)
+{
+   uint32_t status =
+      hypredrv_IJVectorValidate(vec, false, "SetAuxVector(nullspace)", NULL);
+   if (status) return status;
+
+   HYPRE_BigInt jlower = 0, jupper = -1;
+   status = hypredrv_RecordHypreError("SetAuxVector(nullspace)",
+                                      HYPRE_IJVectorGetLocalRange(vec, &jlower, &jupper));
+   if (status) return status;
+
+   int num_entries = 0;
+   if (jupper >= jlower)
+   {
+      uintmax_t span = (uintmax_t)jupper - (uintmax_t)jlower + 1u;
+      if (span > (uintmax_t)INT_MAX)
+         return hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                                   "SetAuxVector(nullspace): local range exceeds int");
+      num_entries = (int)span;
+   }
+   int num_components = 1;
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+   num_components = (int)hypre_IJVectorNumComponents(vec);
+   if (num_components < 1) num_components = 1;
+#endif
+   *num_entries_out    = num_entries;
+   *num_components_out = num_components;
+   return ERROR_NONE;
+}
+
+static uint32_t
+NullSpaceVectorExtractHost(HYPRE_IJVector vec, int num_entries, int num_components,
+                           HYPRE_Complex **buf_out)
+{
+   if (num_entries <= 0) return ERROR_NONE;
+   if ((size_t)num_components > SIZE_MAX / sizeof(**buf_out) / (size_t)num_entries)
+      return hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                                "SetAuxVector(nullspace): mode buffer overflows size_t");
+
+   HYPRE_Complex *host_buf = hypredrv_Calloc((size_t)num_entries * (size_t)num_components,
+                                             sizeof(*host_buf), "nullspace vector copy");
+   if (!host_buf) return ERROR_ALLOCATION;
+   *buf_out = host_buf;
+
+   uint32_t status = ERROR_NONE;
+   for (int c = 0; !status && c < num_components; c++)
+   {
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+      status = hypredrv_RecordHypreError("SetAuxVector(nullspace)",
+                                         HYPRE_IJVectorSetComponent(vec, c));
+#endif
+      if (!status)
+         status = hypredrv_RecordHypreError(
+            "SetAuxVector(nullspace)",
+            HostVectorTransfer(vec, num_entries,
+                               host_buf + ((size_t)c * (size_t)num_entries), false));
+   }
+#if HYPRE_CHECK_MIN_VERSION(22600, 0)
+   if (num_components > 1) HYPRE_IJVectorSetComponent(vec, 0);
+#endif
+   return status;
+}
+
 uint32_t
 hypredrv_LinearSystemSetNullSpaceFromVector(hypredrv_t *hypredrv, HYPRE_IJVector vec)
 {
@@ -616,61 +680,12 @@ hypredrv_LinearSystemSetNullSpaceFromVector(hypredrv_t *hypredrv, HYPRE_IJVector
    if (!has_vec)
       return hypredrv_LinearSystemSetNullSpaceModes(hypredrv, true, 0, 0, NULL);
 
-   uint32_t       status         = ERROR_NONE;
    int            num_entries    = 0;
    int            num_components = 1;
    HYPRE_Complex *host_buf       = NULL;
-   status = hypredrv_IJVectorValidate(vec, false, "SetAuxVector(nullspace)", NULL);
+   uint32_t       status = NullSpaceVectorShape(vec, &num_entries, &num_components);
    if (!status)
-   {
-      HYPRE_BigInt jlower = 0, jupper = -1;
-      status = hypredrv_RecordHypreError(
-         "SetAuxVector(nullspace)", HYPRE_IJVectorGetLocalRange(vec, &jlower, &jupper));
-      if (!status)
-      {
-         if (jupper >= jlower)
-         {
-            uintmax_t span = (uintmax_t)jupper - (uintmax_t)jlower + 1u;
-            if (span > (uintmax_t)INT_MAX)
-               status = hypredrv_ErrorFail(
-                  ERROR_INVALID_VAL, "SetAuxVector(nullspace): local range exceeds int");
-            else num_entries = (int)span;
-         }
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-         num_components = (int)hypre_IJVectorNumComponents(vec);
-         if (num_components < 1) num_components = 1;
-#endif
-      }
-   }
-   if (!status && num_entries > 0)
-   {
-      if ((size_t)num_components > SIZE_MAX / sizeof(*host_buf) / (size_t)num_entries)
-      {
-         status = hypredrv_ErrorFail(
-            ERROR_INVALID_VAL, "SetAuxVector(nullspace): mode buffer overflows size_t");
-      }
-      else
-      {
-         host_buf = hypredrv_Calloc((size_t)num_entries * (size_t)num_components,
-                                    sizeof(*host_buf), "nullspace vector copy");
-         if (!host_buf) status = ERROR_ALLOCATION;
-      }
-      for (int c = 0; !status && c < num_components; c++)
-      {
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-         status = hypredrv_RecordHypreError("SetAuxVector(nullspace)",
-                                            HYPRE_IJVectorSetComponent(vec, c));
-#endif
-         if (!status)
-            status = hypredrv_RecordHypreError(
-               "SetAuxVector(nullspace)",
-               HostVectorTransfer(vec, num_entries,
-                                  host_buf + ((size_t)c * (size_t)num_entries), false));
-      }
-#if HYPRE_CHECK_MIN_VERSION(22600, 0)
-      if (num_components > 1) HYPRE_IJVectorSetComponent(vec, 0);
-#endif
-   }
+      status = NullSpaceVectorExtractHost(vec, num_entries, num_components, &host_buf);
    status = LS_SYNC(comm, status | hypredrv_HypreConsumeErrors(comm));
    if (!status)
       status = hypredrv_LinearSystemSetNullSpaceModes(hypredrv, true, num_entries,
