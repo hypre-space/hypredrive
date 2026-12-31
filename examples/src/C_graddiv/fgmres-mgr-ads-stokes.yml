@@ -1,0 +1,29 @@
+linear_system:
+  dof_labels:
+    u: 0
+    p: 1
+solver:
+  fgmres:
+    max_iter: 200
+    krylov_dim: 200
+    print_level: 1
+    relative_tol: 1.0e-5
+preconditioner:
+  mgr:
+    tolerance: 0.0
+    max_iter: 1
+    print_level: 0
+    level:
+      0:
+        f_dofs: [u]
+        f_relaxation: ads
+        g_relaxation: none
+        restriction_type: injection
+        prolongation_type: blk-absrowsum
+        coarse_level_type: rap
+    coarsest_level:
+      amg:
+        max_iter: 1
+        print_level: 0
+        coarsening:
+          strong_th: 0.25

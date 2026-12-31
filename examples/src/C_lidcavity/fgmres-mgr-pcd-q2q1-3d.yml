@@ -1,0 +1,66 @@
+# MGR-PCD for the 3D Q2-Q1 discretization. Run with
+#
+#   ./lidcavity --dim 3 -disc q2q1 -pcd -i fgmres-mgr-pcd-q2q1-3d.yml
+#
+# fgmres-mgr-pcd-3d.yml is for Q1-Q1, which does better with the lumped mass.
+linear_system:
+  dof_labels:
+    v_x: 0
+    v_y: 1
+    v_z: 2
+    p:   3
+
+solver:
+  fgmres:
+    max_iter: 200
+    krylov_dim: 200
+    print_level: 0
+    relative_tol: 1.0e-6
+
+preconditioner:
+  mgr:
+    tolerance: 0.0
+    max_iter: 1
+    print_level: 0
+    coarse_th: 0.0
+    level:
+      0:
+        f_dofs: [v_x, v_y, v_z]
+        f_relaxation:
+          amg:
+            print_level: 0
+            max_iter: 1
+            coarsening:
+              strong_th: 0.5
+              num_functions: 3
+            # The Q2 momentum block has no convection stabilization: smooth the
+            # finest level with ILU instead of Gauss-Seidel. More fill than ILU(0)
+            # does not save iterations here and costs over twice the time.
+            smoother:
+              type: ilu
+              num_levels: 1
+              num_sweeps: 1
+              ilu:
+                type: bj-iluk
+                fill_level: 0
+        g_relaxation: none
+        restriction_type: injection
+        prolongation_type: blk-absrowsum
+        coarse_level_type: galerkin
+
+    coarsest_level:
+      pcd:
+        apply_order: 1
+        schur_sign: 1  # The momentum and continuity couplings have opposite signs.
+        reuse_ap: on
+        # A few Jacobi-PCG iterations solve with Mp.
+        mass_solver:
+          pcg:
+            max_iter: 5
+            relative_tol: 0.0
+            print_level: 0
+            preconditioner: jacobi
+        amg:
+          max_iter: 1
+          coarsening:
+            strong_th: 0.25

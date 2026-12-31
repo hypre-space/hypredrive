@@ -1,0 +1,95 @@
+# Augmented Lagrangian solver for the 3D Q2-Q1 discretization. Run with
+#
+#   ./lidcavity --dim 3 -disc q2q1 -al 0.1 -i fgmres-mgr-al-q2q1-3d.yml
+#
+# The grad-div term added by -al makes the scaled pressure mass matrix a good
+# approximation of the Schur complement at any Reynolds number, but couples the
+# velocity components in a way that AMG on the whole velocity block cannot handle.
+linear_system:
+  dof_labels:
+    v_x: 0
+    v_y: 1
+    v_z: 2
+    p:   3
+
+solver:
+  fgmres:
+    max_iter: 200
+    krylov_dim: 200
+    print_level: 0
+    relative_tol: 1.0e-6
+
+preconditioner:
+  mgr:
+    tolerance: 0.0
+    max_iter: 1
+    print_level: 0
+    level:
+      0:
+        f_dofs: [v_x, v_y, v_z]
+        # Inner GMRES on the velocity block. Its preconditioner is a block
+        # Gauss-Seidel sweep over the components, so AMG only sees scalar matrices.
+        f_relaxation:
+          gmres:
+            max_iter: 40
+            krylov_dim: 40
+            relative_tol: 1.0e-1
+            print_level: 0
+            preconditioner:
+              mgr:
+                tolerance: 0.0
+                max_iter: 1
+                print_level: 0
+                level:
+                  0:
+                    f_dofs: [v_x]
+                    f_relaxation:
+                      amg:
+                        max_iter: 1
+                        tolerance: 0.0
+                        coarsening:
+                          strong_th: 0.5
+                    g_relaxation: none
+                    restriction_type: injection
+                    prolongation_type: injection
+                    coarse_level_type: rap
+                  1:
+                    f_dofs: [v_y]
+                    f_relaxation:
+                      amg:
+                        max_iter: 1
+                        tolerance: 0.0
+                        coarsening:
+                          strong_th: 0.5
+                    g_relaxation: none
+                    restriction_type: injection
+                    prolongation_type: injection
+                    coarse_level_type: rap
+                coarsest_level:
+                  amg:
+                    max_iter: 1
+                    tolerance: 0.0
+                    coarsening:
+                      strong_th: 0.5
+        g_relaxation: none
+        restriction_type: injection
+        prolongation_type: blk-absrowsum
+        coarse_level_type: rap
+
+    # With -al, the driver passes the pressure mass matrix as both Mp and Ap.
+    coarsest_level:
+      pcd:
+        apply_order: 1
+        schur_sign: 1  # The momentum and continuity couplings have opposite signs.
+        reuse_ap: on
+        mass_solver:
+          pcg:
+            max_iter: 5
+            relative_tol: 0.0
+            print_level: 0
+            preconditioner: jacobi
+        pcg:
+          max_iter: 5
+          relative_tol: 0.0
+          print_level: 0
+          preconditioner: jacobi

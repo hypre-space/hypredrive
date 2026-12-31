@@ -9,6 +9,7 @@
 #define MGR_HEADER
 
 #include <stdbool.h>
+#include "internal/ads.h"
 #include "internal/amg.h"
 #include "internal/compatibility.h"
 #include "internal/containers.h"
@@ -31,7 +32,9 @@ enum
    MGR_FRLX_TYPE_CUSTOM_SOLVER_CB = 2,
    MGR_FRLX_TYPE_NESTED_MGR       = 202,
    MGR_GRLX_TYPE_USER_SMOOTHER    = -1,
-   MGR_SOLVER_TYPE_SCHWARZ        = 34
+   MGR_SOLVER_TYPE_SCHWARZ        = 34,
+   MGR_SOLVER_TYPE_ADS            = 36,
+   MGR_SOLVER_TYPE_PCD            = 100
 };
 
 typedef struct MGRComponentReuse_args_struct
@@ -40,6 +43,17 @@ typedef struct MGRComponentReuse_args_struct
    int              warned_policy_unsupported, warned_type_unsupported;
    PreconReuse_args args;
 } MGRComponentReuse_args;
+
+/* Pressure convection-diffusion (PCD) coarsest-level solver: s Mp^{-1} Fp Ap^{-1}, or
+ * s Ap^{-1} Fp Mp^{-1} with apply_order 1, where s is schur_sign. `amg` solves with Ap
+ * unless `krylov` is set. It leads, as the AMG options of the component union do.
+ * `mass_solver`, if set, solves with Mp in place of the scaling of mass_inv_type. */
+typedef struct MGRPCD_args_struct
+{
+   AMG_args                         amg;
+   struct NestedKrylov_args_struct *krylov, *mass_solver;
+   HYPRE_Int                        apply_order, mass_inv_type, schur_sign, reuse_ap;
+} MGRPCD_args;
 
 typedef struct MGRComponent_args_struct
 {
@@ -50,9 +64,11 @@ typedef struct MGRComponent_args_struct
    int                              use_krylov;
    union
    {
-      AMG_args  amg;
-      ILU_args  ilu;
-      FSAI_args fsai;
+      AMG_args    amg;
+      ILU_args    ilu;
+      FSAI_args   fsai;
+      ADS_args    ads;
+      MGRPCD_args pcd;
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
       Schwarz_args schwarz;
 #endif
@@ -89,10 +105,17 @@ struct MGR_args_struct
    HYPRE_IJVector             vec_nn;
    uint64_t                   rbm_input_generation;
    const hypredrv_MatrixSlot *coarse_schur;
+   const hypredrv_MatrixSlot *pcd_ops; /* Fp, Ap and Mp of the PCD coarsest solver */
+   /* Discrete operators of the ADS F-relaxation, at the MGR precision. Borrowed. */
+   HYPRE_ParCSRMatrix aux_grad, aux_curl;
+   HYPRE_ParVector    aux_coord[3];
    /* coarse_schur operators converted to the MGR precision (NULL where they match).
     * hypre borrows them until hypredrv_MGRDestroy and tells a borrowed coarse matrix by
     * its address, so a refresh keeps each copy's address. */
    HYPRE_ParCSRMatrix coarse_schur_copy[MAX_MGR_LEVELS - 1];
+   HYPRE_ParCSRMatrix pcd_copy[3]; /* pcd_ops likewise */
+   /* The Ap the cached PCD solver is bound to: an identity, never dereferenced. */
+   HYPRE_ParCSRMatrix pcd_ap;
    HYPRE_Real         coarse_th, interp_weight, matched_q_weight;
    MGRlvl_args        level[MAX_MGR_LEVELS - 1];
    MGRcls_args        coarsest_level;
@@ -125,6 +148,13 @@ void hypredrv_MGRSetDofmap(MGR_args *, IntArray *);
 void hypredrv_MGRSetDofLabels(const DofLabelMap *);
 void hypredrv_MGRSetNearNullSpace(MGR_args *, HYPRE_IJVector);
 void hypredrv_MGRSetCoarseSchur(MGR_args *, const hypredrv_MatrixSlot *);
+void hypredrv_MGRSetPCDOperators(MGR_args *, const hypredrv_MatrixSlot *);
+void hypredrv_MGRSetAuxOperators(MGR_args *, HYPRE_ParCSRMatrix G, HYPRE_ParCSRMatrix C,
+                                 HYPRE_ParVector const coord[3]);
+/* Whether a level of this hierarchy relaxes with ADS, and whether its coarsest solver is
+ * PCD. */
+bool hypredrv_MGRUsesADS(const MGR_args *);
+bool hypredrv_MGRUsesPCD(const MGR_args *);
 /* Bring the converted coarse operators up to date with their sources before a setup
  * or a reused application. Collective; false (with an error) when a source is gone or a
  * conversion failed. */
@@ -137,6 +167,9 @@ int            hypredrv_MGRHasMatchedSchurGMRES1(const MGR_args *);
 int            hypredrv_MGRValidateOuterSolver(const MGR_args *, int, const char *);
 void hypredrv_MGRCreate(MPI_Comm, MGR_args *, HYPRE_Solver *, const struct Stats_struct *,
                         int);
+/* Before every setup: attaches the PCD operators as the application last passed them.
+ * Collective; false (with an error) when it failed. */
+bool      hypredrv_MGRPrepareSetup(MGR_args *, HYPRE_Solver);
 HYPRE_Int hypredrv_MGRSetup(HYPRE_Solver, HYPRE_ParCSRMatrix, HYPRE_ParVector,
                             HYPRE_ParVector);
 /* Without reduction levels, a coarsest solver other than BoomerAMG is applied once,

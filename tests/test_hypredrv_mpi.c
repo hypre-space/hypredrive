@@ -1836,6 +1836,7 @@ test_precon_operator_preflight_is_collective(void)
                                {hypredrv_VectorSlotIJ(&obj->vec_b),
                                 hypredrv_VectorSlotIJ(&obj->vec_b),
                                 hypredrv_VectorSlotIJ(&obj->vec_b)},
+                               NULL,
                                NULL};
    HYPRE_IJMatrix  shell    = NULL;
    if (!rank)
@@ -2187,6 +2188,102 @@ test_dump_dir_is_shared_across_ranks(void)
    MPI_Barrier(MPI_COMM_WORLD);
 }
 
+static void
+test_mgr_ads_asymmetric_missing_operator_fails_collectively(void)
+{
+   int rank = 0, nprocs = 1;
+   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+   MPI_Comm_size(MPI_COMM_WORLD, &nprocs);
+   if (nprocs < 2) return;
+
+   HYPREDRV_t obj = NULL;
+   ASSERT_EQ(HYPREDRV_Create(MPI_COMM_WORLD, &obj), ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);
+
+   char yaml[] = "linear_system:\n"
+                 "  dof_labels:\n"
+                 "    u: 0\n"
+                 "    p: 1\n"
+                 "solver:\n"
+                 "  fgmres:\n"
+                 "    max_iter: 5\n"
+                 "preconditioner:\n"
+                 "  mgr:\n"
+                 "    max_iter: 1\n"
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+                 "    precision: single\n"
+#endif
+                 "    level:\n"
+                 "      0:\n"
+                 "        f_dofs: [u]\n"
+                 "        f_relaxation: ads\n"
+                 "        g_relaxation: none\n"
+                 "    coarsest_level:\n"
+                 "      amg:\n"
+                 "        max_iter: 1\n";
+   char *argv[] = {yaml};
+   ASSERT_EQ(HYPREDRV_InputArgsParse(1, argv, obj), ERROR_NONE);
+
+   HYPRE_BigInt   ilower = (HYPRE_BigInt)(2 * rank);
+   HYPRE_BigInt   iupper = ilower + 1;
+   HYPRE_IJMatrix G = NULL, C = NULL;
+   ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_WORLD, ilower, iupper, ilower, iupper, &G), 0);
+   ASSERT_EQ(HYPRE_IJMatrixSetObjectType(G, HYPRE_PARCSR), 0);
+   ASSERT_EQ(HYPRE_IJMatrixInitialize(G), 0);
+   ASSERT_EQ(HYPRE_IJMatrixCreate(MPI_COMM_WORLD, ilower, iupper, ilower, iupper, &C), 0);
+   ASSERT_EQ(HYPRE_IJMatrixSetObjectType(C, HYPRE_PARCSR), 0);
+   ASSERT_EQ(HYPRE_IJMatrixInitialize(C), 0);
+   for (HYPRE_BigInt r = ilower; r <= iupper; r++)
+   {
+      HYPRE_Int     ncols = 1;
+      HYPRE_Complex val   = 1.0;
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(G, 1, &ncols, &r, &r, &val), 0);
+      ASSERT_EQ(HYPRE_IJMatrixSetValues(C, 1, &ncols, &r, &r, &val), 0);
+   }
+   ASSERT_EQ(HYPRE_IJMatrixAssemble(G), 0);
+   ASSERT_EQ(HYPRE_IJMatrixAssemble(C), 0);
+
+   HYPRE_IJVector xyz[3] = {NULL, NULL, NULL};
+   for (int d = 0; d < 3; d++)
+   {
+      ASSERT_EQ(HYPRE_IJVectorCreate(MPI_COMM_WORLD, ilower, iupper, &xyz[d]), 0);
+      ASSERT_EQ(HYPRE_IJVectorSetObjectType(xyz[d], HYPRE_PARCSR), 0);
+      ASSERT_EQ(HYPRE_IJVectorInitialize(xyz[d]), 0);
+      HYPRE_BigInt  rows[2] = {ilower, iupper};
+      HYPRE_Complex vals[2] = {(HYPRE_Complex)rank, (HYPRE_Complex)(rank + 1)};
+      ASSERT_EQ(HYPRE_IJVectorSetValues(xyz[d], 2, rows, vals), 0);
+      ASSERT_EQ(HYPRE_IJVectorAssemble(xyz[d]), 0);
+   }
+
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxMatrix(obj, HYPREDRV_AUX_MAT_DISCRETE_CURL,
+                                               (HYPRE_Matrix)C),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_X,
+                                               (HYPRE_Vector)xyz[0]),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_Y,
+                                               (HYPRE_Vector)xyz[1]),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_Z,
+                                               (HYPRE_Vector)xyz[2]),
+             ERROR_NONE);
+   /* Rank 0 intentionally omits G; other ranks provide it. */
+   if (rank != 0)
+      obj->mat_G = (hypredrv_MatrixSlot){(HYPRE_Matrix)G, false, HYPREDRV_INTERFACE_IJ};
+
+   /* Verbose logging (coverage builds) prints a failure banner that CTest rejects. */
+   hypredrv_LogReset();
+   ASSERT_TRUE(HYPREDRV_PreconCreate(obj) & ERROR_INVALID_PRECON);
+   hypredrv_LogInitializeFromEnv();
+   hypredrv_ErrorStateReset();
+   HYPRE_ClearAllErrors();
+
+   ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
+   for (int d = 0; d < 3; d++) ASSERT_EQ(HYPRE_IJVectorDestroy(xyz[d]), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(C), 0);
+   ASSERT_EQ(HYPRE_IJMatrixDestroy(G), 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2209,6 +2306,7 @@ main(int argc, char **argv)
       RUN_TEST(test_grelax_replacement_preserves_the_live_hierarchy);
       RUN_TEST(test_frelax_admission_preserves_the_live_hierarchy);
       RUN_TEST(test_precon_operator_preflight_is_collective);
+      RUN_TEST(test_mgr_ads_asymmetric_missing_operator_fails_collectively);
       RUN_TEST(test_rank_local_hypre_error_sync);
       RUN_TEST(test_preconditioner_creation_recovers_rank_local_missing_handle);
       RUN_TEST(test_default_solution_creation_preserves_configured_peers);

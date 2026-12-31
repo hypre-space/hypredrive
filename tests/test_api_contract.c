@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  ******************************************************************************/
 #include "HYPREDRV.h"
-#if defined(VERSION) || defined(PACKAGE) || defined(PACKAGE_NAME) || \
+#if defined(VERSION) || defined(PACKAGE) || defined(PACKAGE_NAME) ||                  \
    defined(PACKAGE_VERSION) || defined(PACKAGE_STRING) || defined(PACKAGE_TARNAME) || \
    defined(PACKAGE_BUGREPORT)
 #error "HYPREDRV.h leaked Autoconf PACKAGE/VERSION macros into consumer namespace"
@@ -57,13 +57,15 @@ static uint32_t
 set_nullspace(HYPREDRV_t obj)
 {
    HYPRE_Complex value = 1.0;
-   return HYPREDRV_LinearSystemSetNullSpace(obj, 1, 1, &value);
+   return HYPREDRV_LinearSystemSetAuxVectorFromArray(obj, HYPREDRV_AUX_VEC_NULLSPACE, 1,
+                                                     1, &value);
 }
 static uint32_t
 set_near_nullspace(HYPREDRV_t obj)
 {
    HYPRE_Complex value = 1.0;
-   return HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, &value);
+   return HYPREDRV_LinearSystemSetAuxVectorFromArray(obj, HYPREDRV_AUX_VEC_NEAR_NULLSPACE,
+                                                     1, 1, &value);
 }
 
 static void
@@ -122,7 +124,7 @@ test_independent_api_error_scopes(void)
       if (cases[i].call == set_prec_matrix)
          ASSERT_PTR_EQ(obj->mat_M.handle, obj->mat_A.handle);
       if (cases[i].call == set_nullspace) ASSERT_NOT_NULL(obj->vec_ns);
-      if (cases[i].call == set_near_nullspace) ASSERT_NOT_NULL(obj->vec_nn);
+      if (cases[i].call == set_near_nullspace) ASSERT_NOT_NULL(obj->vec_nn.handle);
       ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    }
    ASSERT_EQ(HYPREDRV_Destroy(&failed), ERROR_NONE);
@@ -552,12 +554,16 @@ test_attachment_aliases(void)
    HYPREDRV_t obj = NULL;
    ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
    HYPRE_IJVector coordinate = create_test_ijvector_1x1(0.0);
-   ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)coordinate,
-                                                 (HYPRE_Vector)coordinate,
-                                                 (HYPRE_Vector)coordinate),
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_X,
+                                               (HYPRE_Vector)coordinate),
              ERROR_NONE);
-   ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, NULL, (HYPRE_Vector)coordinate,
-                                                 (HYPRE_Vector)coordinate),
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_Y,
+                                               (HYPRE_Vector)coordinate),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_Z,
+                                               (HYPRE_Vector)coordinate),
+             ERROR_NONE);
+   ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_X, NULL),
              ERROR_NONE);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
@@ -617,7 +623,8 @@ test_attachment_aliases(void)
 
       ASSERT_EQ(HYPREDRV_Create(MPI_COMM_SELF, &obj), ERROR_NONE);
       HYPRE_IJVector y = create_test_ijvector_1x1(1.0);
-      ASSERT_EQ(HYPREDRV_LinearSystemSetCoordinates(obj, NULL, (HYPRE_Vector)y, NULL),
+      ASSERT_EQ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_Y,
+                                                  (HYPRE_Vector)y),
                 ERROR_NONE);
       ASSERT_TRUE(obj->vec_coord[1].owned);
       ASSERT_NE(HYPREDRV_SetLibraryMode(obj), ERROR_NONE);

@@ -130,22 +130,55 @@ MGRCycleSet(void *field, YAMLnode *node)
 }
 
 static void
-MGRNestedKrylovRelease(MGRComponent_args *args)
+MGRNestedKrylovRelease(NestedKrylov_args **krylov)
 {
-   if (args->krylov)
+   if (!*krylov) return;
+   hypredrv_NestedKrylovDestroy(*krylov);
+   hypredrv_PreconArgsDestroyOwnedConfig(&(*krylov)->precon);
+   free(*krylov);
+   *krylov = NULL;
+}
+
+/* Replaces the nested solver with the one the node describes. */
+static bool
+MGRNestedKrylovParse(NestedKrylov_args **krylov, YAMLnode *node)
+{
+   YAML_NODE_SET_VALID(node);
+   MGRNestedKrylovRelease(krylov);
+   *krylov = (NestedKrylov_args *)calloc(1, sizeof(NestedKrylov_args));
+   if (!*krylov)
    {
-      hypredrv_NestedKrylovDestroy(args->krylov);
-      hypredrv_PreconArgsDestroyOwnedConfig(&args->krylov->precon);
-      free(args->krylov);
-      args->krylov = NULL;
+      hypredrv_AllocationFailure("Failed to allocate nested MGR Krylov options");
+      YAML_NODE_SET_INVALID_KEY(node);
+      return false;
    }
-   args->use_krylov = 0;
+   hypredrv_NestedKrylovSetDefaultArgs(*krylov);
+   hypredrv_NestedKrylovSetArgsFromYAML(*krylov, node);
+   return true;
+}
+
+static void
+MGRPCDReleaseSolvers(MGRPCD_args *args)
+{
+   MGRNestedKrylovRelease(&args->krylov);
+   MGRNestedKrylovRelease(&args->mass_solver);
+}
+
+/* Frees what the options of the current method own, before they are replaced. */
+static void
+MGRComponentReleaseMethod(MGRComponentKind kind, MGRComponent_args *args, HYPRE_Int type)
+{
+   MGRManagedMethod method = hypredrv_MGRResolveMethod(kind, type);
+   if (method == MGR_METHOD_PCD) MGRPCDReleaseSolvers(&args->pcd);
+   if (method == MGR_METHOD_AMG) hypredrv_AMGDestroyRBMs(&args->amg);
 }
 
 static void
 MGRComponentReleaseArgs(void *vargs)
 {
    MGRComponent_args *args = (MGRComponent_args *)vargs;
+   /* Only the coarsest level can hold this type. */
+   if (args->type == MGR_SOLVER_TYPE_PCD) MGRPCDReleaseSolvers(&args->pcd);
    hypredrv_MGRComponentReuseDestroyArgs(&args->reuse);
    if (args->mgr)
    {
@@ -153,7 +186,8 @@ MGRComponentReleaseArgs(void *vargs)
       free(args->mgr);
       args->mgr = NULL;
    }
-   MGRNestedKrylovRelease(args);
+   MGRNestedKrylovRelease(&args->krylov);
+   args->use_krylov = 0;
 }
 
 static void
@@ -170,8 +204,7 @@ MGRComponentApplyTypeDefaults(MGRComponentKind kind, MGRComponent_args *args,
                               HYPRE_Int old_type)
 {
    if (args->type == old_type) return;
-   if (hypredrv_MGRResolveMethod(kind, old_type) == MGR_METHOD_AMG)
-      hypredrv_AMGDestroyRBMs(&args->amg);
+   MGRComponentReleaseMethod(kind, args, old_type);
    const MGRMethodSpec *spec =
       hypredrv_MGRMethodSpecGet(hypredrv_MGRResolveMethod(kind, args->type));
    if (spec && spec->schema) hypredrv_FieldDefaults(spec->schema, &args->amg);
@@ -219,9 +252,7 @@ MGRComponentSetField(MGRComponentKind kind, MGRComponent_args *args,
    {
       const MGRMethodSpec *spec = hypredrv_MGRMethodSpecGet((MGRManagedMethod)m);
       if (!spec || !spec->schema || strcmp(child->key, spec->name) != 0) continue;
-      if (hypredrv_MGRResolveMethod(kind, old_type) == MGR_METHOD_AMG &&
-          m != MGR_METHOD_AMG)
-         hypredrv_AMGDestroyRBMs(&args->amg);
+      MGRComponentReleaseMethod(kind, args, old_type);
       args->type = spec->codes[kind];
       hypredrv_FieldSetNested(spec->schema, &args->amg, child);
       return;
@@ -268,21 +299,17 @@ MGRComponentParse(const FieldSchema *schema, void *base, YAMLnode *parent)
             YAML_NODE_SET_INVALID_KEY(child);
             continue;
          }
-         YAML_NODE_SET_VALID(child);
-         MGRNestedKrylovRelease(args);
-         args->use_krylov = 1;
-         if (kind == MGR_COMPONENT_COARSE) args->type = -1;
-         else if (kind == MGR_COMPONENT_GRELAX && args->type < 0) args->type = 0;
-         args->krylov = (NestedKrylov_args *)calloc(1, sizeof(NestedKrylov_args));
-         if (!args->krylov)
+         if (kind == MGR_COMPONENT_COARSE)
          {
-            args->use_krylov = 0;
-            hypredrv_AllocationFailure("Failed to allocate nested MGR Krylov options");
-            YAML_NODE_SET_INVALID_KEY(child);
-            continue;
+            if (args->type == MGR_SOLVER_TYPE_PCD)
+               MGRComponentReleaseMethod(kind, args, args->type);
+            args->type = -1;
          }
-         hypredrv_NestedKrylovSetDefaultArgs(args->krylov);
-         hypredrv_NestedKrylovSetArgsFromYAML(args->krylov, child);
+         else if (kind == MGR_COMPONENT_GRELAX && args->type < 0)
+         {
+            args->type = 0;
+         }
+         args->use_krylov = (int)MGRNestedKrylovParse(&args->krylov, child);
          continue;
       }
       size_t field = hypredrv_FieldValidate(schema, child);
@@ -290,6 +317,83 @@ MGRComponentParse(const FieldSchema *schema, void *base, YAMLnode *parent)
          MGRComponentSetField(kind, args, &schema->fields[field], child);
    }
 }
+
+/* Pressure coarse operators can have small pivots. A pivoted LU solve keeps a reused
+ * hierarchy stable for device coarsening and MPI layouts. */
+static void
+MGRPCDSetAMGDefaults(AMG_args *amg)
+{
+   hypredrv_FieldDefaults(&hypredrv_AMGSchema, amg);
+   amg->aggressive.num_levels  = 1;
+   amg->relaxation.coarse_type = 99;
+}
+
+static void
+MGRPCDInit(void *vargs)
+{
+   MGRPCDSetAMGDefaults(&((MGRPCD_args *)vargs)->amg);
+}
+
+static void
+MGRPCDAMGSet(void *field, YAMLnode *node)
+{
+   MGRPCDSetAMGDefaults((AMG_args *)field);
+   hypredrv_FieldParse(&hypredrv_AMGSchema, field, node, NULL);
+}
+
+/* The solver for Mp: one nested solver. */
+static void
+MGRPCDMassSolverSet(void *field, YAMLnode *node)
+{
+   YAMLnode *solver = node->children;
+   if (!solver || solver->next || !MGRIsNestedKrylovKey(solver->key, NULL))
+   {
+      hypredrv_ErrorFail(ERROR_INVALID_VAL,
+                         "MGR PCD 'mass_solver' takes one nested solver, such as pcg");
+      YAML_NODE_SET_INVALID_VAL(node);
+      return;
+   }
+   MGRNestedKrylovParse((NestedKrylov_args **)field, solver);
+}
+
+/* The flat options, and the Ap solver: `amg` or a nested solver, whichever comes last. */
+static void
+MGRPCDParse(const FieldSchema *schema, void *vargs, YAMLnode *parent)
+{
+   MGRPCD_args *args = (MGRPCD_args *)vargs;
+   if (parent->val && parent->val[0])
+   {
+      YAML_NODE_SET_INVALID_VAL(parent);
+      return;
+   }
+   YAML_NODE_ITERATE(parent, child)
+   {
+      if (MGRIsNestedKrylovKey(child->key, NULL))
+      {
+         MGRNestedKrylovParse(&args->krylov, child);
+         continue;
+      }
+      size_t field = hypredrv_FieldValidate(schema, child);
+      if (field == SIZE_MAX) continue;
+      if (!strcmp(child->key, "amg")) MGRNestedKrylovRelease(&args->krylov);
+      hypredrv_FieldAssign(&schema->fields[field], args, child);
+   }
+}
+
+FIELD_MAP(k_mgr_pcd_order, {"0", 0}, {"1", 1});
+FIELD_MAP(k_mgr_pcd_mass, {"lumped", 0}, {"diagonal", 1});
+FIELD_MAP(k_mgr_pcd_sign, {"-1", -1}, {"1", 1}, {"+1", 1});
+
+#define MGRPCD_FIELDS(_X, _s)                                        \
+   _X(_s, apply_order, FIELD_INT, .values = &k_mgr_pcd_order)        \
+   _X(_s, mass_inv_type, FIELD_INT, .values = &k_mgr_pcd_mass)       \
+   _X(_s, schur_sign, FIELD_INT, .i = -1, .values = &k_mgr_pcd_sign) \
+   _X(_s, reuse_ap, FIELD_INT, FIELD_ONOFF)                          \
+   _X(_s, mass_solver, FIELD_CUSTOM, .set = MGRPCDMassSolverSet)     \
+   _X(_s, amg, FIELD_CUSTOM, .set = MGRPCDAMGSet)
+
+// NOLINTNEXTLINE(bugprone-sizeof-expression): descriptors record each member's size.
+FIELD_SCHEMA(MGRPCD, MGRPCD_args, .init = MGRPCDInit, .parse = MGRPCDParse)
 
 #if HYPRE_CHECK_MIN_VERSION(30100, 55)
 #define MGR_SCHWARZ_TYPE                 \
@@ -310,12 +414,13 @@ MGRComponentParse(const FieldSchema *schema, void *base, YAMLnode *parent)
    _X(_s, fsai, FIELD_NOOP)
 #endif
 
+/* PCD and ADS are accepted with every hypre: creation reports the version they need. */
 FIELD_MAP(k_mgr_cls_type, {"def", -1}, {"amg", 0}, {"spdirect", 29}, {"ilu", 32},
-          {"fsai", 33} MGR_SCHWARZ_TYPE);
+          {"pcd", MGR_SOLVER_TYPE_PCD}, {"fsai", 33} MGR_SCHWARZ_TYPE);
 FIELD_MAP(k_mgr_frlx_type, {"", -1}, {"none", -1}, {"single", 7}, {"jacobi", 7},
           {"l1-jacobi", 18}, {"v(1,0)", 1}, {"amg", 2}, {"mgr", MGR_FRLX_TYPE_NESTED_MGR},
           {"chebyshev", 16}, {"ilu", 32}, {"ge", 9}, {"spdirect", 29}, {"ge-piv", 99},
-          {"ge-inv", 199}, {"fsai", 33} MGR_SCHWARZ_TYPE);
+          {"ge-inv", 199}, {"ads", MGR_SOLVER_TYPE_ADS}, {"fsai", 33} MGR_SCHWARZ_TYPE);
 FIELD_MAP(k_mgr_grlx_type, {"", -1}, {"none", -1}, {"blk-jacobi", 0}, {"blk-gs", 1},
           {"mixed-gs", 2}, {"amg", 20}, {"h-fgs", 3}, {"h-bgs", 4}, {"ch-gs", 5},
           {"h-ssor", 6}, {"euclid", 8}, {"2stg-fgs", 11}, {"2stg-bgs", 12},
@@ -324,6 +429,7 @@ FIELD_MAP(k_mgr_grlx_type, {"", -1}, {"none", -1}, {"blk-jacobi", 0}, {"blk-gs",
 
 #define MGRcls_FIELDS(_X, _s)                                  \
    _X(_s, type, FIELD_INT, .i = -1, .values = &k_mgr_cls_type) \
+   _X(_s, pcd, FIELD_NOOP)                                     \
    MGR_METHOD_FIELDS(_X, _s)
 
 #define MGRfrlx_FIELDS(_X, _s)                                 \
@@ -331,6 +437,7 @@ FIELD_MAP(k_mgr_grlx_type, {"", -1}, {"none", -1}, {"blk-jacobi", 0}, {"blk-gs",
    _X(_s, num_sweeps, FIELD_INT, .i = 1)                       \
    _X(_s, symmetric_diagonal_scaling, FIELD_INT, FIELD_ONOFF)  \
    _X(_s, mgr, FIELD_NOOP)                                     \
+   _X(_s, ads, FIELD_NOOP)                                     \
    MGR_METHOD_FIELDS(_X, _s)
 
 #define MGRgrlx_FIELDS(_X, _s)                                  \
@@ -434,7 +541,11 @@ MGRWalkTreeAtDepth(const MGR_args *args, MGRTreeVisitFn visit, void *ctx, int de
 {
    if (!args || depth >= MAX_MGR_LEVELS) return false;
    if (visit(args, ctx) ||
-       MGRWalkNestedKrylov(args->coarsest_level.krylov, visit, ctx, depth + 1))
+       MGRWalkNestedKrylov(args->coarsest_level.krylov, visit, ctx, depth + 1) ||
+       (hypredrv_MGRUsesPCD(args) &&
+        (MGRWalkNestedKrylov(args->coarsest_level.pcd.krylov, visit, ctx, depth + 1) ||
+         MGRWalkNestedKrylov(args->coarsest_level.pcd.mass_solver, visit, ctx,
+                             depth + 1))))
       return true;
    for (int l = 0, fine = hypredrv_MGRNumFineLevels(args); l < fine; l++)
       if ((args->level[l].f_relaxation.mgr &&
@@ -612,6 +723,38 @@ void
 hypredrv_MGRSetCoarseSchur(MGR_args *args, const hypredrv_MatrixSlot *coarse_schur)
 {
    args->coarse_schur = coarse_schur;
+}
+
+void
+hypredrv_MGRSetPCDOperators(MGR_args *args, const hypredrv_MatrixSlot *ops)
+{
+   args->pcd_ops = ops;
+}
+
+void
+hypredrv_MGRSetAuxOperators(MGR_args *args, HYPRE_ParCSRMatrix G, HYPRE_ParCSRMatrix C,
+                            HYPRE_ParVector const coord[3])
+{
+   args->aux_grad = G;
+   args->aux_curl = C;
+   for (int i = 0; i < 3; i++) args->aux_coord[i] = coord[i];
+}
+
+bool
+hypredrv_MGRUsesADS(const MGR_args *args)
+{
+   for (int l = 0, fine = hypredrv_MGRNumFineLevels(args); l < fine; l++)
+      if (args->level[l].f_relaxation.type == MGR_SOLVER_TYPE_ADS &&
+          !args->level[l].f_relaxation.use_krylov)
+         return true;
+   return false;
+}
+
+bool
+hypredrv_MGRUsesPCD(const MGR_args *args)
+{
+   return (bool)(args->coarsest_level.type == MGR_SOLVER_TYPE_PCD &&
+                 !args->coarsest_level.use_krylov);
 }
 
 void

@@ -297,7 +297,7 @@ Every public ``HYPREDRV_*`` function is reachable from Python. The
 ``num_precon_variants``, ``set_precon_variant``, ``set_solver_preset``,
 ``set_precon_preset``), dofmaps (``set_interleaved_dofmap``,
 ``set_contiguous_dofmap``, ``read_dofmap``, ``print_dofmap``),
-``set_near_null_space``/``set_null_space``, state vectors
+``set_aux_vector``, state vectors
 (``set_state_vectors``, ``state_vector_values``, ``state_vector_copy``,
 ``state_vector_update_all``, ``state_vector_apply_correction``), the standalone
 preconditioner (``precon_create/setup/apply/destroy``), and leveled statistics
@@ -308,8 +308,8 @@ preconditioner (``precon_create/setup/apply/destroy``), and leveled statistics
 ``invalid_value_error``.
 
 Raw ``HYPRE_Matrix``/``HYPRE_Vector`` handles (``set_matrix_handle``,
-``set_rhs_handle``, ``set_discrete_gradient_handle``, ``get_matrix_handle``,
-...) are passed and returned as integer addresses of the underlying
+``set_rhs_handle``, ``set_aux_matrix_handle``, ``set_aux_vector_handle``,
+``get_matrix_handle``, ...) are passed and returned as integer addresses of the underlying
 ``HYPRE_IJMatrix``/``HYPRE_IJVector`` (``None`` means ``NULL``). The driver runs
 in library mode, so supplied handles are borrowed: keep them alive until the
 driver is closed. Handles returned by the getters are borrowed from the driver.

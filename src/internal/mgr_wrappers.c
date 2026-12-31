@@ -17,6 +17,7 @@
 #include "_hypre_utilities.h" /* hypre_Solver */
 #include "internal/error.h"
 #include "internal/gen_macros.h"
+#include "internal/precision.h"
 #include "logging.h"
 
 #define MGR_FAIL(ret, code, ...) (hypredrv_ErrorFail((code), __VA_ARGS__), (ret))
@@ -38,6 +39,22 @@
 #else
 #define MGR_SCHWARZ_OPS NULL, NULL, NULL, NULL
 #endif
+#if HYPRE_CHECK_MIN_VERSION(30100, 50)
+#define MGR_ADS_OPS HYPRE_ADSSetup, HYPRE_ADSSolve, hypredrv_MGRADSWrapperDestroy
+#else
+#define MGR_ADS_OPS NULL, NULL, NULL
+#endif
+/* The PCD solver itself lives in hypre: these are of its solver for Ap. */
+#if HYPRE_CHECK_MIN_VERSION(30201, 12)
+#define MGR_PCD_OPS HYPRE_BoomerAMGSetup, HYPRE_BoomerAMGSolve, hypredrv_AMGDestroy
+#else
+#define MGR_PCD_OPS NULL, NULL, NULL
+#endif
+
+enum
+{
+   MGR_TYPE_UNSUPPORTED = -100 /* of a component kind the method cannot serve */
+};
 
 #define MGR_SPEC(m, c0, c1, c2, n, u, ...) [m] = {m, {c0, c1, c2}, n, u, __VA_ARGS__}
 static const MGRMethodSpec g_mgr_methods[MGR_METHOD_COUNT] = {
@@ -51,7 +68,13 @@ static const MGRMethodSpec g_mgr_methods[MGR_METHOD_COUNT] = {
             &hypredrv_FSAISchema),
    MGR_SPEC(MGR_METHOD_SCHWARZ, MGR_SOLVER_TYPE_SCHWARZ, MGR_SOLVER_TYPE_SCHWARZ,
             MGR_SOLVER_TYPE_SCHWARZ, "schwarz", "requires hypre >= 3.1.0 (develop >= 55)",
-            MGR_SCHWARZ_OPS)};
+            MGR_SCHWARZ_OPS),
+   MGR_SPEC(MGR_METHOD_ADS, MGR_SOLVER_TYPE_ADS, MGR_TYPE_UNSUPPORTED,
+            MGR_TYPE_UNSUPPORTED, "ads", "requires hypre >= 3.1.0 (develop >= 50)",
+            MGR_ADS_OPS, &hypredrv_ADSSchema),
+   MGR_SPEC(MGR_METHOD_PCD, MGR_TYPE_UNSUPPORTED, MGR_TYPE_UNSUPPORTED,
+            MGR_SOLVER_TYPE_PCD, "pcd", "requires hypre > 3.2.1 (develop >= 12)",
+            MGR_PCD_OPS, &hypredrv_MGRPCDSchema)};
 #undef MGR_SPEC
 
 MGRManagedMethod
@@ -88,7 +111,7 @@ hypredrv_MGRMethodCreate(MGRManagedMethod method, MGRComponent_args *cfg,
                          HYPRE_Solver *out, bool clamp_max_iter)
 {
    *out = NULL;
-   if (method == MGR_METHOD_AMG)
+   if (method == MGR_METHOD_AMG || method == MGR_METHOD_PCD)
    {
       if (clamp_max_iter && cfg->amg.max_iter < 1) cfg->amg.max_iter = 1;
       hypredrv_AMGCreate(&cfg->amg, out);
@@ -618,6 +641,175 @@ hypredrv_MGRFRelaxEquilWrapperCreate(MPI_Comm comm, HYPRE_Solver inner)
 }
 #endif
 
+#if HYPRE_CHECK_MIN_VERSION(30100, 50)
+/* ADS cycles as the F-relaxation of an H(div) velocity block. With HYPREDRV_ADS_GMRES=N
+ * they precondition N FlexGMRES iterations instead, for blocks that convection makes
+ * strongly non-symmetric. */
+typedef struct MGRADSWrapper_struct
+{
+   MGRSolverBase      base;
+   HYPRE_Solver       inner, krylov;
+   HYPRE_ParCSRMatrix sym; /* (A + A^T)/2, which ADS is set up on under FlexGMRES */
+   const MGR_args    *args;
+   const ADS_args    *config;
+   int                inner_used; /* apart from is_setup, which component reuse resets */
+} MGRADSWrapper;
+
+typedef char MGRADSLayoutCheck[(offsetof(MGRADSWrapper, base.fields.is_setup) ==
+                                MGR_HYPRE_SOLVER_IS_SETUP_OFFSET)
+                                  ? 1
+                                  : -1];
+
+static int
+MGRADSEnvInt(const char *name, int fallback)
+{
+   const char *text  = getenv(name);
+   int         value = fallback;
+   return (text && hypredrv_ParseInt(text, &value)) ? value : fallback;
+}
+
+static bool
+MGRADSHasOperators(const MGR_args *args)
+{
+   return (bool)(args->aux_grad && args->aux_curl && args->aux_coord[0] &&
+                 args->aux_coord[1] && args->aux_coord[2]);
+}
+
+/* HYPRE_ADSSetup does not release the data of an earlier setup, and keeps its auxiliary
+ * operators: every setup after the first starts from a new object. */
+static bool
+MGRADSPrepareInner(MGRADSWrapper *w)
+{
+   if (w->inner_used)
+   {
+      HYPRE_ADSDestroy(w->inner);
+      w->inner      = NULL;
+      w->inner_used = 0;
+   }
+   if (!w->inner) hypredrv_ADSCreate(w->config, &w->inner);
+   if (!w->inner) return false;
+   const MGR_args *args = w->args;
+   HYPRE_ADSSetMaxIter(w->inner, MGRADSEnvInt("HYPREDRV_ADS_MAXIT", w->config->max_iter));
+   HYPRE_ADSSetDiscreteGradient(w->inner, args->aux_grad);
+   HYPRE_ADSSetDiscreteCurl(w->inner, args->aux_curl);
+   HYPRE_ADSSetCoordinateVectors(w->inner, args->aux_coord[0], args->aux_coord[1],
+                                 args->aux_coord[2]);
+   return true;
+}
+
+/* ADS is set up once per outer setup, outside the Krylov solver it preconditions. */
+static HYPRE_Int
+MGRADSNoSetup(HYPRE_Solver solver, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x)
+{
+   (void)solver;
+   (void)A;
+   (void)b;
+   (void)x;
+   return 0;
+}
+
+static HYPRE_Int
+MGRADSKrylovSetup(MGRADSWrapper *w, HYPRE_ParCSRMatrix A, HYPRE_ParVector b,
+                  HYPRE_ParVector x, int iterations)
+{
+   /* The sum below is formed as HYPRE_Complex. */
+   if (hypredrv_PrecisionActive() != HYPRE_OBJECT_PRECISION)
+      return MGR_FAIL(
+         1, ERROR_INVALID_PRECON,
+         "HYPREDRV_ADS_GMRES is not supported when the MGR precision differs "
+         "from the linear system's");
+   /* The auxiliary solvers of ADS assume symmetry and return NaN without it. */
+   hypre_ParCSRMatrix *par_A = (hypre_ParCSRMatrix *)A, *trans = NULL, *sym = NULL;
+   hypre_ParCSRMatrixTranspose(par_A, &trans, 1);
+   hypre_ParCSRMatrixAdd(0.5, par_A, 0.5, trans, &sym);
+   hypre_ParCSRMatrixDestroy(trans);
+   if (w->sym) hypre_ParCSRMatrixDestroy((hypre_ParCSRMatrix *)w->sym);
+   w->sym        = (HYPRE_ParCSRMatrix)sym;
+   HYPRE_Int err = HYPRE_ADSSetup(w->inner, w->sym, b, x);
+   if (err) return err;
+   if (!w->krylov) HYPRE_ParCSRFlexGMRESCreate(hypre_ParCSRMatrixComm(par_A), &w->krylov);
+   const char *tol = getenv("HYPREDRV_ADS_GMRES_TOL");
+   HYPRE_FlexGMRESSetKDim(w->krylov, iterations);
+   HYPRE_FlexGMRESSetMaxIter(w->krylov, iterations);
+   HYPRE_FlexGMRESSetTol(w->krylov, (HYPRE_Real)(tol ? strtod(tol, NULL) : 1.0e-2));
+   HYPRE_FlexGMRESSetPrintLevel(w->krylov, 0);
+   HYPRE_FlexGMRESSetPrecond(w->krylov, (HYPRE_PtrToSolverFcn)HYPRE_ADSSolve,
+                             MGRADSNoSetup, w->inner);
+   return HYPRE_ParCSRFlexGMRESSetup(w->krylov, A, b, x);
+}
+
+static HYPRE_Int
+MGRADSWrapperSetup(HYPRE_Solver wrapper, HYPRE_Matrix A_v, HYPRE_Vector b_v,
+                   HYPRE_Vector x_v)
+{
+   MGRADSWrapper     *w = (MGRADSWrapper *)wrapper;
+   HYPRE_ParCSRMatrix A = (HYPRE_ParCSRMatrix)A_v;
+   HYPRE_ParVector    b = (HYPRE_ParVector)b_v, x = (HYPRE_ParVector)x_v;
+   if (!w || !MGRADSHasOperators(w->args)) return 1;
+   /* hypre may pass an empty placeholder before the F-block: wait for the latter. */
+   HYPRE_BigInt rows = 0, cols = 0;
+   HYPRE_ParCSRMatrixGetDims(A, &rows, &cols);
+   if (rows <= 0) return 0;
+   w->base.fields.is_setup = 0;
+   if (!MGRADSPrepareInner(w)) return 1;
+   w->inner_used   = 1;
+   int       gmres = MGRADSEnvInt("HYPREDRV_ADS_GMRES", 0);
+   HYPRE_Int err   = gmres > 0 ? MGRADSKrylovSetup(w, A, b, x, gmres)
+                               : HYPRE_ADSSetup(w->inner, A, b, x);
+   if (!err) w->base.fields.is_setup = 1;
+   return err;
+}
+
+static HYPRE_Int
+MGRADSWrapperSolve(HYPRE_Solver wrapper, HYPRE_Matrix A, HYPRE_Vector b, HYPRE_Vector x)
+{
+   MGRADSWrapper *w = (MGRADSWrapper *)wrapper;
+   if (!w || (!w->base.fields.is_setup && MGRADSWrapperSetup(wrapper, A, b, x))) return 1;
+   if (!w->krylov)
+      return HYPRE_ADSSolve(w->inner, (HYPRE_ParCSRMatrix)A, (HYPRE_ParVector)b,
+                            (HYPRE_ParVector)x);
+   HYPRE_Int prior = HYPRE_GetError();
+   HYPRE_ParCSRFlexGMRESSolve(w->krylov, (HYPRE_ParCSRMatrix)A, (HYPRE_ParVector)b,
+                              (HYPRE_ParVector)x);
+   /* Stopping at the iteration limit is expected of an inexact relaxation. */
+   if (!(prior & HYPRE_ERROR_CONV)) HYPRE_ClearError(HYPRE_ERROR_CONV);
+   return HYPRE_GetError() & ~prior;
+}
+
+HYPRE_Int
+hypredrv_MGRADSWrapperDestroy(HYPRE_Solver wrapper)
+{
+   MGRADSWrapper *w = (MGRADSWrapper *)wrapper;
+   if (!w) return 0;
+   if (w->krylov) HYPRE_ParCSRFlexGMRESDestroy(w->krylov);
+   if (w->inner) HYPRE_ADSDestroy(w->inner);
+   if (w->sym) hypre_ParCSRMatrixDestroy((hypre_ParCSRMatrix *)w->sym);
+   free(w);
+   return 0;
+}
+
+HYPRE_Solver
+hypredrv_MGRADSWrapperCreate(const MGR_args *args, const ADS_args *config)
+{
+   if (!MGRADSHasOperators(args))
+      return MGR_FAIL(NULL, ERROR_INVALID_PRECON,
+                      "MGR F-relaxation 'ads' requires discrete gradient, discrete curl, "
+                      "and three coordinate vectors");
+   MGRADSWrapper *w =
+      (MGRADSWrapper *)hypredrv_Calloc(1, sizeof(*w), "MGR ADS F-relaxation");
+   if (!w) return NULL;
+   *w = (MGRADSWrapper){.base.fields = {.setup   = MGRADSWrapperSetup,
+                                        .solve   = MGRADSWrapperSolve,
+                                        .destroy = hypredrv_MGRADSWrapperDestroy},
+                        .args        = args,
+                        .config      = config};
+   hypredrv_ADSCreate(config, &w->inner);
+   if (w->inner) return (HYPRE_Solver)w;
+   free(w);
+   return NULL;
+}
+#endif
+
 static bool
 MGRNestedFRelaxBuildDofmap(const IntArray *pdof, const StackIntArray *fd,
                            const HYPRE_Int *keep, size_t space, size_t n_rows,
@@ -1055,6 +1247,11 @@ hypredrv_MGRSetup(HYPRE_Solver parent, HYPRE_ParCSRMatrix A, HYPRE_ParVector b,
 #define MGR_FRLX_SWZ_ERR \
    "MGR F-relaxation 'schwarz' requires hypre >= 3.1.0 (develop >= 55)"
 #endif
+#if HYPRE_CHECK_MIN_VERSION(30100, 50)
+#define MGR_FRLX_ADS_ERR "MGR F-relaxation 'ads' is only supported at MGR level 0"
+#else
+#define MGR_FRLX_ADS_ERR "MGR F-relaxation 'ads' requires hypre >= 3.1.0 (develop >= 50)"
+#endif
 
 static bool
 MGRFRelaxSelectMethod(const MGRComponent_args *cfg, MGRManagedMethod method,
@@ -1076,7 +1273,8 @@ MGRFRelaxSelectMethod(const MGRComponent_args *cfg, MGRManagedMethod method,
                                "DSUPERLU"},
       [MGR_METHOD_FSAI]     = {HYPRE_CHECK_MIN_VERSION(23100, 9), 0,
                                "MGR F-relaxation 'fsai' requires hypre >= 2.31.0"},
-      [MGR_METHOD_SCHWARZ]  = {HYPRE_CHECK_MIN_VERSION(30100, 55), 1, MGR_FRLX_SWZ_ERR}};
+      [MGR_METHOD_SCHWARZ]  = {HYPRE_CHECK_MIN_VERSION(30100, 55), 1, MGR_FRLX_SWZ_ERR},
+      [MGR_METHOD_ADS]      = {HYPRE_CHECK_MIN_VERSION(30100, 50), 1, MGR_FRLX_ADS_ERR}};
    if ((unsigned)method >= (unsigned)MGR_METHOD_COUNT) return false;
    if (!tbl[method].min_ok || !g_mgr_methods[method].destroy ||
        (tbl[method].level0_only && active_lvl != 0))
@@ -1095,6 +1293,7 @@ MGRFRelaxSelectMethod(const MGRComponent_args *cfg, MGRManagedMethod method,
    return true;
 }
 #undef MGR_FRLX_SWZ_ERR
+#undef MGR_FRLX_ADS_ERR
 
 static void
 MGRFRelaxInstall(HYPRE_Solver precon, const MGRComponent_args *cfg, HYPRE_Solver frelax,
@@ -1163,6 +1362,9 @@ MGRFRelaxCreateCandidate(MGR_args *args, MGRComponent_args *cfg, MGRManagedMetho
                          NULL, inner);
       return (HYPRE_Solver)a;
    }
+#endif
+#if HYPRE_CHECK_MIN_VERSION(30100, 50)
+   if (method == MGR_METHOD_ADS) return hypredrv_MGRADSWrapperCreate(args, &cfg->ads);
 #endif
    hypredrv_MGRMethodCreate(method, cfg, &solver, false);
 #ifdef HYPRE_USING_DSUPERLU

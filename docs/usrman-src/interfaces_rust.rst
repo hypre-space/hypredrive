@@ -270,11 +270,10 @@ must outlive the driver.
      - ``build_linear_system``, ``read_matrix``, ``solution_norm``,
        ``set_dofmap``, ``set_interleaved_dofmap``, ``set_contiguous_dofmap``,
        ``read_dofmap``, ``print_dofmap``, ``print_linear_system``,
-       ``set_near_null_space``, ``set_null_space``, ``compute_eigenspectrum``
+       ``set_aux_vector_from_array``, ``compute_eigenspectrum``
    * - Linear system (``unsafe``, raw handles)
-     - ``set_matrix``, ``set_precon_matrix``, ``set_discrete_gradient``,
-       ``set_discrete_curl``, ``set_coordinates``, ``set_coarse_schur``,
-       ``set_rhs_vector``, ``set_solution_vector``,
+     - ``set_matrix``, ``set_precon_matrix``, ``set_aux_matrix``,
+       ``set_aux_vector``, ``set_rhs_vector``, ``set_solution_vector``,
        ``set_reference_solution``, ``matrix``, ``rhs_vector``,
        ``solution_vector``, ``rhs_values_ptr``, ``solution_values_ptr``
    * - State vectors

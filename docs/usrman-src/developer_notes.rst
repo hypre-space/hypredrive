@@ -827,8 +827,11 @@ Notes:
 Coding Style and Project Conventions
 ------------------------------------
 
-- CI enforces ``clang-format``. Run ``make format`` or the ``format`` CMake target to
-  format C source and header files.
+- CI enforces ``clang-format`` 18.1.8. Other releases, even 18.1.3, format some files
+  differently. Install it with ``python -m pip install clang-format==18.1.8`` and
+  configure with ``-DCLANG_FORMAT=/path/to/clang-format`` if CMake finds another version.
+  Then run ``make format`` or the ``format`` CMake target to format C source and header
+  files.
 - Some macros use ``// clang-format off`` and ``// clang-format on`` guards to
   preserve their layout. Edit those blocks only when necessary.
 - Follow const-correctness and safe API patterns. Use error-reporting helpers consistently.

@@ -246,12 +246,12 @@ hypredrive_mex('destroy', drv);
 | `hA = matrix_from_sparse(A)`, `hv = vector_from_array(v)`, `vector_get_values(hv)`, `vector_set_values(hv, v)` | raw IJ objects for the `HYPRE_Matrix`/`HYPRE_Vector` APIs |
 | `build`, `read_matrix`, `read_dofmap`, `print`, `compute_eigenspectrum` `(h)` | `HYPREDRV_LinearSystemBuild`, `ReadMatrix`, `ReadDofmap`, `Print`, `ComputeEigenspectrum` |
 | `set_matrix_csr(h, A)`, `set_rhs_array(h, b)` | `HYPREDRV_LinearSystemSetMatrixFromCSR`, `SetRHSFromArray` |
-| `set_matrix`, `set_prec_matrix`, `set_discrete_gradient`, `set_discrete_curl` `(h, hA)` | `HYPREDRV_LinearSystemSetMatrix`, `SetPrecMatrix`, `SetDiscreteGradient`, `SetDiscreteCurl` |
+| `set_matrix`, `set_prec_matrix` `(h, hA)` | `HYPREDRV_LinearSystemSetMatrix`, `SetPrecMatrix` |
+| `set_aux_matrix(h, key, hA)`, `set_aux_vector(h, key, hv)` | `HYPREDRV_LinearSystemSetAuxMatrix`, `SetAuxVector` (`[]` clears) |
+| `set_aux_vector_from_array(h, key, M)` | `HYPREDRV_LinearSystemSetAuxVectorFromArray` (`[]` clears) |
 | `set_rhs`, `set_initial_guess`, `set_solution`, `set_reference_solution` `(h, hv)` | `HYPREDRV_LinearSystemSetRHS`, `SetInitialGuess`, `SetSolution`, `SetReferenceSolution` (`[]` clears) |
-| `set_coordinates(h, hx[, hy[, hz]])`, `set_coarse_schur(h, level, hA)` | `HYPREDRV_LinearSystemSetCoordinates`, `SetCoarseSchur` |
 | `reset_initial_guess(h)` | `HYPREDRV_LinearSystemResetInitialGuess` |
 | `set_dofmap(h, ints)`, `set_interleaved_dofmap(h, nblk, ntypes)`, `set_contiguous_dofmap(h, nblk, ntypes)`, `print_dofmap(h, file)` | `HYPREDRV_LinearSystemSetDofmap`, `SetInterleavedDofmap`, `SetContiguousDofmap`, `PrintDofmap` |
-| `set_near_null_space(h, M)`, `set_null_space(h, M)` | `HYPREDRV_LinearSystemSetNearNullSpace`, `SetNullSpace` |
 | `get_matrix(h)`, `get_rhs(h)`, `get_solution(h)` | `HYPREDRV_LinearSystemGetMatrix`, `GetRHS`, `GetSolution` (borrowed handles) |
 | `get_solution_values(h)`, `copy_solution_values(h)`, `get_rhs_values(h)`, `get_solution_length(h)`, `get_solution_norm(h[, type])` | `HYPREDRV_LinearSystemGetSolutionValues`, `CopySolutionValues`, `GetRHSValues`, `GetSolutionLength`, `GetSolutionNorm` |
 | `state_set(h, uint64([hv1 hv2 ...]))`, `state_get_values(h, i)`, `state_copy(h, in, out)`, `state_update_all(h)`, `state_apply_correction(h, i)` | `HYPREDRV_StateVector*` |

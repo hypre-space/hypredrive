@@ -25,25 +25,93 @@
 
 typedef enum
 {
-   OP_GRADIENT     = PRECON_OPERATOR_GRADIENT,
-   OP_CURL         = PRECON_OPERATOR_CURL,
-   OP_COORDS       = 2,
-   OP_COARSE_SCHUR = 3
-} PreconOpTag;
+   AUX_MAT_GRADIENT = 0,
+   AUX_MAT_CURL,
+   AUX_MAT_COARSE_SCHUR,
+   AUX_MAT_PCD
+} AuxMatTag;
 
-static uint32_t
-OpBegin(hypredrv_t *hypredrv, PreconOpTag tag, int level)
+typedef enum
 {
-   const int req[2] = {(int)tag, level};
-   if (!hypredrv_CommIntsAgree(hypredrv->comm, req, 2) || tag < OP_GRADIENT ||
-       tag > OP_COARSE_SCHUR ||
-       (tag == OP_COARSE_SCHUR && (level < 0 || level >= MAX_MGR_LEVELS - 1)))
-      return hypredrv_ErrorFail(
-         ERROR_INVALID_VAL,
-         "Operator registration and MGR level must agree across ranks; MGR levels must "
-         "be in [0, %d)",
-         MAX_MGR_LEVELS - 1);
-   return ERROR_NONE;
+   AUX_VEC_COORD = 0,
+   AUX_VEC_NEAR_NULLSPACE,
+   AUX_VEC_NULLSPACE
+} AuxVecTag;
+
+static bool
+ParseAuxMatrixKey(const char *key, AuxMatTag *tag, int *index)
+{
+   if (!key) return false;
+   if (!strcmp(key, "discrete_gradient"))
+   {
+      *tag   = AUX_MAT_GRADIENT;
+      *index = 0;
+      return true;
+   }
+   if (!strcmp(key, "discrete_curl"))
+   {
+      *tag   = AUX_MAT_CURL;
+      *index = 0;
+      return true;
+   }
+   if (!strcmp(key, "coarse_schur"))
+   {
+      *tag   = AUX_MAT_COARSE_SCHUR;
+      *index = 0;
+      return true;
+   }
+   if (!strncmp(key, "coarse_schur:", 13))
+   {
+      const char *p = key + 13;
+      if (*p < '0' || *p > '9') return false;
+      int level = 0;
+      for (; *p; p++)
+      {
+         if (*p < '0' || *p > '9') return false;
+         if (level > ((MAX_MGR_LEVELS - 1) / 10) + 1) return false;
+         level = (level * 10) + (*p - '0');
+      }
+      if (level < 0 || level >= MAX_MGR_LEVELS - 1) return false;
+      *tag   = AUX_MAT_COARSE_SCHUR;
+      *index = level;
+      return true;
+   }
+   static const char *const pcd_keys[3] = {"pcd_fp", "pcd_ap", "pcd_mp"};
+   for (int i = 0; i < 3; i++)
+      if (!strcmp(key, pcd_keys[i]))
+      {
+         *tag   = AUX_MAT_PCD;
+         *index = i;
+         return true;
+      }
+   return false;
+}
+
+static bool
+ParseAuxVectorKey(const char *key, AuxVecTag *tag, int *index)
+{
+   if (!key) return false;
+   static const char *const coord_keys[3] = {"coord_x", "coord_y", "coord_z"};
+   for (int i = 0; i < 3; i++)
+      if (!strcmp(key, coord_keys[i]))
+      {
+         *tag   = AUX_VEC_COORD;
+         *index = i;
+         return true;
+      }
+   if (!strcmp(key, "near_nullspace"))
+   {
+      *tag   = AUX_VEC_NEAR_NULLSPACE;
+      *index = 0;
+      return true;
+   }
+   if (!strcmp(key, "nullspace"))
+   {
+      *tag   = AUX_VEC_NULLSPACE;
+      *index = 0;
+      return true;
+   }
+   return false;
 }
 
 static uint32_t
@@ -58,92 +126,161 @@ OpInvalidate(hypredrv_t *hypredrv, bool changed, unsigned consumers)
 {
    int local = changed ? 1 : 0, any = 0;
    MPI_Allreduce(&local, &any, 1, MPI_INT, MPI_MAX, hypredrv->comm);
-   if (any && hypredrv->precon && (consumers & (1u << hypredrv->precon->args->method)))
+   if (!any || !hypredrv->precon) return;
+   const precon_args *args = hypredrv->precon->args;
+   /* The ADS F-relaxation of MGR reads what the ADS preconditioner does. */
+   bool relaxes_with_ads =
+      (bool)(args->method == PRECON_MGR && hypredrv_MGRUsesADS(&args->mgr));
+   if ((consumers & (1u << args->method)) ||
+       (relaxes_with_ads && (consumers & (1u << PRECON_ADS))))
       hypredrv_ObjectDestroySolvers(hypredrv);
 }
 
-static uint32_t
-SetMatrixOperatorSlot(hypredrv_t *hypredrv, PreconOpTag tag, int level,
-                      hypredrv_MatrixSlot *slot, HYPRE_IJMatrix matrix,
-                      unsigned consumers, const char *label, const char *mig_label,
-                      bool check_dup_schur)
+typedef struct
 {
-   uint32_t status = OpBegin(hypredrv, tag, level);
-   if (!status && matrix)
-   {
-      status = hypredrv_IJMatrixValidate(matrix, label);
-      for (int i = 0; check_dup_schur && i < MAX_MGR_LEVELS - 1; i++)
-         if (i != level &&
-             matrix == hypredrv_MatrixSlotIJ(&hypredrv->mat_coarse_schur[i]))
-            status |= hypredrv_ErrorFail(
-               ERROR_INVALID_VAL,
-               "A coarse Schur matrix cannot be registered at multiple MGR levels");
-   }
+   hypredrv_MatrixSlot *slot;
+   unsigned             consumers;
+   const char          *label;
+   const char          *mig_label;
+   bool                 check_dup_schur;
+} AuxMatSpec;
+
+static AuxMatSpec
+AuxMatrixSpec(hypredrv_t *hypredrv, AuxMatTag tag, int index)
+{
+   if (tag == AUX_MAT_GRADIENT)
+      return (AuxMatSpec){&hypredrv->mat_G, (1u << PRECON_AMS) | (1u << PRECON_ADS),
+                          "Discrete operator", "Discrete operator migration", false};
+   if (tag == AUX_MAT_CURL)
+      return (AuxMatSpec){&hypredrv->mat_C, (1u << PRECON_ADS), "Discrete operator",
+                          "Discrete operator migration", false};
+   if (tag == AUX_MAT_COARSE_SCHUR)
+      return (AuxMatSpec){&hypredrv->mat_coarse_schur[index], (1u << PRECON_MGR),
+                          "Coarse Schur operator", "Coarse Schur operator migration",
+                          true};
+   return (AuxMatSpec){&hypredrv->mat_pcd[index], 0u, "PCD operator",
+                       "PCD operator migration", false};
+}
+
+static uint32_t
+ValidateAuxMatrix(const hypredrv_t *hypredrv, const AuxMatSpec *spec, int index,
+                  HYPRE_IJMatrix matrix)
+{
+   if (!matrix) return ERROR_NONE;
+   uint32_t status = hypredrv_IJMatrixValidate(matrix, spec->label);
+   for (int i = 0; !status && spec->check_dup_schur && i < MAX_MGR_LEVELS - 1; i++)
+      if (i != index && matrix == hypredrv_MatrixSlotIJ(&hypredrv->mat_coarse_schur[i]))
+         status |= hypredrv_ErrorFail(
+            ERROR_INVALID_VAL,
+            "A coarse Schur matrix cannot be registered at multiple MGR levels");
+   return status;
+}
+
+uint32_t
+hypredrv_PreconSetAuxMatrix(hypredrv_t *hypredrv, const char *key, HYPRE_IJMatrix matrix)
+{
+   AuxMatTag tag    = AUX_MAT_GRADIENT;
+   int       index  = -1;
+   bool      ok     = ParseAuxMatrixKey(key, &tag, &index);
+   const int req[2] = {ok ? (int)tag : -1, ok ? index : -1};
+   if (!hypredrv_CommIntsAgree(hypredrv->comm, req, 2) || !ok)
+      return hypredrv_ErrorFail(
+         ERROR_INVALID_VAL,
+         "Invalid or mismatched auxiliary matrix key '%s' (valid keys: "
+         "discrete_gradient, discrete_curl, coarse_schur[:<0..%d>], pcd_fp, pcd_ap, "
+         "pcd_mp)",
+         key ? key : "(null)", MAX_MGR_LEVELS - 2);
+
+   AuxMatSpec spec   = AuxMatrixSpec(hypredrv, tag, index);
+   uint32_t   status = ValidateAuxMatrix(hypredrv, &spec, index, matrix);
    if ((status = OpStatusSync(hypredrv->comm, status)) != ERROR_NONE) return status;
    hypredrv_ObjectPrepareExecution(hypredrv, matrix, 1);
-   status = hypredrv_RecordHypreError(mig_label, HYPRE_GetError());
+   status = hypredrv_RecordHypreError(spec.mig_label, HYPRE_GetError());
    if ((status = OpStatusSync(hypredrv->comm, status)) != ERROR_NONE) return status;
-   OpInvalidate(hypredrv, (bool)(hypredrv_MatrixSlotIJ(slot) != matrix), consumers);
-   hypredrv_ObjectReplaceIJMatrix(hypredrv, slot, matrix,
+
+   if (tag != AUX_MAT_PCD)
+      OpInvalidate(hypredrv, (bool)(hypredrv_MatrixSlotIJ(spec.slot) != matrix),
+                   spec.consumers);
+   hypredrv_ObjectReplaceIJMatrix(hypredrv, spec.slot, matrix,
                                   hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
+   /* PCD operators typically change with every nonlinear iteration, in place or not:
+    * rather than comparing handles, each call makes an MGR-PCD preconditioner rerun
+    * setup before the next apply. */
+   if (tag == AUX_MAT_PCD)
+   {
+      HYPRE_Precon precon = hypredrv->precon;
+      if (precon && precon->args->method == PRECON_MGR &&
+          hypredrv_MGRUsesPCD(&precon->args->mgr))
+         precon->operators_changed = 1;
+   }
    return ERROR_NONE;
 }
 
-uint32_t
-hypredrv_PreconSetDiscreteOperator(hypredrv_t *hypredrv, hypredrv_DiscreteOperator kind,
-                                   HYPRE_IJMatrix matrix)
+static uint32_t
+SetCoordAuxVector(hypredrv_t *hypredrv, int index, HYPRE_IJVector vector)
 {
-   hypredrv_MatrixSlot *slot =
-      kind == PRECON_OPERATOR_GRADIENT ? &hypredrv->mat_G : &hypredrv->mat_C;
-   unsigned consumers =
-      (1u << PRECON_ADS) | (kind == PRECON_OPERATOR_GRADIENT ? (1u << PRECON_AMS) : 0u);
-   return SetMatrixOperatorSlot(hypredrv, (PreconOpTag)kind, -1, slot, matrix, consumers,
-                                "Discrete operator", "Discrete operator migration",
-                                false);
-}
-
-uint32_t
-hypredrv_PreconSetCoarseSchur(hypredrv_t *hypredrv, int level, HYPRE_IJMatrix matrix)
-{
-   hypredrv_MatrixSlot *slot = (level >= 0 && level < MAX_MGR_LEVELS - 1)
-                                  ? &hypredrv->mat_coarse_schur[level]
-                                  : NULL;
-   return SetMatrixOperatorSlot(hypredrv, OP_COARSE_SCHUR, level, slot, matrix,
-                                1u << PRECON_MGR, "Coarse Schur operator",
-                                "Coarse Schur operator migration", true);
-}
-
-uint32_t
-hypredrv_PreconSetCoordinates(hypredrv_t *hypredrv, HYPRE_IJVector x, HYPRE_IJVector y,
-                              HYPRE_IJVector z)
-{
-   uint32_t       status  = OpBegin(hypredrv, OP_COORDS, -1);
-   HYPRE_IJVector vecs[]  = {x, y, z};
-   int            base    = -1;
-   bool           changed = false;
-   for (int i = 0; i < 3 && !status; i++)
+   uint32_t status = ERROR_NONE;
+   if (vector)
    {
-      changed =
-         (bool)(changed || vecs[i] != hypredrv_VectorSlotIJ(&hypredrv->vec_coord[i]));
-      if (!vecs[i]) continue;
-      status = hypredrv_IJVectorValidate(vecs[i], true, "Coordinates", NULL);
-      if (status) break;
-      if (base < 0) base = i;
-      else if (!hypredrv_IJVectorLayoutsMatch(vecs[i], vecs[base], "Coordinates"))
-         status = ERROR_INVALID_VAL;
+      status = hypredrv_IJVectorValidate(vector, true, "Coordinates", NULL);
+      for (int j = 0; !status && j < 3; j++)
+         if (j != index && hypredrv_VectorSlotIJ(&hypredrv->vec_coord[j]) &&
+             !hypredrv_IJVectorLayoutsMatch(
+                vector, hypredrv_VectorSlotIJ(&hypredrv->vec_coord[j]), "Coordinates"))
+            status = ERROR_INVALID_VAL;
    }
    if ((status = OpStatusSync(hypredrv->comm, status)) != ERROR_NONE) return status;
-   for (int i = 0; i < 3; i++) hypredrv_ObjectPrepareExecution(hypredrv, vecs[i], 0);
+   hypredrv_ObjectPrepareExecution(hypredrv, vector, 0);
    status = hypredrv_RecordHypreError("Coordinate migration", HYPRE_GetError());
    if ((status = OpStatusSync(hypredrv->comm, status)) != ERROR_NONE) return status;
-   OpInvalidate(hypredrv, changed, (1u << PRECON_AMS) | (1u << PRECON_ADS));
-   bool                        own   = hypredrv_AttachmentIsOwned(hypredrv->lib_mode);
-   const hypredrv_VectorUpdate upd[] = {
-      hypredrv_IJUpdate(&hypredrv->vec_coord[0], x, own),
-      hypredrv_IJUpdate(&hypredrv->vec_coord[1], y, own),
-      hypredrv_IJUpdate(&hypredrv->vec_coord[2], z, own)};
-   hypredrv_ObjectInstallVectors(hypredrv, 3, upd);
+   OpInvalidate(hypredrv,
+                (bool)(hypredrv_VectorSlotIJ(&hypredrv->vec_coord[index]) != vector),
+                (1u << PRECON_AMS) | (1u << PRECON_ADS));
+   const hypredrv_VectorUpdate upd =
+      hypredrv_IJUpdate(&hypredrv->vec_coord[index], vector,
+                        hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
+   hypredrv_ObjectInstallVectors(hypredrv, 1, &upd);
    return ERROR_NONE;
+}
+
+static uint32_t
+SetNearNullSpaceAuxVector(hypredrv_t *hypredrv, HYPRE_IJVector vector)
+{
+   uint32_t status = vector
+                        ? hypredrv_IJVectorValidate(vector, false, "Near nullspace", NULL)
+                        : ERROR_NONE;
+   if ((status = OpStatusSync(hypredrv->comm, status)) != ERROR_NONE) return status;
+   hypredrv_ObjectPrepareExecution(hypredrv, vector, 0);
+   status = hypredrv_RecordHypreError("Near nullspace migration", HYPRE_GetError());
+   if ((status = OpStatusSync(hypredrv->comm, status)) != ERROR_NONE) return status;
+   const hypredrv_VectorUpdate upd = hypredrv_IJUpdate(
+      &hypredrv->vec_nn, vector, hypredrv_AttachmentIsOwned(hypredrv->lib_mode));
+   hypredrv_ObjectInstallVectors(hypredrv, 1, &upd);
+   if (hypredrv->iargs &&
+       hypredrv_InputArgsActivePrecon(hypredrv->iargs)->method == PRECON_MGR)
+      hypredrv_MGRSetNearNullSpace(&hypredrv_InputArgsActivePrecon(hypredrv->iargs)->mgr,
+                                   hypredrv_VectorSlotIJ(&hypredrv->vec_nn));
+   return ERROR_NONE;
+}
+
+uint32_t
+hypredrv_PreconSetAuxVector(hypredrv_t *hypredrv, const char *key, HYPRE_IJVector vector)
+{
+   AuxVecTag tag    = AUX_VEC_COORD;
+   int       index  = -1;
+   bool      ok     = ParseAuxVectorKey(key, &tag, &index);
+   const int req[2] = {ok ? (int)tag : -1, ok ? index : -1};
+   if (!hypredrv_CommIntsAgree(hypredrv->comm, req, 2) || !ok)
+      return hypredrv_ErrorFail(
+         ERROR_INVALID_VAL,
+         "Invalid or mismatched auxiliary vector key '%s' (valid keys: coord_x, "
+         "coord_y, coord_z, near_nullspace, nullspace)",
+         key ? key : "(null)");
+
+   if (tag == AUX_VEC_NULLSPACE)
+      return hypredrv_LinearSystemSetNullSpaceFromVector(hypredrv, vector);
+   if (tag == AUX_VEC_COORD) return SetCoordAuxVector(hypredrv, index, vector);
+   return SetNearNullSpaceAuxVector(hypredrv, vector);
 }
 
 /* `args->amg.<field>` reads the stopping options and the precision of any ParCSR method:
@@ -390,7 +527,9 @@ static bool
 MGRNodeHasReuse(const MGR_args *args, void *ctx)
 {
    (void)ctx;
-   if (args->coarsest_level.reuse.present) return true;
+   if (args->coarsest_level.reuse.present ||
+       (hypredrv_MGRUsesPCD(args) && args->coarsest_level.pcd.reuse_ap))
+      return true;
    for (int i = 0, fine = hypredrv_MGRNumFineLevels(args); i < fine; i++)
       if (args->level[i].f_relaxation.reuse.present ||
           args->level[i].g_relaxation.reuse.present)
@@ -412,6 +551,8 @@ MGRNodeLacksDeviceSupport(const MGR_args *args, void *ctx_v)
    MGRDeviceCheckCtx *ctx = (MGRDeviceCheckCtx *)ctx_v;
    if (args->interp_sweeps > 0)
       return DEV_FAIL("MGR P2 interpolation refinement is currently CPU-only");
+   if (hypredrv_MGRUsesADS(args))
+      return DEV_FAIL("MGR ADS F-relaxation is currently CPU-only");
    for (int l = 0, fine = hypredrv_MGRNumFineLevels(args); l < fine; l++)
    {
       const MGRlvl_args  *lv = &args->level[l];
@@ -714,14 +855,46 @@ ConvertAuxOperators(HYPRE_Precon p, HYPRE_ParCSRMatrix *G, HYPRE_ParCSRMatrix *C
    bool ok = (bool)(ConvertAuxMatrix(p, G, &p->copies.G) &&
                     ConvertAuxMatrix(p, C, &p->copies.C));
    for (int i = 0; ok && i < 3; i++) ok = ConvertVector(p, &xyz[i], &p->copies.coord[i]);
-   if (!ok)
+   if (!hypredrv_CommAllOk(p->comm, (int)ok))
+   {
       hypredrv_ErrorFail(ERROR_ALLOCATION,
                          "Failed to convert the %s auxiliary operators to the "
                          "preconditioner precision",
-                         p->args->method == PRECON_ADS ? "ADS" : "AMS");
-   return ok;
+                         p->args->method == PRECON_AMS ? "AMS" : "ADS");
+      return false;
+   }
+   return true;
 }
 #endif
+
+/* The ADS F-relaxation of MGR reads the same operators at every setup. */
+static bool
+PreconAttachMGRAux(HYPRE_Precon p)
+{
+   const PreconOperators *ops = &p->operators;
+   HYPRE_ParCSRMatrix     G = NULL, C = NULL;
+   HYPRE_ParVector        xyz[3] = {NULL, NULL, NULL};
+   if (hypredrv_MGRUsesADS(&p->args->mgr))
+   {
+      G = hypredrv_IJMatrixParCSR(ops->G);
+      C = hypredrv_IJMatrixParCSR(ops->C);
+      for (int i = 0; i < 3; i++) xyz[i] = hypredrv_IJVectorParVector(ops->coord[i]);
+      bool have_ops = (bool)(G && C && xyz[0] && xyz[1] && xyz[2]);
+      if (!hypredrv_CommAllOk(p->comm, (int)have_ops))
+      {
+         hypredrv_ErrorFail(
+            ERROR_INVALID_PRECON,
+            "MGR F-relaxation 'ads' requires discrete gradient, discrete curl, "
+            "and three coordinate vectors");
+         return false;
+      }
+#ifdef HYPREDRV_HAVE_MIXED_PRECISION
+      if (!ConvertAuxOperators(p, &G, &C, xyz)) return false;
+#endif
+   }
+   hypredrv_MGRSetAuxOperators(&p->args->mgr, G, C, xyz);
+   return true;
+}
 
 /* AMS/ADS read the discrete gradient/curl and coordinates during setup. Given at
  * another precision than the solver's they degrade convergence badly (measured 7 -> 105
@@ -731,22 +904,24 @@ ConvertAuxOperators(HYPRE_Precon p, HYPRE_ParCSRMatrix *G, HYPRE_ParCSRMatrix *C
 static int
 PreconAttachOperators(HYPRE_Precon p, const PreconOperators *ops)
 {
-   if (!ops) return 0;
-   bool               ads = p->args->method == PRECON_ADS;
-   HYPRE_ParCSRMatrix G   = hypredrv_IJMatrixParCSR(ops->G);
-   HYPRE_ParCSRMatrix C   = ads ? hypredrv_IJMatrixParCSR(ops->C) : NULL;
-   HYPRE_ParVector    xyz[3];
-   for (int i = 0; i < 3; i++) xyz[i] = hypredrv_IJVectorParVector(ops->coord[i]);
-   bool coords = (bool)(xyz[0] && xyz[1] && xyz[2]);
+   bool               ads    = p->args->method == PRECON_ADS;
+   HYPRE_ParCSRMatrix G      = ops ? hypredrv_IJMatrixParCSR(ops->G) : NULL;
+   HYPRE_ParCSRMatrix C      = (ops && ads) ? hypredrv_IJMatrixParCSR(ops->C) : NULL;
+   HYPRE_ParVector    xyz[3] = {NULL, NULL, NULL};
+   for (int i = 0; ops && i < 3; i++) xyz[i] = hypredrv_IJVectorParVector(ops->coord[i]);
+   bool coords   = (bool)(xyz[0] && xyz[1] && xyz[2]);
+   bool complete = (bool)(G && coords && (!ads || C));
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
-   if (!ConvertAuxOperators(p, &G, &C, xyz)) return 0;
+   if (hypredrv_CommAllOk(p->comm, (int)complete) && !ConvertAuxOperators(p, &G, &C, xyz))
+      return 0;
 #endif
+   if (!ops) return 0;
    if (G) (ads ? HYPRE_ADSSetDiscreteGradient : HYPRE_AMSSetDiscreteGradient)(p->main, G);
    if (C) HYPRE_ADSSetDiscreteCurl(p->main, C);
    if (coords)
       (ads ? HYPRE_ADSSetCoordinateVectors
            : HYPRE_AMSSetCoordinateVectors)(p->main, xyz[0], xyz[1], xyz[2]);
-   return (int)(G && coords && (!ads || C));
+   return (int)complete;
 }
 
 static void
@@ -768,7 +943,10 @@ PreconCreateMain(HYPRE_Precon precon, IntArray *dofmap, HYPRE_IJVector vec_nn,
          hypredrv_MGRSetDofmap(&args->mgr, dofmap);
          hypredrv_MGRSetNearNullSpace(&args->mgr, vec_nn);
          hypredrv_MGRSetCoarseSchur(&args->mgr, ops ? ops->coarse_schur : NULL);
-         hypredrv_MGRCreate(precon->comm, &args->mgr, &precon->main, stats, next_ls_id);
+         hypredrv_MGRSetPCDOperators(&args->mgr, ops ? ops->pcd : NULL);
+         if (PreconAttachMGRAux(precon))
+            hypredrv_MGRCreate(precon->comm, &args->mgr, &precon->main, stats,
+                               next_ls_id);
          break;
       case PRECON_ILU:
          hypredrv_ILUCreate(&args->ilu, &precon->main);
@@ -953,7 +1131,9 @@ static HYPRE_Int
 PreconNativeSetup(HYPRE_Precon precon, HYPRE_ParCSRMatrix par_A, HYPRE_ParVector par_b,
                   HYPRE_ParVector par_x)
 {
-   bool prepared = true;
+   bool prepared = (bool)(precon->args->method != PRECON_MGR ||
+                          (PreconAttachMGRAux(precon) &&
+                           hypredrv_MGRPrepareSetup(&precon->args->mgr, precon->main)));
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
    /* hypre setups keep the b/x they are given (hypre_ILUSetup and hypre_MGRSetup store
     * them; hypre_ILUSolve writes the stored x), so the converted pair outlives this call
@@ -962,7 +1142,8 @@ PreconNativeSetup(HYPRE_Precon precon, HYPRE_ParCSRMatrix par_A, HYPRE_ParVector
    PreconCopies   *c       = &precon->copies;
    HYPRE_ParVector pair[2] = {NULL, NULL};
    DropApplyCopies(c);
-   prepared = (bool)((precon->args->method != PRECON_MGR ||
+   prepared = (bool)(prepared &&
+                     (precon->args->method != PRECON_MGR ||
                       hypredrv_MGRRefreshCoarseSchurCopies(&precon->args->mgr)) &&
                      AllConverted(precon, ConvertSetupMatrix(precon, &par_A) &&
                                              ConvertVector(precon, &par_b, &pair[0]) &&
@@ -971,10 +1152,26 @@ PreconNativeSetup(HYPRE_Precon precon, HYPRE_ParCSRMatrix par_A, HYPRE_ParVector
    HYPRE_Int ierr = HYPRE_ERROR_GENERIC;
    if (prepared)
    {
+      HYPRE_Int       prior    = HYPRE_GetError();
       HYPRE_Precision previous = hypredrv_PrecisionPush(precon->precision);
       ierr                     = precon->ops->setup(precon->main, par_A, par_b, par_x);
       hypredrv_PrecisionPop(previous);
-      precon->setup_called = 1;
+      HYPRE_Int new_err = (ierr | HYPRE_GetError()) & ~prior;
+      bool      pcd_failed =
+         (bool)(precon->args->method == PRECON_MGR &&
+                hypredrv_MGRUsesPCD(&precon->args->mgr) &&
+                !hypredrv_CommAllOk(precon->comm, !(new_err & ~HYPRE_ERROR_CONV)));
+      if (pcd_failed)
+      {
+         hypredrv_ErrorFail(ERROR_INVALID_PRECON,
+                            "MGR PCD setup rejected the pressure operators");
+         if (!ierr) ierr = HYPRE_ERROR_GENERIC;
+      }
+      else
+      {
+         precon->setup_called      = 1;
+         precon->operators_changed = 0;
+      }
 #ifdef HYPREDRV_HAVE_MIXED_PRECISION
       HYPRE_ParVector held[2] = {pair[0], pair[1]};
       pair[0]                 = c->setup_b;

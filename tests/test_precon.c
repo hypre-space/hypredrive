@@ -358,6 +358,93 @@ test_precon_schema_defaults_and_method_args(void)
       hypredrv_YAMLnodeDestroy(parent);
    }
 
+   /* MGR pcd coarsest level, with BoomerAMG or a nested Krylov solver for Ap */
+   for (int nested = 0; nested < 2; nested++)
+   {
+      hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args.mgr);
+      YAMLnode *parent   = hypredrv_YAMLnodeCreate("preconditioner", "", 0);
+      YAMLnode *mgr_node = add_child(parent, "mgr", "", 1);
+      YAMLnode *cls_node = add_child(mgr_node, "coarsest_level", "", 2);
+      YAMLnode *pcd_node = add_child(cls_node, "pcd", "", 3);
+      add_child(pcd_node, "apply_order", "1", 4);
+      add_child(pcd_node, "mass_inv_type", "diagonal", 4);
+      add_child(pcd_node, "reuse_ap", "on", 4);
+      YAMLnode *ap_node = add_child(pcd_node, nested ? "pcg" : "amg", "", 4);
+      add_child(ap_node, "max_iter", "7", 5);
+      if (nested)
+      {
+         YAMLnode *mass_node = add_child(pcd_node, "mass_solver", "", 4);
+         add_child(add_child(mass_node, "pcg", "", 5), "max_iter", "3", 6);
+      }
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_PreconSetMethodArgs(PRECON_MGR, &args, mgr_node);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(args.mgr.coarsest_level.type, MGR_SOLVER_TYPE_PCD);
+      const MGRPCD_args *pcd = &args.mgr.coarsest_level.pcd;
+      ASSERT_EQ(pcd->apply_order, 1);
+      ASSERT_EQ(pcd->mass_inv_type, 1);
+      ASSERT_EQ(pcd->schur_sign, -1);
+      ASSERT_EQ(pcd->reuse_ap, 1);
+      ASSERT_EQ(pcd->krylov != NULL, nested);
+      ASSERT_EQ(pcd->mass_solver != NULL, nested);
+      if (nested) ASSERT_EQ(pcd->mass_solver->solver.max_iter, 3);
+      if (!nested) ASSERT_EQ(pcd->amg.max_iter, 7);
+      ASSERT_TRUE(hypredrv_MGRUsesPCD(&args.mgr));
+      hypredrv_PreconArgsDestroyOwnedConfig(&args);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+
+   /* The PCD mass solver is exactly one nested solver */
+   for (int bad = 0; bad < 3; bad++)
+   {
+      hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args.mgr);
+      YAMLnode *parent   = hypredrv_YAMLnodeCreate("preconditioner", "", 0);
+      YAMLnode *mgr_node = add_child(parent, "mgr", "", 1);
+      YAMLnode *cls_node = add_child(mgr_node, "coarsest_level", "", 2);
+      YAMLnode *pcd_node = add_child(cls_node, "pcd", "", 3);
+      YAMLnode *bad_node = add_child(pcd_node, "mass_solver", bad ? "" : "lumped", 4);
+      if (bad) add_child(add_child(bad_node, "pcg", "", 5), "max_iter", "3", 6);
+      if (bad == 1) add_child(add_child(bad_node, "gmres", "", 5), "max_iter", "3", 6);
+      if (bad == 2) bad_node->children->key[0] = 'x';
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_PreconSetMethodArgs(PRECON_MGR, &args, mgr_node);
+      ASSERT_TRUE(hypredrv_ErrorCodeActive());
+      ASSERT_NULL(args.mgr.coarsest_level.pcd.mass_solver);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_PreconArgsDestroyOwnedConfig(&args);
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+
+   /* MGR ads F-relaxation, as a flat value or with the ADS options */
+   for (int flat = 0; flat < 2; flat++)
+   {
+      hypredrv_FieldDefaults(&hypredrv_MGRSchema, &args.mgr);
+      YAMLnode *parent   = hypredrv_YAMLnodeCreate("preconditioner", "", 0);
+      YAMLnode *mgr_node = add_child(parent, "mgr", "", 1);
+      YAMLnode *lvl_node = add_child(add_child(mgr_node, "level", "", 2), "0", "", 3);
+      YAMLnode *frl_node = add_child(lvl_node, "f_relaxation", flat ? "ads" : "", 4);
+      if (!flat) add_child(add_child(frl_node, "ads", "", 5), "cycle_type", "14", 6);
+      add_child(mgr_node, "coarsest_level", "amg", 2);
+      hypredrv_ErrorCodeResetAll();
+      hypredrv_PreconSetMethodArgs(PRECON_MGR, &args, mgr_node);
+      ASSERT_FALSE(hypredrv_ErrorCodeActive());
+      ASSERT_EQ(args.mgr.level[0].f_relaxation.type, MGR_SOLVER_TYPE_ADS);
+      ASSERT_EQ(args.mgr.level[0].f_relaxation.ads.cycle_type, flat ? 1 : 14);
+      ASSERT_TRUE(hypredrv_MGRUsesADS(&args.mgr));
+      hypredrv_YAMLnodeDestroy(parent);
+   }
+
+   /* Nested MGR arguments come from malloc: the defaults clear borrowed operators */
+   {
+      MGR_args *mgr = (MGR_args *)malloc(sizeof(*mgr));
+      ASSERT_NOT_NULL(mgr);
+      memset(mgr, 0xff, sizeof(*mgr));
+      hypredrv_FieldDefaults(&hypredrv_MGRSchema, mgr);
+      ASSERT_TRUE(!mgr->aux_grad && !mgr->aux_curl && !mgr->pcd_ops && !mgr->pcd_ap);
+      for (int i = 0; i < 3; i++) ASSERT_TRUE(!mgr->aux_coord[i] && !mgr->pcd_copy[i]);
+      free(mgr);
+   }
+
    /* PreconArgsSetDefaultsForMethod across all methods including NULL and invalid */
    hypredrv_PreconArgsSetDefaultsForMethod(PRECON_BOOMERAMG, NULL);
    memset(&args, 0, sizeof(args));
@@ -1802,7 +1889,7 @@ test_ams_ads_args_lifecycles_and_operator_checks(void)
       for (int missing = -1; missing < 5; missing++)
       {
          if (methods[m] == PRECON_AMS && missing == 1) continue;
-         PreconOperators ops = {G, C, {v, v, v}, NULL};
+         PreconOperators ops = {G, C, {v, v, v}, NULL, NULL};
          if (missing == 0) ops.G = m_shell;
          else if (missing == 1) ops.C = m_shell;
          else if (missing >= 2) ops.coord[missing - 2] = v_shell;
@@ -1897,6 +1984,14 @@ test_precon_supports_device(void)
    ASSERT_FALSE(hypredrv_PreconSupportsDevice(&args, reason, sizeof(reason)));
    ASSERT_NOT_NULL(strstr(reason, "Schwarz global relaxation"));
 #endif
+
+   hypredrv_PreconArgsSetDefaultsForMethod(PRECON_MGR, &args);
+   args.mgr.num_levels          = 2;
+   args.mgr.coarsest_level.type = MGR_SOLVER_TYPE_PCD;
+   ASSERT_TRUE(hypredrv_PreconSupportsDevice(&args, reason, sizeof(reason)));
+   args.mgr.level[0].f_relaxation.type = MGR_SOLVER_TYPE_ADS;
+   ASSERT_FALSE(hypredrv_PreconSupportsDevice(&args, reason, sizeof(reason)));
+   ASSERT_NOT_NULL(strstr(reason, "ADS F-relaxation"));
 
    /* Recurse through nested MGR and nested Krylov */
    MGR_args nested_mgr;
@@ -4744,13 +4839,12 @@ test_PreconKrylovReuse_converted_matrix_lifetime(void)
    HYPRE_IJVector b       = precon_test_ij_vector_constant(2, 1.0);
    HYPRE_IJVector x       = precon_test_ij_vector_constant(2, 0.0);
    void          *par[3] = {NULL}, *par_b = NULL, *par_x = NULL;
-   for (int i = 0; i < 3; i++)
-      ASSERT_EQ(HYPRE_IJMatrixGetObject(mats[i], &par[i]), 0);
+   for (int i = 0; i < 3; i++) ASSERT_EQ(HYPRE_IJMatrixGetObject(mats[i], &par[i]), 0);
    ASSERT_EQ(HYPRE_IJVectorGetObject(b, &par_b), 0);
    ASSERT_EQ(HYPRE_IJVectorGetObject(x, &par_x), 0);
    HYPRE_Solver  solver = (HYPRE_Solver)precon;
    HYPRE_Vector  vb = (HYPRE_Vector)par_b, vx = (HYPRE_Vector)par_x;
-   PreconCopies *c  = &precon->copies;
+   PreconCopies *c = &precon->copies;
 
    hypredrv_ErrorCodeResetAll();
    ASSERT_EQ(hypredrv_PreconKrylovSetup(solver, (HYPRE_Matrix)par[0], vb, vx), 0);
@@ -4771,15 +4865,14 @@ test_PreconKrylovReuse_converted_matrix_lifetime(void)
    /* Another matrix, then the setup one with new entries. */
    ASSERT_EQ(hypredrv_PreconKrylovReuse(solver, (HYPRE_Matrix)par[0], vb, vx), 0);
    ASSERT_EQ(hypredrv_PreconKrylovSolve(solver, (HYPRE_Matrix)par[0], vb, vx), 0);
-   hypre_CSRMatrix *diag     = hypre_ParCSRMatrixDiag((hypre_ParCSRMatrix *)par[1]);
+   hypre_CSRMatrix *diag        = hypre_ParCSRMatrixDiag((hypre_ParCSRMatrix *)par[1]);
    hypre_CSRMatrixData(diag)[0] = 7.0;
    ASSERT_EQ(hypredrv_PreconKrylovReuse(solver, (HYPRE_Matrix)par[1], vb, vx), 0);
    ASSERT_EQ(hypredrv_PreconKrylovSolve(solver, (HYPRE_Matrix)par[1], vb, vx), 0);
    ASSERT_NOT_NULL(c->apply_A);
    hypre_ParCSRMatrix *used = (hypre_ParCSRMatrix *)c->apply_A;
    ASSERT_EQ_DOUBLE(
-      (double)((float *)hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(used)))[0], 7.0,
-      1e-6);
+      (double)((float *)hypre_CSRMatrixData(hypre_ParCSRMatrixDiag(used)))[0], 7.0, 1e-6);
    ASSERT_NOT_NULL(hypre_ParCSRMatrixCommPkg(used));
 
    hypredrv_PreconDestroy(&precon, NULL, 0);

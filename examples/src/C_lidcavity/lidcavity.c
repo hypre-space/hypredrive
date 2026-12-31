@@ -19,6 +19,13 @@
 #include "../common/example_mpi.h"
 #include "HYPREDRV.h"
 #include "HYPREDRV_utils.h"
+#if defined(HYPRE_USING_GPU) &&                                          \
+   !(defined(HYPRE_RELEASE_NUMBER) &&                                    \
+     (HYPRE_RELEASE_NUMBER > 23200 ||                                    \
+      (HYPRE_RELEASE_NUMBER == 23200 && defined(HYPRE_DEVELOP_NUMBER) && \
+       HYPRE_DEVELOP_NUMBER >= 24)))
+#include "_hypre_parcsr_mv.h"
+#endif
 
 /* HYPREDRV_HYPRE_RELEASE_NUMBER is provided by the internal hypredrive headers
    only; examples see hypre's own HYPRE_RELEASE_NUMBER through HYPREDRV.h */
@@ -39,6 +46,8 @@
 #define HYPREDRV_IJ_MATRIX_INIT_HOST(mat) HYPRE_IJMatrixInitialize((mat))
 #define HYPREDRV_IJ_VECTOR_INIT_HOST(vec) HYPRE_IJVectorInitialize((vec))
 #endif
+
+#include "rt0_hdiv.h" /* RT0/H(div)+P0 third discretization (disc==2, dim==3) */
 
 /*==========================================================================
  *   2D Lid Driven Cavity (Q1-Q1 Stabilized) Example Driver
@@ -112,6 +121,27 @@ static const char *default_config = "solver:\n"
                                     "        fill_level: 0\n"
                                     "        droptol: 1e-2\n";
 
+static const char *default_config_3d = "solver:\n"
+                                       "  fgmres:\n"
+                                       "    krylov_dim: 100\n"
+                                       "    max_iter: 300\n"
+                                       "    print_level: 0\n"
+                                       "    relative_tol: 1.0e-6\n"
+                                       "preconditioner:\n"
+                                       "  amg:\n"
+                                       "    print_level: 0\n"
+                                       "    coarsening:\n"
+                                       "      strong_th: 0.6\n"
+                                       "      num_functions: 4\n"
+                                       "    smoother:\n"
+                                       "      type: ilu\n"
+                                       "      num_levels: 5\n"
+                                       "      num_sweeps: 1\n"
+                                       "      ilu:\n"
+                                       "        type: bj-ilut\n"
+                                       "        fill_level: 0\n"
+                                       "        droptol: 1e-2\n";
+
 /*--------------------------------------------------------------------------
  * Default linear solver configuration for the Q2-Q1 discretization:
  * two-level MGR with the velocities as F points and the pressure as C point
@@ -150,6 +180,78 @@ static const char *default_config_q2q1 = "solver:\n"
 #endif
    ;
 
+static const char *default_config_q2q1_3d = "solver:\n"
+                                            "  fgmres:\n"
+                                            "    krylov_dim: 100\n"
+                                            "    max_iter: 300\n"
+                                            "    print_level: 0\n"
+                                            "    relative_tol: 1.0e-6\n"
+                                            "preconditioner:\n"
+                                            "  mgr:\n"
+                                            "    max_iter: 1\n"
+                                            "    tolerance: 0.0\n"
+                                            "    print_level: 0\n"
+                                            "    level:\n"
+                                            "      0:\n"
+                                            "        f_dofs: [0, 1, 2]\n"
+                                            "        f_relaxation:\n"
+                                            "          amg:\n"
+                                            "            max_iter: 1\n"
+                                            "            tolerance: 0.0\n"
+#ifdef HYPRE_USING_GPU
+                                            "          reuse: always\n"
+#endif
+                                            "        g_relaxation: none\n"
+                                            "        restriction_type: injection\n"
+                                            "        prolongation_type: blk-absrowsum\n"
+                                            "        coarse_level_type: rap\n"
+                                            "    coarsest_level:\n"
+                                            "      amg:\n"
+                                            "        max_iter: 1\n"
+                                            "        tolerance: 0.0\n"
+#ifdef HYPRE_USING_GPU
+                                            "      reuse: always\n"
+#endif
+   ;
+
+/*--------------------------------------------------------------------------
+ * Default config for RT0/H(div)+P0: two-level MGR with the velocity faces as
+ * F points (native ADS relaxation) and the P0 pressure as C point (AL scaled-
+ * mass PCD Schur). dof labels: 0 = velocity (faces), 1 = pressure (cells).
+ *--------------------------------------------------------------------------*/
+static const char *default_config_rt0 = "linear_system:\n"
+                                        "  dof_labels:\n"
+                                        "    u: 0\n"
+                                        "    p: 1\n"
+                                        "solver:\n"
+                                        "  fgmres:\n"
+                                        "    max_iter: 300\n"
+                                        "    krylov_dim: 300\n"
+                                        "    print_level: 0\n"
+#ifdef HYPRE_SINGLE
+                                        "    relative_tol: 1.0e-5\n"
+#else
+                                        "    relative_tol: 1.0e-8\n"
+#endif
+                                        "preconditioner:\n"
+                                        "  mgr:\n"
+                                        "    tolerance: 0.0\n"
+                                        "    max_iter: 1\n"
+                                        "    level:\n"
+                                        "      0:\n"
+                                        "        f_dofs: [u]\n"
+                                        "        f_relaxation: ads\n"
+                                        "        g_relaxation: none\n"
+                                        "        restriction_type: injection\n"
+                                        "        prolongation_type: blk-absrowsum\n"
+                                        "        coarse_level_type: rap\n"
+                                        "    coarsest_level:\n"
+                                        "      pcd:\n"
+                                        "        apply_order: 0\n"
+                                        "        mass_inv_type: lumped\n"
+                                        "        amg:\n"
+                                        "          max_iter: 1\n";
+
 /*--------------------------------------------------------------------------
  * Problem parameters struct
  *--------------------------------------------------------------------------*/
@@ -158,21 +260,28 @@ typedef struct
    HYPRE_Int  visualize;         /* Visualize displacement in VTK format */
    HYPRE_Int  verbose;           /* Verbosity level bitset */
    HYPRE_Real final_time;        /* Final simulation time */
-   HYPRE_Int  N[2];              /* Grid dimensions (nodes) */
-   HYPRE_Int  P[2];              /* Processor grid dims */
-   HYPRE_Real L[2];              /* Physical dimensions (Lx, Ly) */
+   HYPRE_Int  nsteps;            /* Exact number of time steps (0 = use final_time) */
+   HYPRE_Int  dim;               /* Spatial dimension: 2 (default) or 3 */
+   HYPRE_Int  N[3];              /* Grid dimensions (nodes) */
+   HYPRE_Int  P[3];              /* Processor grid dims */
+   HYPRE_Real L[3];              /* Physical dimensions (Lx, Ly, Lz) */
    HYPRE_Int  max_rows_per_call; /* Max rows per IJ add/set call */
    HYPRE_Real Re;                /* Reynolds number */
    HYPRE_Real dt;                /* Time step */
    HYPRE_Real newton_tol;        /* Non-linear solver tolerance */
+   HYPRE_Int  linesearch;        /* Backtracking line search (Newton globalization) */
    HYPRE_Int  adaptive_dt;       /* Adaptive time stepping flag */
    HYPRE_Real
       max_cfl; /* Cap subsequent steps at CFL times the minimum grid spacing (0=off) */
-   HYPRE_Int regularize_bc; /* Use regularized lid BC (smooth corners) */
-   HYPRE_Int disc; /* Discretization: 0 = Q1-Q1 stabilized, 1 = Q2-Q1 (Taylor-Hood) */
-   char     *yaml_file;     /* YAML configuration file */
-   HYPRE_Int hypredrv_argc; /* Number of hypredrive override args (incl. -a) */
-   char    **hypredrv_argv; /* Hypredrive override args, starting at -a */
+   HYPRE_Int regularize_bc;  /* Use regularized lid BC (smooth corners) */
+   HYPRE_Int disc;           /* Discretization: 0=Q1-Q1 stabilized, 1=Q2-Q1 (Taylor-Hood),
+                              * 2=RT0/H(div)+P0 (3D only, ADS+AL) */
+   HYPRE_Int  use_pcd;       /* Build PCD pressure operators (Mp, Ap, Fp) */
+   HYPRE_Int  pcd_supg;      /* Add SUPG to Fp (-1: unless 2D Q2-Q1) */
+   HYPRE_Real al_gamma;      /* Augmented-Lagrangian grad-div coefficient (0=off) */
+   char      *yaml_file;     /* YAML configuration file */
+   HYPRE_Int  hypredrv_argc; /* Number of hypredrive override args (incl. -a) */
+   char     **hypredrv_argv; /* Hypredrive override args, starting at -a */
 } LidCavityParams;
 
 /*--------------------------------------------------------------------------
@@ -180,21 +289,24 @@ typedef struct
  *--------------------------------------------------------------------------*/
 typedef struct
 {
-   MPI_Comm      cart_comm;
-   HYPRE_Int     mypid;
-   HYPRE_Int     gdims[2];
-   HYPRE_Int     pdims[2];
-   HYPRE_Int     coords[2];
-   HYPRE_Int     nlocal[2];
-   HYPRE_Int     nbrs[8];
-   HYPRE_Real    h[3];       /* local length array */
+   MPI_Comm   cart_comm;
+   HYPRE_Int  mypid;
+   HYPRE_Int  dim; /* spatial dimension (2 or 3) */
+   HYPRE_Int  gdims[3];
+   HYPRE_Int  pdims[3];
+   HYPRE_Int  coords[3];
+   HYPRE_Int  nlocal[3];
+   HYPRE_Int  nbrs[8];
+   HYPRE_Real h[3];          /* h[0],h[1]=hx,hy; h[2]=min spacing (2D CFL).
+                              * 3D stores hz in hz3 and the CFL min in h[2]. */
+   HYPRE_Real    hz3;        /* z element size (3D only) */
    HYPRE_Int     local_size; /* local number of nodes */
    HYPRE_BigInt  ilower;     /* first local node gid (scalar) */
    HYPRE_BigInt  iupper;     /* last  local node gid (scalar) */
    HYPRE_BigInt  dof_ilower; /* first local row (in global numbering) */
    HYPRE_BigInt  dof_iupper; /* last  local row (in global numbering) */
-   HYPRE_BigInt *pstarts[2];
-   HYPRE_Real    gsizes[2];
+   HYPRE_BigInt *pstarts[3];
+   HYPRE_Real    gsizes[3];
 } DistMesh2D;
 
 /*--------------------------------------------------------------------------
@@ -218,10 +330,17 @@ static inline HYPRE_BigInt grid2idx(const HYPRE_BigInt gcoords[2],
 int PrintUsage(void);
 int CreateDistMesh2D(MPI_Comm, HYPRE_Real, HYPRE_Real, HYPRE_Int, HYPRE_Int, HYPRE_Int,
                      HYPRE_Int, DistMesh2D **);
+int CreateDistMesh3D(MPI_Comm, HYPRE_Real, HYPRE_Real, HYPRE_Real, HYPRE_Int, HYPRE_Int,
+                     HYPRE_Int, HYPRE_Int, HYPRE_Int, HYPRE_Int, DistMesh2D **);
+int BuildNewtonSystem3D(HYPREDRV_t, DistMesh2D *, LidCavityParams *, HYPRE_Real *,
+                        HYPRE_Real *, HYPRE_IJMatrix *, HYPRE_IJVector *, HYPRE_Real *);
+int BuildNewtonSystemQ2Q13D(HYPREDRV_t, DistMesh2D *, LidCavityParams *, HYPRE_Real *,
+                            HYPRE_Real *, HYPRE_IJMatrix *, HYPRE_IJVector *,
+                            HYPRE_Real *);
 int DestroyDistMesh2D(DistMesh2D **);
 int CreateGhostData(DistMesh2D *, GhostData **);
 int DestroyGhostData(GhostData **);
-int ExchangeVectorGhosts(DistMesh2D *, HYPRE_Real *, GhostData *);
+int ExchangeVectorGhosts(DistMesh2D *, const HYPRE_Real *, GhostData *);
 int ParseArguments(int, char **, LidCavityParams *, int, int);
 int BuildNewtonSystem(HYPREDRV_t, DistMesh2D *, LidCavityParams *, HYPRE_Real *,
                       HYPRE_Real *, HYPRE_IJMatrix *, HYPRE_IJVector *, HYPRE_Real *,
@@ -249,6 +368,10 @@ PrintUsage(void)
           "--solver:gmres:max_iter 100\n");
    printf(
       "                      (applies to -i file or built-in config; must come last)\n");
+   printf(
+      "  --dim <2|3>       : Default 2. In 3D supply three values for -n, -P and -L.\n");
+   printf("                      Nodal 3D runs require one rank. Use -disc rt0 for "
+          "parallel 3D.\n");
    printf("  -n <nx> <ny>      : Global grid dimensions in nodes (32 32)\n");
    printf("  -P <Px> <Py>      : Processor grid dimensions (1 1)\n");
    printf("  -L <Lx> <Ly>      : Physical dimensions (1 1)\n");
@@ -261,11 +384,23 @@ PrintUsage(void)
    printf("  -cfl <val>        : Cap subsequent steps at CFL times the minimum grid "
           "spacing (0=off)\n");
    printf("  -reg              : Use regularized lid BC (smooth corners)\n");
-   printf("  -disc <type>      : Discretization: q1q1 (stabilized, default) or\n");
-   printf("                      q2q1 (Taylor-Hood). With q2q1, -n gives the pressure\n");
+   printf("  -disc <type>      : Discretization: q1q1 (stabilized, default), q2q1\n");
+   printf("                      (Taylor-Hood) or rt0 (H(div) velocity, piecewise\n");
+   printf("                      constant pressure; needs --dim 3, does not support\n");
+   printf("                      -reg). With q2q1, -n gives the pressure\n");
    printf("                      grid; the velocity grid is (2*nx - 1) x (2*ny - 1),\n");
    printf("                      the pressure is not pinned, and its constant null\n");
    printf("                      space mode is projected out by hypredrive\n");
+   printf(
+      "  -al <gamma>       : Add grad-div stabilization and use scaled pressure mass\n");
+   printf("                      (gamma >= 0; 0 turns it off)\n");
+   printf("  -pcd              : Build PCD pressure operators (Mp, Ap, Fp) for\n");
+   printf("                         MGR's 'pcd' coarsest-level solver. Fp uses\n");
+   printf("                         SUPG (streamline diffusion) stabilization,\n");
+   printf("                         except with 2D q2q1\n");
+   printf("  -pcd-supg         : Like -pcd, with SUPG in Fp\n");
+   printf("  -pcd-galerkin     : Like -pcd, with plain Galerkin Fp (no SUPG)\n");
+   printf("  -ls               : Enable the Newton line search\n");
    printf("  -br <n>           : Batch rows for matrix assembly (128)\n");
    printf("  -vis <m>          : Q1-Q1 visualization mode bitset (0)\n");
    printf("                         Any nonzero value enables visualization\n");
@@ -292,7 +427,22 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
    params->visualize  = 0;
    params->verbose    = 3;
    params->final_time = 50;
-   for (int i = 0; i < 2; i++)
+   params->nsteps     = 0;
+   /* Pre-scan for --dim so -n/-P/-L know how many values to read. */
+   params->dim = 2;
+   for (int i = 1; i < argc; i++)
+   {
+      if (!strcmp(argv[i], "--dim") && i + 1 < argc)
+      {
+         params->dim = atoi(argv[i + 1]);
+      }
+   }
+   if (params->dim != 2 && params->dim != 3)
+   {
+      if (!myid) printf("Error: --dim must be 2 or 3\n");
+      return 1;
+   }
+   for (int i = 0; i < 3; i++)
    {
       params->N[i] = 32;
       params->P[i] = 1;
@@ -302,10 +452,14 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
    params->Re                = 100.0;
    params->dt                = 1.0;
    params->newton_tol        = 1.0e-6;
+   params->linesearch        = 0;
    params->adaptive_dt       = 0;
    params->max_cfl           = 0.0; /* 0 means no limit */
    params->regularize_bc     = 0;
    params->disc              = 0;
+   params->use_pcd           = 0;
+   params->pcd_supg          = 0;
+   params->al_gamma          = 0.0;
    params->yaml_file         = NULL;
    params->hypredrv_argc     = 0;
    params->hypredrv_argv     = NULL;
@@ -317,6 +471,15 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
          if (MissingValues(argc, argv, i, 1, myid)) return 1;
          params->yaml_file = argv[++i];
       }
+      else if (!strcmp(argv[i], "--dim"))
+      {
+         /* already parsed in the pre-scan; consume the value */
+         if (++i >= argc)
+         {
+            if (!myid) printf("Error: --dim requires a value\n");
+            return 1;
+         }
+      }
       else if (!strcmp(argv[i], "-a") || !strcmp(argv[i], "--args"))
       {
          params->hypredrv_argc = argc - i;
@@ -325,36 +488,36 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
       }
       else if (!strcmp(argv[i], "-n"))
       {
-         if (i + 2 >= argc)
+         if (i + params->dim >= argc)
          {
-            if (!myid) printf("Error: -n requires two values\n");
+            if (!myid) printf("Error: -n requires %d values\n", (int)params->dim);
             return 1;
          }
-         for (int j = 0; j < 2; j++)
+         for (int j = 0; j < params->dim; j++)
          {
             params->N[j] = atoi(argv[++i]);
          }
       }
       else if (!strcmp(argv[i], "-P"))
       {
-         if (i + 2 >= argc)
+         if (i + params->dim >= argc)
          {
-            if (!myid) printf("Error: -P requires two values\n");
+            if (!myid) printf("Error: -P requires %d values\n", (int)params->dim);
             return 1;
          }
-         for (int j = 0; j < 2; j++)
+         for (int j = 0; j < params->dim; j++)
          {
             params->P[j] = atoi(argv[++i]);
          }
       }
       else if (!strcmp(argv[i], "-L"))
       {
-         if (i + 2 >= argc)
+         if (i + params->dim >= argc)
          {
-            if (!myid) printf("Error: -L requires two values\n");
+            if (!myid) printf("Error: -L requires %d values\n", (int)params->dim);
             return 1;
          }
-         for (int j = 0; j < 2; j++)
+         for (int j = 0; j < params->dim; j++)
          {
             params->L[j] = atof(argv[++i]);
          }
@@ -393,10 +556,46 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
          {
             params->disc = 1;
          }
+         else if (!strcmp(argv[i], "rt0") || !strcmp(argv[i], "hdiv"))
+         {
+            params->disc = 2; /* RT0/H(div)+P0, 3D only (ADS+AL) */
+         }
          else
          {
             if (!myid) printf("Error: unknown discretization '%s'\n", argv[i]);
             return 1;
+         }
+      }
+      else if (!strcmp(argv[i], "-pcd") || !strcmp(argv[i], "--pcd"))
+      {
+         params->use_pcd  = 1;
+         params->pcd_supg = -1; /* resolved below: -disc may still follow */
+      }
+      else if (!strcmp(argv[i], "-pcd-supg") || !strcmp(argv[i], "--pcd-supg"))
+      {
+         params->use_pcd  = 1;
+         params->pcd_supg = 1;
+      }
+      else if (!strcmp(argv[i], "-pcd-galerkin") || !strcmp(argv[i], "--pcd-galerkin"))
+      {
+         params->use_pcd  = 1;
+         params->pcd_supg = 0;
+      }
+      else if (!strcmp(argv[i], "-al") || !strcmp(argv[i], "--augmented-lagrangian"))
+      {
+         /* Augmented Lagrangian: add grad-div momentum stabilization with
+          * coefficient gamma and use the scaled pressure-mass Schur solver. */
+         char *end = NULL;
+         if (++i < argc) params->al_gamma = strtod(argv[i], &end);
+         if (!end || end == argv[i] || *end != '\0' || !(params->al_gamma >= 0.0))
+         {
+            if (!myid) printf("Error: -al requires a value gamma >= 0\n");
+            return 1;
+         }
+         if (params->al_gamma > 0.0)
+         {
+            params->use_pcd  = 1;
+            params->pcd_supg = 0;
          }
       }
       else if (!strcmp(argv[i], "-br") || !strcmp(argv[i], "--batch-rows"))
@@ -409,10 +608,24 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
          if (MissingValues(argc, argv, i, 1, myid)) return 1;
          params->final_time = atof(argv[++i]);
       }
+      else if (!strcmp(argv[i], "-nsteps") || !strcmp(argv[i], "--num-steps"))
+      {
+         if (MissingValues(argc, argv, i, 1, myid)) return 1;
+         params->nsteps = atoi(argv[++i]);
+         if (params->nsteps < 1)
+         {
+            if (!myid) printf("Error: -nsteps requires a value >= 1\n");
+            return 1;
+         }
+      }
       else if (!strcmp(argv[i], "-ntol") || !strcmp(argv[i], "--newton-tol"))
       {
          if (MissingValues(argc, argv, i, 1, myid)) return 1;
          params->newton_tol = atof(argv[++i]);
+      }
+      else if (!strcmp(argv[i], "-ls") || !strcmp(argv[i], "--line-search"))
+      {
+         params->linesearch = 1;
       }
       else if (!strcmp(argv[i], "-vis") || !strcmp(argv[i], "--visualize"))
       {
@@ -444,13 +657,17 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
       }
    }
 
+   /* The Q2-Q1 momentum equations have no SUPG term. In 2D, Fp takes fewer linear
+    * iterations without it too; coarse 3D grids still do better with it. */
+   if (params->pcd_supg < 0) params->pcd_supg = (params->disc != 1 || params->dim == 3);
+
    /* Checks */
    if (params->max_rows_per_call < 1 || !(params->dt > 0.0) || !(params->Re > 0.0))
    {
       if (!myid) printf("Error: require -br >= 1, -dt > 0 and -Re > 0\n");
       return 1;
    }
-   for (int d = 0; d < 2; d++)
+   for (int d = 0; d < params->dim; d++)
    {
       if (params->P[d] < 1 || params->N[d] < 2 || !(params->L[d] > 0.0))
       {
@@ -461,7 +678,7 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
       }
    }
 
-   if (!GridMatchesCommSize(params->P, 2, num_procs))
+   if (!GridMatchesCommSize(params->P, (int)params->dim, num_procs))
    {
       if (!myid)
          printf("Error: processor grid must match the number of MPI ranks (%d)\n",
@@ -469,9 +686,9 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
       return 1;
    }
 
-   for (int d = 0; d < 2; d++)
+   for (int d = 0; d < params->dim; d++)
    {
-      char *name[] = {"First", "Second"};
+      char *name[] = {"First", "Second", "Third"};
       if (params->P[d] > params->N[d])
       {
          if (!myid)
@@ -480,6 +697,47 @@ ParseArguments(int argc, char *argv[], LidCavityParams *params, int myid, int nu
                    "number of ranks (P = %lld)\n",
                    name[d], (long long)params->N[d], (long long)params->P[d]);
          }
+         return 1;
+      }
+   }
+
+   /* 3D nodal (Q1-Q1 / Q2-Q1): serial only (parallel ghost exchange not implemented).
+    * RT0 (disc==2) has its own MPI-decomposed mesh and runs in parallel. */
+   if (params->dim == 3 && params->disc != 2 && num_procs != 1)
+   {
+      if (!myid)
+         printf("Error: --dim 3 nodal paths support serial runs only (np == 1); "
+                "use -disc rt0 for parallel 3D\n");
+      return 1;
+   }
+
+   /* RT0/H(div) discretization is 3D-only (native ADS is 3D). */
+   if (params->disc == 2 && params->dim != 3)
+   {
+      if (!myid) printf("Error: -disc rt0 requires --dim 3\n");
+      return 1;
+   }
+   if (params->disc == 2 && params->regularize_bc)
+   {
+      if (!myid) printf("Error: -reg is not supported with -disc rt0\n");
+      return 1;
+   }
+
+   /* RT0 unknowns live on cells and faces. The last block of a direction has a
+    * single node, hence no cells, when N / P == 1; two such directions leave a
+    * rank without any unknown, which the solver setup does not support. */
+   if (params->disc == 2)
+   {
+      int num_thin = 0;
+      for (int d = 0; d < 3; d++)
+      {
+         num_thin += (params->P[d] > 1 && params->N[d] / params->P[d] == 1);
+      }
+      if (num_thin > 1)
+      {
+         if (!myid)
+            printf(
+               "Error: -disc rt0 needs N >= 2 P in all but one partitioned direction\n");
          return 1;
       }
    }
@@ -547,7 +805,7 @@ CreateDistMesh2D(MPI_Comm comm, HYPRE_Real Lx, HYPRE_Real Ly, HYPRE_Int Nx, HYPR
       mesh->pstarts[i] = calloc((size_t)(mesh->pdims[i] + 1), sizeof(HYPRE_BigInt));
       for (int j = 0; j < mesh->pdims[i] + 1; j++)
       {
-         mesh->pstarts[i][j] = (HYPRE_BigInt)(size * j + (j < rest ? j : rest));
+         mesh->pstarts[i][j] = (HYPRE_BigInt)(size * j + ((j < rest) ? j : rest));
       }
       mesh->nlocal[i] = (HYPRE_Int)(mesh->pstarts[i][mesh->coords[i] + 1] -
                                     mesh->pstarts[i][mesh->coords[i]]);
@@ -598,6 +856,81 @@ CreateDistMesh2D(MPI_Comm comm, HYPRE_Real Lx, HYPRE_Real Ly, HYPRE_Int Nx, HYPR
 }
 
 /*--------------------------------------------------------------------------
+ * Serial 3D structured mesh (single block, np == 1).
+ *
+ * The nodal 3D Navier-Stokes path is serial-only, which lets us skip 3D
+ * parallel ghost exchange (26 neighbors). Node (i,j,k) has global linear index
+ * (k*Ny + j)*Nx + i; DOFs per node are 4 (vx,vy,vz,p) for Q1-Q1.
+ *--------------------------------------------------------------------------*/
+static inline HYPRE_BigInt
+grid2idx3d(HYPRE_BigInt i, HYPRE_BigInt j, HYPRE_BigInt k, HYPRE_Int Nx, HYPRE_Int Ny)
+{
+   return (k * (HYPRE_BigInt)Ny + j) * (HYPRE_BigInt)Nx + i;
+}
+
+int
+CreateDistMesh3D(MPI_Comm comm, HYPRE_Real Lx, HYPRE_Real Ly, HYPRE_Real Lz, HYPRE_Int Nx,
+                 HYPRE_Int Ny, HYPRE_Int Nz, HYPRE_Int Px, HYPRE_Int Py, HYPRE_Int Pz,
+                 DistMesh2D **mesh_ptr)
+{
+   DistMesh2D *mesh = (DistMesh2D *)malloc(sizeof(DistMesh2D));
+   int         nprocs, myid;
+
+   MPI_Comm_size(comm, &nprocs);
+   MPI_Comm_rank(comm, &myid);
+   (void)Px;
+   (void)Py;
+   (void)Pz;
+   (void)nprocs;
+   (void)myid;
+   /* Nodal 3D is serial-only (gated in ParseArguments). The RT0 path may run with
+    * np>1: this DistMesh3D then only carries gdims/h/comm — the RT0 discretization
+    * builds its own MPI-decomposed mesh and overrides dof_ilower/iupper. So we build
+    * a global-view single-block carrier on every rank regardless of nprocs. */
+   mesh->dim       = 3;
+   mesh->gdims[0]  = Nx;
+   mesh->gdims[1]  = Ny;
+   mesh->gdims[2]  = Nz;
+   mesh->pdims[0]  = 1;
+   mesh->pdims[1]  = 1;
+   mesh->pdims[2]  = 1;
+   mesh->coords[0] = 0;
+   mesh->coords[1] = 0;
+   mesh->coords[2] = 0;
+   mesh->mypid     = 0;
+
+   mesh->h[0] = Lx / (Nx - 1);
+   mesh->h[1] = Ly / (Ny - 1);
+   mesh->hz3  = Lz / (Nz - 1);
+   /* h[2] = min spacing over all 3 dirs, used for the CFL-based dt */
+   mesh->h[2] = mesh->h[0];
+   if (mesh->h[1] < mesh->h[2]) mesh->h[2] = mesh->h[1];
+   if (mesh->hz3 < mesh->h[2]) mesh->h[2] = mesh->hz3;
+
+   for (int i = 0; i < 3; i++)
+   {
+      mesh->pstarts[i]    = calloc(2, sizeof(HYPRE_BigInt));
+      mesh->pstarts[i][0] = 0;
+      mesh->pstarts[i][1] = mesh->gdims[i];
+      mesh->nlocal[i]     = mesh->gdims[i];
+      mesh->gsizes[i]     = 1.0 / (mesh->gdims[i] - 1);
+   }
+
+   MPI_Comm_dup(comm, &mesh->cart_comm); /* duplicate so it can be freed on destroy */
+   mesh->ilower     = 0;
+   mesh->local_size = (HYPRE_Int)((HYPRE_BigInt)Nx * Ny * Nz);
+   mesh->iupper     = mesh->ilower + mesh->local_size - 1;
+   /* Q1-Q1: 4 DOFs/node in 3D (vx, vy, vz, p) */
+   mesh->dof_ilower = mesh->ilower * 4;
+   mesh->dof_iupper = mesh->iupper * 4 + 3;
+
+   for (int i = 0; i < 8; i++) mesh->nbrs[i] = MPI_PROC_NULL;
+
+   *mesh_ptr = mesh;
+   return 0;
+}
+
+/*--------------------------------------------------------------------------
  * Ghost Data struct and functions
  *--------------------------------------------------------------------------*/
 
@@ -638,7 +971,7 @@ DestroyGhostData(GhostData **ghost_ptr)
 }
 
 int
-ExchangeVectorGhosts(DistMesh2D *mesh, HYPRE_Real *vec, GhostData *g)
+ExchangeVectorGhosts(DistMesh2D *mesh, const HYPRE_Real *vec, GhostData *g)
 {
    size_t nx    = (size_t)mesh->nlocal[0];
    size_t right = nx - 1, top = ((size_t)mesh->nlocal[1] - 1) * nx;
@@ -677,7 +1010,8 @@ DestroyDistMesh2D(DistMesh2D **mesh_ptr)
    if (!mesh) return 0;
 
    MPI_Comm_free(&(mesh->cart_comm));
-   for (int i = 0; i < 2; i++) free(mesh->pstarts[i]);
+   int ndim = (mesh->dim == 3) ? 3 : 2;
+   for (int i = 0; i < ndim; i++) free(mesh->pstarts[i]);
    free(mesh);
    *mesh_ptr = NULL;
    return 0;
@@ -703,6 +1037,35 @@ q1_shape_ref_2d(const HYPRE_Real xi, const HYPRE_Real eta, HYPRE_Real N[4],
       N[a]          = 0.25 * f1 * f2;
       dN_dxi[a]     = 0.25 * sx * f2;
       dN_deta[a]    = 0.25 * sy * f1;
+   }
+}
+
+/*--------------------------------------------------------------------------
+ * 3D Q1 shape functions (8-node trilinear hexahedron)
+ *
+ * Local node ordering follows VTK/exodus hex convention: bottom face z=-1
+ * (CCW) then top face z=+1 (CCW). N_a = 1/8 (1+sx*xi)(1+sy*eta)(1+sz*zeta).
+ *--------------------------------------------------------------------------*/
+static const int hex_sgn[8][3] = {{-1, -1, -1}, {+1, -1, -1}, {+1, +1, -1}, {-1, +1, -1},
+                                  {-1, -1, +1}, {+1, -1, +1}, {+1, +1, +1}, {-1, +1, +1}};
+
+static void
+q1_shape_ref_3d(const HYPRE_Real xi, const HYPRE_Real eta, const HYPRE_Real zeta,
+                HYPRE_Real N[8], HYPRE_Real dN_dxi[8], HYPRE_Real dN_deta[8],
+                HYPRE_Real dN_dzeta[8])
+{
+   for (int a = 0; a < 8; a++)
+   {
+      HYPRE_Real sx = hex_sgn[a][0];
+      HYPRE_Real sy = hex_sgn[a][1];
+      HYPRE_Real sz = hex_sgn[a][2];
+      HYPRE_Real f1 = (1.0 + sx * xi);
+      HYPRE_Real f2 = (1.0 + sy * eta);
+      HYPRE_Real f3 = (1.0 + sz * zeta);
+      N[a]          = 0.125 * f1 * f2 * f3;
+      dN_dxi[a]     = 0.125 * sx * f2 * f3;
+      dN_deta[a]    = 0.125 * sy * f1 * f3;
+      dN_dzeta[a]   = 0.125 * sz * f1 * f2;
    }
 }
 
@@ -973,6 +1336,32 @@ q2_shape_1d(const HYPRE_Real xi, HYPRE_Real L[3], HYPRE_Real dL[3])
 }
 
 /*--------------------------------------------------------------------------
+ * 3D Q2 shape functions (27-node triquadratic hex), tensor product of the 1D
+ * quadratics. Local node a = k*9 + j*3 + i with (i,j,k) in {0,1,2} mapping to
+ * reference positions {-1,0,1}; an element at pressure cell (gx,gy,gz) thus
+ * uses velocity nodes (2gx+i, 2gy+j, 2gz+k) on the (2N-1)^3 velocity grid.
+ *--------------------------------------------------------------------------*/
+static void
+q2_shape_ref_3d(HYPRE_Real xi, HYPRE_Real eta, HYPRE_Real zeta, HYPRE_Real N[27],
+                HYPRE_Real dNx[27], HYPRE_Real dNy[27], HYPRE_Real dNz[27])
+{
+   HYPRE_Real Lx[3], dLx[3], Ly[3], dLy[3], Lz[3], dLz[3];
+   q2_shape_1d(xi, Lx, dLx);
+   q2_shape_1d(eta, Ly, dLy);
+   q2_shape_1d(zeta, Lz, dLz);
+   for (int k = 0; k < 3; k++)
+      for (int j = 0; j < 3; j++)
+         for (int i = 0; i < 3; i++)
+         {
+            int a  = k * 9 + j * 3 + i;
+            N[a]   = Lx[i] * Ly[j] * Lz[k];
+            dNx[a] = dLx[i] * Ly[j] * Lz[k];
+            dNy[a] = Lx[i] * dLy[j] * Lz[k];
+            dNz[a] = Lx[i] * Ly[j] * dLz[k];
+         }
+}
+
+/*--------------------------------------------------------------------------
  * Lid velocity at x in [0, 1]: 1, or with -reg the profile [1 - (2x-1)^16]^2,
  * which is 1 mid-lid and vanishes smoothly at the corners.
  *--------------------------------------------------------------------------*/
@@ -1029,7 +1418,7 @@ NewtonSystemFinish(HYPREDRV_t hypredrv, HYPRE_IJMatrix A, HYPRE_IJVector b,
  * over the velocity nodes, followed by the pressure block. The discrete
  * inf-sup stability of the Q2-Q1 pair makes stabilization unnecessary, and
  * the pressure is NOT pinned: its constant null space mode is projected out
- * by hypredrive via HYPREDRV_LinearSystemSetNullSpace().
+ * by hypredrive via HYPREDRV_LinearSystemSetAuxVectorFromArray("nullspace", ...).
  *--------------------------------------------------------------------------*/
 static const HYPRE_Real gauss3_x[3] = {-0.7745966692414834, 0.0, 0.7745966692414834};
 static const HYPRE_Real gauss3_w[3] = {5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0};
@@ -1200,6 +1589,23 @@ BuildNewtonSystemQ2Q1(HYPREDRV_t hypredrv, DistMesh2D *mesh, Q2Q1Ctx *ctx,
                         w * (N2[b_idx] * dv_dx_k) * N2[a];
                      K_elem[2 * a + 1][2 * b_idx + 1] +=
                         w * (N2[b_idx] * dv_dy_k) * N2[a];
+
+                     /* Augmented-Lagrangian grad-div term gamma (div u, div v).
+                      * On the inf-sup-stable Q2-Q1 pair (no pressure
+                      * stabilization) this gives the clean augmented saddle
+                      * point whose Schur complement is ~ (nu+gamma)^-1 Mp. */
+                     if (params->al_gamma > 0.0)
+                     {
+                        const HYPRE_Real g = params->al_gamma;
+                        K_elem[2 * a + 0][2 * b_idx + 0] +=
+                           w * g * dN2_dx[a] * dN2_dx[b_idx];
+                        K_elem[2 * a + 0][2 * b_idx + 1] +=
+                           w * g * dN2_dx[a] * dN2_dy[b_idx];
+                        K_elem[2 * a + 1][2 * b_idx + 0] +=
+                           w * g * dN2_dy[a] * dN2_dx[b_idx];
+                        K_elem[2 * a + 1][2 * b_idx + 1] +=
+                           w * g * dN2_dy[a] * dN2_dy[b_idx];
+                     }
                   }
 
                   /* Pressure-velocity coupling (from -p div v and q div u) */
@@ -1222,6 +1628,14 @@ BuildNewtonSystemQ2Q1(HYPREDRV_t hypredrv, DistMesh2D *mesh, Q2Q1Ctx *ctx,
                      (N2[a] * (v_k - v_n) / params->dt +
                       N2[a] * (u_k * dv_dx_k + v_k * dv_dy_k) +
                       nu * (dN2_dx[a] * dv_dx_k + dN2_dy[a] * dv_dy_k) - dN2_dy[a] * p_k);
+
+                  /* Augmented-Lagrangian grad-div residual gamma (div u, div v) */
+                  if (params->al_gamma > 0.0)
+                  {
+                     const HYPRE_Real divu = du_dx_k + dv_dy_k;
+                     R_elem[2 * a + 0] += w * params->al_gamma * divu * dN2_dx[a];
+                     R_elem[2 * a + 1] += w * params->al_gamma * divu * dN2_dy[a];
+                  }
                }
                /* Galerkin residual: continuity */
                for (int pa = 0; pa < 4; pa++)
@@ -1397,16 +1811,24 @@ typedef struct
 {
    LidCavityParams *params;
    DistMesh2D      *mesh;
-   GhostData       *g_u_k;     /* Q1-Q1: ghost data for the current iterate */
-   GhostData       *g_u_n;     /* Q1-Q1: ghost data for the previous time step */
-   Q2Q1Ctx         *q2q1;      /* Q2-Q1: staggered grid context */
-   int             *dofmap;    /* Q2-Q1: dof type labels (u = 0, v = 1, p = 2) */
-   HYPRE_Complex   *nullspace; /* Q2-Q1: constant pressure null space mode */
+   GhostData       *g_u_k;        /* Q1-Q1: ghost data for the current iterate */
+   GhostData       *g_u_n;        /* Q1-Q1: ghost data for the previous time step */
+   Q2Q1Ctx         *q2q1;         /* Q2-Q1: staggered grid context */
+   int             *dofmap;       /* Q2-Q1 / RT0: dof type labels */
+   HYPRE_Complex   *nullspace;    /* Q2-Q1: constant pressure null space mode */
+   RT0Mesh         *rt0;          /* RT0/H(div): MPI-decomposed mesh (disc==2) */
+   HYPRE_IJMatrix   rt0_G;        /* RT0: discrete gradient (ADS) */
+   HYPRE_IJMatrix   rt0_C;        /* RT0: discrete curl (ADS) */
+   HYPRE_IJVector   rt0_coord[3]; /* RT0: node coordinates (ADS) */
+   HYPRE_IJMatrix   rt0_Mp;       /* RT0: P0 pressure mass (PCD Schur) */
+   HYPRE_IJMatrix   rt0_Fp;       /* RT0: (nu+gamma) Mp (PCD Schur) */
 } Discretization;
 
 static const char *
 DiscretizationDefaultConfig(const LidCavityParams *params)
 {
+   if (params->disc == 2) return default_config_rt0;
+   if (params->dim == 3) return params->disc ? default_config_q2q1_3d : default_config_3d;
    return params->disc ? default_config_q2q1 : default_config;
 }
 
@@ -1417,6 +1839,58 @@ DiscretizationCreate(LidCavityParams *params, DistMesh2D *mesh, Discretization *
 
    disc->params = params;
    disc->mesh   = mesh;
+   if (params->dim == 3)
+   {
+      if (params->disc == 2)
+      {
+         /* 3D RT0/H(div)+P0 (parallel): build the MPI-decomposed face/cell mesh,
+          * span the dofs over the per-rank [faces | cells] block, and build the ADS
+          * aux operators + PCD Schur once. */
+         HYPRE_Real hh[3] = {mesh->h[0], mesh->h[1], mesh->hz3};
+         rt0_mesh_create(MPI_COMM_WORLD, mesh->gdims, params->P, hh, &disc->rt0);
+         mesh->dof_ilower = disc->rt0->dof_ilower;
+         mesh->dof_iupper = disc->rt0->dof_iupper;
+         BuildRT0AuxOps(disc->rt0, &disc->rt0_G, &disc->rt0_C, disc->rt0_coord);
+         BuildRT0PCD(disc->rt0, 1.0 / params->Re, params->al_gamma, &disc->rt0_Mp,
+                     &disc->rt0_Fp);
+         HYPRE_Int nloc = disc->rt0->num_faces_local + disc->rt0->num_cells_local;
+         disc->dofmap   = (int *)malloc((size_t)nloc * sizeof(int));
+         for (HYPRE_Int i = 0; i < disc->rt0->num_faces_local; i++)
+            disc->dofmap[i] = 0; /* velocity faces */
+         for (HYPRE_Int i = disc->rt0->num_faces_local; i < nloc; i++)
+            disc->dofmap[i] = 1; /* pressure cells */
+         *disc_ptr = disc;
+         return 0;
+      }
+      if (params->disc)
+      {
+         /* Serial 3D Q2-Q1: override dof bounds to 3*Nvel + Npre and build the
+          * dofmap (vx,vy,vz over velocity nodes; p over pressure nodes) and the
+          * constant-pressure null space (pressure is not pinned). */
+         HYPRE_Int    Nx = mesh->gdims[0], Ny = mesh->gdims[1], Nz = mesh->gdims[2];
+         HYPRE_BigInt Nvel  = (HYPRE_BigInt)(2 * Nx - 1) * (2 * Ny - 1) * (2 * Nz - 1);
+         HYPRE_BigInt Npre  = (HYPRE_BigInt)Nx * Ny * Nz;
+         HYPRE_BigInt ndofs = 3 * Nvel + Npre;
+         mesh->dof_ilower   = 0;
+         mesh->dof_iupper   = ndofs - 1;
+         disc->dofmap       = (int *)malloc((size_t)ndofs * sizeof(int));
+         disc->nullspace = (HYPRE_Complex *)calloc((size_t)ndofs, sizeof(HYPRE_Complex));
+         for (HYPRE_BigInt vi = 0; vi < Nvel; vi++)
+         {
+            disc->dofmap[3 * vi + 0] = 0;
+            disc->dofmap[3 * vi + 1] = 1;
+            disc->dofmap[3 * vi + 2] = 2;
+         }
+         for (HYPRE_BigInt pi = 0; pi < Npre; pi++)
+         {
+            disc->dofmap[3 * Nvel + pi]    = 3;
+            disc->nullspace[3 * Nvel + pi] = 1.0;
+         }
+      }
+      /* else serial 3D Q1-Q1: dof bounds already set by CreateDistMesh3D. */
+      *disc_ptr = disc;
+      return 0;
+   }
    if (params->disc)
    {
       if (CreateQ2Q1Ctx(mesh, params, &disc->q2q1))
@@ -1459,6 +1933,14 @@ DiscretizationDestroy(Discretization **disc_ptr)
    DestroyGhostData(&disc->g_u_k);
    DestroyGhostData(&disc->g_u_n);
    DestroyQ2Q1Ctx(&disc->q2q1);
+   if (disc->rt0_G) HYPRE_IJMatrixDestroy(disc->rt0_G);
+   if (disc->rt0_C) HYPRE_IJMatrixDestroy(disc->rt0_C);
+   if (disc->rt0_coord[0]) HYPRE_IJVectorDestroy(disc->rt0_coord[0]);
+   if (disc->rt0_coord[1]) HYPRE_IJVectorDestroy(disc->rt0_coord[1]);
+   if (disc->rt0_coord[2]) HYPRE_IJVectorDestroy(disc->rt0_coord[2]);
+   if (disc->rt0_Mp) HYPRE_IJMatrixDestroy(disc->rt0_Mp);
+   if (disc->rt0_Fp) HYPRE_IJMatrixDestroy(disc->rt0_Fp);
+   if (disc->rt0) rt0_mesh_destroy(&disc->rt0);
    free(disc->dofmap);
    free(disc->nullspace);
    free(disc);
@@ -1470,6 +1952,12 @@ DiscretizationDestroy(Discretization **disc_ptr)
 static int
 DiscretizationExchangeGhosts(Discretization *disc, HYPRE_Real *u, int which)
 {
+   if (disc->params->dim == 3)
+   {
+      (void)u;
+      (void)which; /* serial 3D: no ghost exchange */
+      return 0;
+   }
    if (disc->params->disc)
    {
       Q2Q1Ctx *ctx = disc->q2q1;
@@ -1492,6 +1980,27 @@ DiscretizationBuildNewtonSystem(Discretization *disc, HYPREDRV_t hypredrv,
                                 HYPRE_Real *u_old, HYPRE_Real *u_now, HYPRE_IJMatrix *A,
                                 HYPRE_IJVector *b, HYPRE_Real *res_norm)
 {
+   if (disc->params->dim == 3)
+   {
+      if (disc->params->disc == 2)
+      {
+         /* RT0 Oseen/Picard: nu=1/Re viscous, gamma=AL grad-div, dtinv=1/dt mass,
+          * convection frozen at u_now; returns the correction residual + ||R||. */
+         HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateBegin(hypredrv, "system", -1));
+         int ierr = BuildRT0System(disc->rt0, 1.0 / disc->params->Re, 1.0,
+                                   disc->params->al_gamma, 1.0 / disc->params->dt,
+                                   disc->params->Re, u_now, u_old, A, b, res_norm);
+         HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateEnd(hypredrv, "system", -1));
+         return ierr;
+      }
+      if (disc->params->disc)
+      {
+         return BuildNewtonSystemQ2Q13D(hypredrv, disc->mesh, disc->params, u_old, u_now,
+                                        A, b, res_norm);
+      }
+      return BuildNewtonSystem3D(hypredrv, disc->mesh, disc->params, u_old, u_now, A, b,
+                                 res_norm);
+   }
    if (disc->params->disc)
    {
       return BuildNewtonSystemQ2Q1(hypredrv, disc->mesh, disc->q2q1, disc->params, u_old,
@@ -1505,7 +2014,31 @@ DiscretizationBuildNewtonSystem(Discretization *disc, HYPREDRV_t hypredrv,
 static int
 DiscretizationSetDofData(Discretization *disc, HYPREDRV_t hypredrv)
 {
-   if (disc->params->disc)
+   if (disc->params->dim == 3 && disc->params->disc == 2)
+   {
+      /* 3D RT0: LOCAL block dofmap [faces=0 | cells=1] of size local ndof */
+      HYPRE_Int nloc = disc->rt0->num_faces_local + disc->rt0->num_cells_local;
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetDofmap(hypredrv, nloc, disc->dofmap));
+      return 0;
+   }
+   if (disc->params->dim == 3 && disc->params->disc)
+   {
+      /* Serial 3D Q2-Q1: explicit dofmap (vx,vy,vz over velocity nodes, p over
+       * pressure nodes) built in DiscretizationCreate */
+      HYPRE_Int Nx = disc->mesh->gdims[0], Ny = disc->mesh->gdims[1],
+                Nz       = disc->mesh->gdims[2];
+      HYPRE_BigInt Nvel  = (HYPRE_BigInt)(2 * Nx - 1) * (2 * Ny - 1) * (2 * Nz - 1);
+      HYPRE_BigInt ndofs = 3 * Nvel + (HYPRE_BigInt)Nx * Ny * Nz;
+      HYPREDRV_SAFE_CALL(
+         HYPREDRV_LinearSystemSetDofmap(hypredrv, (int)ndofs, disc->dofmap));
+   }
+   else if (disc->params->dim == 3)
+   {
+      /* Serial 3D Q1-Q1: 4 interleaved dofs/node (vx, vy, vz, p) */
+      HYPREDRV_SAFE_CALL(
+         HYPREDRV_LinearSystemSetInterleavedDofmap(hypredrv, disc->mesh->local_size, 4));
+   }
+   else if (disc->params->disc)
    {
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetDofmap(
          hypredrv, (int)(2 * disc->q2q1->Wv + disc->q2q1->Wp), disc->dofmap));
@@ -1524,10 +2057,20 @@ DiscretizationSetDofData(Discretization *disc, HYPREDRV_t hypredrv)
 static int
 DiscretizationSetNullSpace(Discretization *disc, HYPREDRV_t hypredrv)
 {
-   if (disc->params->disc)
+   if (disc->params->dim == 3 && disc->params->disc == 1)
    {
-      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetNullSpace(
-         hypredrv, (int)(2 * disc->q2q1->Wv + disc->q2q1->Wp), 1, disc->nullspace));
+      HYPRE_Int Nx = disc->mesh->gdims[0], Ny = disc->mesh->gdims[1],
+                Nz       = disc->mesh->gdims[2];
+      HYPRE_BigInt Nvel  = (HYPRE_BigInt)(2 * Nx - 1) * (2 * Ny - 1) * (2 * Nz - 1);
+      HYPRE_BigInt ndofs = 3 * Nvel + (HYPRE_BigInt)Nx * Ny * Nz;
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+         hypredrv, HYPREDRV_AUX_VEC_NULLSPACE, (int)ndofs, 1, disc->nullspace));
+   }
+   else if (disc->params->disc == 1)
+   {
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+         hypredrv, HYPREDRV_AUX_VEC_NULLSPACE, (int)(2 * disc->q2q1->Wv + disc->q2q1->Wp),
+         1, disc->nullspace));
    }
    return 0;
 }
@@ -1537,6 +2080,84 @@ static void
 DiscretizationComputeNorms(Discretization *disc, HYPRE_IJVector b, double *norm_u,
                            double *norm_v, double *norm_p)
 {
+#if defined(HYPRE_USING_GPU)
+   /* IJVectorGetValues expects its output in the vector's memory space.
+    * The host norm calculation is the last use of this right-hand side. */
+#if defined(HYPRE_RELEASE_NUMBER) &&                                   \
+   (HYPRE_RELEASE_NUMBER > 23200 ||                                    \
+    (HYPRE_RELEASE_NUMBER == 23200 && defined(HYPRE_DEVELOP_NUMBER) && \
+     HYPRE_DEVELOP_NUMBER >= 24))
+   HYPRE_IJVectorMigrate(b, HYPRE_MEMORY_HOST);
+#else
+   void *b_obj = NULL;
+   HYPRE_IJVectorGetObject(b, &b_obj);
+   if (b_obj) hypre_ParVectorMigrate((hypre_ParVector *)b_obj, HYPRE_MEMORY_HOST);
+#endif
+#endif
+   if (disc->params->dim == 3 && disc->params->disc == 2)
+   {
+      /* RT0: split the residual into face (velocity) and cell (pressure) norms,
+       * using the LOCAL values classified by the local dofmap, then reduce. */
+      HYPRE_Int      nloc = disc->rt0->num_faces_local + disc->rt0->num_cells_local;
+      HYPRE_Complex *val  = (HYPRE_Complex *)malloc((size_t)nloc * sizeof(HYPRE_Complex));
+      HYPRE_IJVectorGetValues(b, nloc, NULL, val);
+      double sf = 0, sp = 0, gf = 0, gp = 0;
+      for (HYPRE_Int i = 0; i < nloc; i++)
+      {
+         if (disc->dofmap[i] == 0) sf += val[i] * val[i];
+         else sp += val[i] * val[i];
+      }
+      free(val);
+      MPI_Allreduce(&sf, &gf, 1, MPI_DOUBLE, MPI_SUM, disc->rt0->cart_comm);
+      MPI_Allreduce(&sp, &gp, 1, MPI_DOUBLE, MPI_SUM, disc->rt0->cart_comm);
+      *norm_u = sqrt(gf);
+      *norm_v = 0.0;
+      *norm_p = sqrt(gp);
+      return;
+   }
+   if (disc->params->dim == 3 && disc->params->disc)
+   {
+      /* Serial 3D Q2-Q1: vel (vx,vy,vz) interleaved over Nvel nodes, then Npre p */
+      HYPRE_Int Nx = disc->mesh->gdims[0], Ny = disc->mesh->gdims[1],
+                Nz         = disc->mesh->gdims[2];
+      HYPRE_BigInt   Nvel  = (HYPRE_BigInt)(2 * Nx - 1) * (2 * Ny - 1) * (2 * Nz - 1);
+      HYPRE_BigInt   Npre  = (HYPRE_BigInt)Nx * Ny * Nz;
+      HYPRE_BigInt   ndofs = 3 * Nvel + Npre;
+      HYPRE_Complex *val = (HYPRE_Complex *)malloc((size_t)ndofs * sizeof(HYPRE_Complex));
+      HYPRE_IJVectorGetValues(b, (HYPRE_Int)ndofs, NULL, val);
+      double su = 0, sv = 0, sp = 0;
+      for (HYPRE_BigInt i = 0; i < Nvel; i++)
+      {
+         su += val[3 * i + 0] * val[3 * i + 0];
+         sv += val[3 * i + 1] * val[3 * i + 1];
+      }
+      for (HYPRE_BigInt i = 0; i < Npre; i++) sp += val[3 * Nvel + i] * val[3 * Nvel + i];
+      free(val);
+      *norm_u = sqrt(su);
+      *norm_v = sqrt(sv);
+      *norm_p = sqrt(sp);
+      return;
+   }
+   if (disc->params->dim == 3)
+   {
+      /* Serial 3D Q1-Q1: 4 dofs/node (vx,vy,vz,p); report L2(vx), L2(vy), L2(p) */
+      HYPRE_Int      n = disc->mesh->local_size;
+      HYPRE_Complex *val =
+         (HYPRE_Complex *)malloc((size_t)(4 * n) * sizeof(HYPRE_Complex));
+      HYPRE_IJVectorGetValues(b, 4 * n, NULL, val);
+      double su = 0, sv = 0, sp = 0;
+      for (HYPRE_Int i = 0; i < n; i++)
+      {
+         su += val[4 * i + 0] * val[4 * i + 0];
+         sv += val[4 * i + 1] * val[4 * i + 1];
+         sp += val[4 * i + 3] * val[4 * i + 3];
+      }
+      free(val);
+      *norm_u = sqrt(su);
+      *norm_v = sqrt(sv);
+      *norm_p = sqrt(sp);
+      return;
+   }
    if (disc->params->disc)
    {
       ComputeComponentNormsQ2Q1(b, disc->q2q1, norm_u, norm_v, norm_p);
@@ -1557,6 +2178,35 @@ DiscretizationKineticEnergy(Discretization *disc, const HYPRE_Real *u)
    DistMesh2D *mesh      = disc->mesh;
    double      local_sum = 0.0, global_sum = 0.0;
    double      dV;
+
+   if (disc->params->dim == 3 && disc->params->disc == 2)
+   {
+      /* RT0: reconstruct cell-centre velocity from face DOFs (parallel reduce) */
+      return rt0_kinetic_energy(disc->rt0, u);
+   }
+   if (disc->params->dim == 3 && disc->params->disc)
+   {
+      /* Q2-Q1: velocity (vx,vy,vz) over Nvel nodes; spacing is h/2 */
+      HYPRE_Int    Nx = mesh->gdims[0], Ny = mesh->gdims[1], Nz = mesh->gdims[2];
+      HYPRE_BigInt Nvel = (HYPRE_BigInt)(2 * Nx - 1) * (2 * Ny - 1) * (2 * Nz - 1);
+      for (HYPRE_BigInt i = 0; i < Nvel; i++)
+         local_sum += u[3 * i + 0] * u[3 * i + 0] + u[3 * i + 1] * u[3 * i + 1] +
+                      u[3 * i + 2] * u[3 * i + 2];
+      dV = 0.125 * mesh->h[0] * mesh->h[1] * mesh->hz3;
+      MPI_Allreduce(&local_sum, &global_sum, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+      return 0.5 * global_sum * dV;
+   }
+   if (disc->params->dim == 3)
+   {
+      for (HYPRE_Int i = 0; i < mesh->local_size; i++)
+      {
+         local_sum += u[4 * i + 0] * u[4 * i + 0] + u[4 * i + 1] * u[4 * i + 1] +
+                      u[4 * i + 2] * u[4 * i + 2];
+      }
+      dV = mesh->h[0] * mesh->h[1] * mesh->hz3;
+      MPI_Allreduce(&local_sum, &global_sum, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+      return 0.5 * global_sum * dV;
+   }
 
    if (disc->params->disc)
    {
@@ -1987,6 +2637,23 @@ BuildNewtonSystem(HYPREDRV_t hypredrv, DistMesh2D *mesh, LidCavityParams *params
                      K_elem[3 * a + 1][3 * b_idx + 1] +=
                         w * nu * (dN_dx[a] * dN_dx[b_idx] + dN_dy[a] * dN_dy[b_idx]);
 
+                     // Augmented-Lagrangian grad-div term: gamma * (div u, div v).
+                     // Consistent stabilization (vanishes for div-free u), so the
+                     // converged solution is unchanged; it conditions the (1,1)
+                     // block so the Schur complement ~ -(nu+gamma) Mp.
+                     if (params->al_gamma > 0.0)
+                     {
+                        HYPRE_Real g = params->al_gamma;
+                        K_elem[3 * a + 0][3 * b_idx + 0] +=
+                           w * g * dN_dx[a] * dN_dx[b_idx];
+                        K_elem[3 * a + 0][3 * b_idx + 1] +=
+                           w * g * dN_dx[a] * dN_dy[b_idx];
+                        K_elem[3 * a + 1][3 * b_idx + 0] +=
+                           w * g * dN_dy[a] * dN_dx[b_idx];
+                        K_elem[3 * a + 1][3 * b_idx + 1] +=
+                           w * g * dN_dy[a] * dN_dy[b_idx];
+                     }
+
                      // Convection term linearization (Newton)
                      // Part 1: (u_k * grad(delta u)) * test_func  [Picard part]
                      K_elem[3 * a + 0][3 * b_idx + 0] +=
@@ -2067,6 +2734,14 @@ BuildNewtonSystem(HYPREDRV_t hypredrv, DistMesh2D *mesh, LidCavityParams *params
                       nu * (dN_dx[a] * dv_dx_k + dN_dy[a] * dv_dy_k) - dN_dy[a] * p_k);
                   // Continuity
                   R_elem[3 * a + 2] += w * (N[a] * (du_dx_k + dv_dy_k));
+
+                  // Augmented-Lagrangian grad-div residual: gamma (div u, div v)
+                  if (params->al_gamma > 0.0)
+                  {
+                     HYPRE_Real divu = du_dx_k + dv_dy_k;
+                     R_elem[3 * a + 0] += w * params->al_gamma * divu * dN_dx[a];
+                     R_elem[3 * a + 1] += w * params->al_gamma * divu * dN_dy[a];
+                  }
 
                   // Stabilization Residual contributions (SUPG + PSPG)
                   // SUPG for x-momentum
@@ -2237,6 +2912,1288 @@ BuildNewtonSystem(HYPREDRV_t hypredrv, DistMesh2D *mesh, LidCavityParams *params
 
    /* Finalize assembly after all values (including Dirichlet rows) are set */
    return NewtonSystemFinish(hypredrv, A, b, J_ptr, R_ptr, res_norm);
+}
+
+/*--------------------------------------------------------------------------
+ * Serial 3D Q1-Q1 Newton system (8-node trilinear hex, PSPG/SUPG stabilized).
+ *
+ * Mirrors the 2D BuildNewtonSystem but for a single-block serial 3D mesh
+ * (np == 1, no ghost exchange). DOFs per node: 4 (vx, vy, vz, p); node global
+ * id = grid2idx3d(i,j,k); dof id = 4*node + comp. Solution arrays
+ * (u_current_iter at iterate k, u_prev_time at step n) are laid out as
+ * 4*node + comp. Lid is the interior of the top face (k = Nz-1), driving u_x=1;
+ * the other five faces (and the lid's bounding edges) are no-slip; pressure is
+ * pinned at node (0,0,0).
+ *--------------------------------------------------------------------------*/
+int
+BuildNewtonSystem3D(HYPREDRV_t hypredrv, DistMesh2D *mesh, LidCavityParams *params,
+                    HYPRE_Real     *u_prev_time,    /* u at n */
+                    HYPRE_Real     *u_current_iter, /* u at k */
+                    HYPRE_IJMatrix *J_ptr, HYPRE_IJVector *R_ptr, HYPRE_Real *res_norm)
+{
+   HYPRE_IJMatrix A;
+   HYPRE_IJVector b;
+
+   const HYPRE_Int   *gdims = &mesh->gdims[0];
+   const HYPRE_Int    Nx = gdims[0], Ny = gdims[1], Nz = gdims[2];
+   const HYPRE_BigInt dof_ilower = mesh->dof_ilower;
+   const HYPRE_BigInt dof_iupper = mesh->dof_iupper;
+   const HYPRE_BigInt global_num_nodes =
+      (HYPRE_BigInt)Nx * (HYPRE_BigInt)Ny * (HYPRE_BigInt)Nz;
+   const HYPRE_BigInt global_num_dofs = 4 * global_num_nodes;
+   (void)global_num_dofs;
+
+   HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateBegin(hypredrv, "system", -1));
+
+   HYPRE_IJMatrixCreate(MPI_COMM_WORLD, dof_ilower, dof_iupper, dof_ilower, dof_iupper,
+                        &A);
+   HYPRE_IJVectorCreate(MPI_COMM_WORLD, dof_ilower, dof_iupper, &b);
+   HYPRE_IJMatrixSetObjectType(A, HYPRE_PARCSR);
+   HYPRE_IJVectorSetObjectType(b, HYPRE_PARCSR);
+
+   /* Row bound: a node couples to 27 nodes (3x3x3 stencil) x 4 dof = 108 */
+   HYPRE_Int  local_dofs = 4 * mesh->local_size;
+   HYPRE_Int *nnzrow     = (HYPRE_Int *)calloc((size_t)local_dofs, sizeof(HYPRE_Int));
+   for (int r = 0; r < local_dofs; r++) nnzrow[r] = 108;
+   HYPRE_IJMatrixSetRowSizes(A, nnzrow);
+   free(nnzrow);
+
+   HYPREDRV_IJ_MATRIX_INIT_HOST(A);
+   HYPREDRV_IJ_VECTOR_INIT_HOST(b);
+
+   const HYPRE_Real hx      = params->L[0] / (Nx - 1);
+   const HYPRE_Real hy      = params->L[1] / (Ny - 1);
+   const HYPRE_Real hz      = params->L[2] / (Nz - 1);
+   const HYPRE_Real Jinv[3] = {2.0 / hx, 2.0 / hy, 2.0 / hz};
+   const HYPRE_Real detJ    = (hx * hy * hz) / 8.0;
+   const HYPRE_Real nu      = 1.0 / params->Re;
+   const HYPRE_Real he      = sqrt(hx * hx + hy * hy + hz * hz);
+
+   /* Local hex node offsets (i,j,k) matching hex_sgn ordering */
+   const int hoff[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                           {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+
+   for (HYPRE_BigInt gz = 0; gz < Nz - 1; gz++)
+   {
+      for (HYPRE_BigInt gy = 0; gy < Ny - 1; gy++)
+      {
+         for (HYPRE_BigInt gx = 0; gx < Nx - 1; gx++)
+         {
+            HYPRE_Real   K_elem[32][32] = {{0}};
+            HYPRE_Real   R_elem[32]     = {0};
+            HYPRE_Real   u_k_e[32], u_n_e[32];
+            HYPRE_BigInt node_gid[8];
+            HYPRE_BigInt dof_gid[32];
+            HYPRE_BigInt ng[8][3];
+
+            for (int a = 0; a < 8; a++)
+            {
+               ng[a][0]    = gx + hoff[a][0];
+               ng[a][1]    = gy + hoff[a][1];
+               ng[a][2]    = gz + hoff[a][2];
+               node_gid[a] = grid2idx3d(ng[a][0], ng[a][1], ng[a][2], Nx, Ny);
+               for (int d = 0; d < 4; d++) dof_gid[4 * a + d] = 4 * node_gid[a] + d;
+
+               HYPRE_BigInt off = 4 * node_gid[a]; /* serial: local == global */
+               for (int d = 0; d < 4; d++)
+               {
+                  u_k_e[4 * a + d] = u_current_iter[off + d];
+                  u_n_e[4 * a + d] = u_prev_time[off + d];
+               }
+            }
+
+            /* Element-mean velocity magnitude and SUPG/PSPG tau_e */
+            HYPRE_Real um = 0.0, vm = 0.0, wm = 0.0;
+            for (int a = 0; a < 8; a++)
+            {
+               um += u_k_e[4 * a + 0];
+               vm += u_k_e[4 * a + 1];
+               wm += u_k_e[4 * a + 2];
+            }
+            HYPRE_Real u_mag_e = sqrt(um * um + vm * vm + wm * wm) / 8.0;
+            HYPRE_Real t1      = (2.0 / params->dt) * (2.0 / params->dt);
+            HYPRE_Real t2      = (2.0 * u_mag_e / he) * (2.0 * u_mag_e / he);
+            HYPRE_Real t3      = (4.0 * nu / (he * he)) * (4.0 * nu / (he * he));
+            HYPRE_Real tau_e   = 1.0 / sqrt(t1 + t2 + t3);
+
+            for (int iz = 0; iz < 2; iz++)
+               for (int iy = 0; iy < 2; iy++)
+                  for (int ix = 0; ix < 2; ix++)
+                  {
+                     HYPRE_Real xi = gauss_x[ix], eta = gauss_x[iy], zeta = gauss_x[iz];
+                     HYPRE_Real w = gauss_w[ix] * gauss_w[iy] * gauss_w[iz] * detJ;
+
+                     HYPRE_Real N[8], dNr[8], dNs[8], dNt[8];
+                     q1_shape_ref_3d(xi, eta, zeta, N, dNr, dNs, dNt);
+
+                     HYPRE_Real dN_dx[8], dN_dy[8], dN_dz[8];
+                     for (int a = 0; a < 8; a++)
+                     {
+                        dN_dx[a] = dNr[a] * Jinv[0];
+                        dN_dy[a] = dNs[a] * Jinv[1];
+                        dN_dz[a] = dNt[a] * Jinv[2];
+                     }
+
+                     HYPRE_Real uq = 0, vq = 0, wq = 0, pq = 0;
+                     HYPRE_Real un = 0, vn = 0, wn = 0;
+                     HYPRE_Real dudx = 0, dudy = 0, dudz = 0;
+                     HYPRE_Real dvdx = 0, dvdy = 0, dvdz = 0;
+                     HYPRE_Real dwdx = 0, dwdy = 0, dwdz = 0;
+                     HYPRE_Real dpdx = 0, dpdy = 0, dpdz = 0;
+                     for (int a = 0; a < 8; a++)
+                     {
+                        HYPRE_Real ua = u_k_e[4 * a + 0], va = u_k_e[4 * a + 1];
+                        HYPRE_Real wa = u_k_e[4 * a + 2], pa = u_k_e[4 * a + 3];
+                        uq += N[a] * ua;
+                        vq += N[a] * va;
+                        wq += N[a] * wa;
+                        pq += N[a] * pa;
+                        un += N[a] * u_n_e[4 * a + 0];
+                        vn += N[a] * u_n_e[4 * a + 1];
+                        wn += N[a] * u_n_e[4 * a + 2];
+                        dudx += dN_dx[a] * ua;
+                        dudy += dN_dy[a] * ua;
+                        dudz += dN_dz[a] * ua;
+                        dvdx += dN_dx[a] * va;
+                        dvdy += dN_dy[a] * va;
+                        dvdz += dN_dz[a] * va;
+                        dwdx += dN_dx[a] * wa;
+                        dwdy += dN_dy[a] * wa;
+                        dwdz += dN_dz[a] * wa;
+                        dpdx += dN_dx[a] * pa;
+                        dpdy += dN_dy[a] * pa;
+                        dpdz += dN_dz[a] * pa;
+                     }
+
+                     HYPRE_Real divu = dudx + dvdy + dwdz;
+                     /* Strong-form momentum residual (for stabilization) */
+                     HYPRE_Real Rx = (uq - un) / params->dt +
+                                     (uq * dudx + vq * dudy + wq * dudz) + dpdx;
+                     HYPRE_Real Ry = (vq - vn) / params->dt +
+                                     (uq * dvdx + vq * dvdy + wq * dvdz) + dpdy;
+                     HYPRE_Real Rz = (wq - wn) / params->dt +
+                                     (uq * dwdx + vq * dwdy + wq * dwdz) + dpdz;
+                     HYPRE_Real g = params->al_gamma;
+
+                     for (int a = 0; a < 8; a++)
+                     {
+                        HYPRE_Real conv_test =
+                           uq * dN_dx[a] + vq * dN_dy[a] + wq * dN_dz[a];
+
+                        for (int bb = 0; bb < 8; bb++)
+                        {
+                           HYPRE_Real Nb = N[bb];
+                           HYPRE_Real lap =
+                              nu * (dN_dx[a] * dN_dx[bb] + dN_dy[a] * dN_dy[bb] +
+                                    dN_dz[a] * dN_dz[bb]);
+                           HYPRE_Real conv_trial =
+                              uq * dN_dx[bb] + vq * dN_dy[bb] + wq * dN_dz[bb];
+                           HYPRE_Real mass = N[a] * Nb;
+
+                           /* Time + viscous + Picard convection on the 3 velocity
+                            * diagonals */
+                           for (int c = 0; c < 3; c++)
+                           {
+                              K_elem[4 * a + c][4 * bb + c] +=
+                                 w * (mass / params->dt + lap + conv_trial * N[a]);
+                           }
+
+                           /* Newton convection: (delta u . grad) u_k . test */
+                           HYPRE_Real du_d[3][3] = {
+                              {dudx, dudy, dudz}, {dvdx, dvdy, dvdz}, {dwdx, dwdy, dwdz}};
+                           for (int ci = 0; ci < 3; ci++)
+                              for (int cj = 0; cj < 3; cj++)
+                                 K_elem[4 * a + ci][4 * bb + cj] +=
+                                    w * (Nb * du_d[ci][cj]) * N[a];
+
+                           /* AL grad-div: gamma (div u, div v) over the 3x3 velocity
+                            * block */
+                           if (g > 0.0)
+                           {
+                              HYPRE_Real dv_a[3] = {dN_dx[a], dN_dy[a], dN_dz[a]};
+                              HYPRE_Real dv_b[3] = {dN_dx[bb], dN_dy[bb], dN_dz[bb]};
+                              for (int ci = 0; ci < 3; ci++)
+                                 for (int cj = 0; cj < 3; cj++)
+                                    K_elem[4 * a + ci][4 * bb + cj] +=
+                                       w * g * dv_a[ci] * dv_b[cj];
+                           }
+
+                           /* Pressure-velocity coupling: -p div v, q div u */
+                           HYPRE_Real dv_a[3] = {dN_dx[a], dN_dy[a], dN_dz[a]};
+                           HYPRE_Real dv_b[3] = {dN_dx[bb], dN_dy[bb], dN_dz[bb]};
+                           for (int c = 0; c < 3; c++)
+                           {
+                              K_elem[4 * a + c][4 * bb + 3] -=
+                                 w * dv_a[c] * Nb; /* dmom/dp */
+                              K_elem[4 * a + 3][4 * bb + c] +=
+                                 w * N[a] * dv_b[c]; /* dcont/du */
+                           }
+
+                           /* SUPG: tau * (d Res/d trial) * (conv . grad test) */
+                           HYPRE_Real dres_dvel = Nb / params->dt + conv_trial;
+                           for (int c = 0; c < 3; c++)
+                              K_elem[4 * a + c][4 * bb + c] +=
+                                 w * tau_e * dres_dvel * conv_test;
+                           /* SUPG pressure-gradient part: tau * dRes/dp * conv_test */
+                           for (int c = 0; c < 3; c++)
+                              K_elem[4 * a + c][4 * bb + 3] +=
+                                 w * tau_e * dv_b[c] * conv_test;
+
+                           /* PSPG: tau * (d Res/d trial) . grad q */
+                           for (int c = 0; c < 3; c++)
+                              K_elem[4 * a + 3][4 * bb + c] +=
+                                 w * tau_e * dres_dvel * dv_a[c];
+                           K_elem[4 * a + 3][4 * bb + 3] +=
+                              w * tau_e *
+                              (dv_b[0] * dN_dx[a] + dv_b[1] * dN_dy[a] +
+                               dv_b[2] * dN_dz[a]);
+                        }
+
+                        /* Galerkin residual: momentum (x,y,z) */
+                        R_elem[4 * a + 0] +=
+                           w *
+                           (N[a] * (uq - un) / params->dt +
+                            N[a] * (uq * dudx + vq * dudy + wq * dudz) +
+                            nu * (dN_dx[a] * dudx + dN_dy[a] * dudy + dN_dz[a] * dudz) -
+                            dN_dx[a] * pq);
+                        R_elem[4 * a + 1] +=
+                           w *
+                           (N[a] * (vq - vn) / params->dt +
+                            N[a] * (uq * dvdx + vq * dvdy + wq * dvdz) +
+                            nu * (dN_dx[a] * dvdx + dN_dy[a] * dvdy + dN_dz[a] * dvdz) -
+                            dN_dy[a] * pq);
+                        R_elem[4 * a + 2] +=
+                           w *
+                           (N[a] * (wq - wn) / params->dt +
+                            N[a] * (uq * dwdx + vq * dwdy + wq * dwdz) +
+                            nu * (dN_dx[a] * dwdx + dN_dy[a] * dwdy + dN_dz[a] * dwdz) -
+                            dN_dz[a] * pq);
+                        /* Continuity */
+                        R_elem[4 * a + 3] += w * (N[a] * divu);
+
+                        /* AL grad-div residual */
+                        if (g > 0.0)
+                        {
+                           R_elem[4 * a + 0] += w * g * divu * dN_dx[a];
+                           R_elem[4 * a + 1] += w * g * divu * dN_dy[a];
+                           R_elem[4 * a + 2] += w * g * divu * dN_dz[a];
+                        }
+
+                        /* SUPG + PSPG residual */
+                        R_elem[4 * a + 0] += w * tau_e * Rx * conv_test;
+                        R_elem[4 * a + 1] += w * tau_e * Ry * conv_test;
+                        R_elem[4 * a + 2] += w * tau_e * Rz * conv_test;
+                        R_elem[4 * a + 3] +=
+                           w * tau_e * (Rx * dN_dx[a] + Ry * dN_dy[a] + Rz * dN_dz[a]);
+                     }
+                  }
+
+            /* Dirichlet mask: lid (top-face interior), walls, pressure pin */
+            HYPRE_Int is_dir[32] = {0};
+            for (int a = 0; a < 8; a++)
+            {
+               HYPRE_BigInt ix = ng[a][0], iy = ng[a][1], iz = ng[a][2];
+               int          on_wall =
+                  (ix == 0 || ix == Nx - 1 || iy == 0 || iy == Ny - 1 || iz == 0);
+               int on_lid =
+                  (iz == Nz - 1 && ix != 0 && ix != Nx - 1 && iy != 0 && iy != Ny - 1);
+               if (on_wall || on_lid)
+               {
+                  is_dir[4 * a + 0] = is_dir[4 * a + 1] = is_dir[4 * a + 2] = 1;
+               }
+               if (ix == 0 && iy == 0 && iz == 0) is_dir[4 * a + 3] = 1;
+            }
+
+            for (int i = 0; i < 32; i++)
+            {
+               if (is_dir[i]) continue;
+               HYPRE_Int    ncols = 0;
+               HYPRE_BigInt cols[32];
+               HYPRE_Real   vals[32];
+               for (int j = 0; j < 32; j++)
+               {
+                  if (K_elem[i][j] != 0.0)
+                  {
+                     cols[ncols] = dof_gid[j];
+                     vals[ncols] = K_elem[i][j];
+                     ncols++;
+                  }
+               }
+               HYPRE_BigInt row = dof_gid[i];
+               if (ncols > 0) HYPRE_IJMatrixAddToValues(A, 1, &ncols, &row, cols, vals);
+               if (R_elem[i] != 0.0)
+               {
+                  HYPRE_Real rv = -R_elem[i];
+                  HYPRE_IJVectorAddToValues(b, 1, &row, &rv);
+               }
+            }
+         }
+      }
+   }
+
+   /* Dirichlet rows: identity with Newton RHS (bc - current) */
+   for (HYPRE_BigInt k = 0; k < Nz; k++)
+      for (HYPRE_BigInt j = 0; j < Ny; j++)
+         for (HYPRE_BigInt i = 0; i < Nx; i++)
+         {
+            HYPRE_BigInt node = grid2idx3d(i, j, k, Nx, Ny);
+            int on_wall = (i == 0 || i == Nx - 1 || j == 0 || j == Ny - 1 || k == 0);
+            int on_lid  = (k == Nz - 1 && i != 0 && i != Nx - 1 && j != 0 && j != Ny - 1);
+
+            if (i == 0 && j == 0 && k == 0)
+            {
+               HYPRE_BigInt row = 4 * node + 3;
+               HYPRE_Real   one = 1.0, zero = 0.0;
+               HYPRE_Int    nc = 1;
+               HYPRE_IJMatrixSetValues(A, 1, &nc, &row, &row, &one);
+               HYPRE_IJVectorSetValues(b, 1, &row, &zero);
+            }
+
+            if (on_wall || on_lid)
+            {
+               for (int c = 0; c < 3; c++)
+               {
+                  HYPRE_BigInt row = 4 * node + c;
+                  HYPRE_Real   one = 1.0;
+                  HYPRE_Real   bc  = 0.0;
+                  if (on_lid && c == 0)
+                  {
+                     bc = LidVelocity(params, (HYPRE_Real)i / (Nx - 1)) *
+                          LidVelocity(params, (HYPRE_Real)j / (Ny - 1));
+                  }
+                  HYPRE_Real cur = u_current_iter[4 * node + c];
+                  HYPRE_Real rv  = bc - cur;
+                  HYPRE_Int  nc  = 1;
+                  HYPRE_IJMatrixSetValues(A, 1, &nc, &row, &row, &one);
+                  HYPRE_IJVectorSetValues(b, 1, &row, &rv);
+               }
+            }
+         }
+
+   return NewtonSystemFinish(hypredrv, A, b, J_ptr, R_ptr, res_norm);
+}
+
+/*--------------------------------------------------------------------------
+ * Serial 3D Q2-Q1 Taylor-Hood Newton system.
+ *
+ * Velocity grid (2Nx-1)x(2Ny-1)x(2Nz-1) triquadratic (27-node hex, 3 comps),
+ * pressure grid Nx x Ny x Nz trilinear (8-node hex). DOF layout (serial single
+ * block): velocity (vx,vy,vz) interleaved over velocity nodes [0, 3*Nvel), then
+ * pressure [3*Nvel, 3*Nvel+Npre). Inf-sup stable so NO PSPG/SUPG; AL grad-div
+ * optional. Pressure is not pinned (its constant null space is projected by
+ * hypredrive). Lid drives u_x on the interior of the top velocity face; the
+ * other five faces are no-slip. 3x3x3 Gauss.
+ *--------------------------------------------------------------------------*/
+static inline HYPRE_BigInt
+vnode3(HYPRE_BigInt i, HYPRE_BigInt j, HYPRE_BigInt k, HYPRE_Int nvx, HYPRE_Int nvy)
+{
+   return (k * (HYPRE_BigInt)nvy + j) * (HYPRE_BigInt)nvx + i;
+}
+
+int
+BuildNewtonSystemQ2Q13D(HYPREDRV_t hypredrv, DistMesh2D *mesh, LidCavityParams *params,
+                        HYPRE_Real *u_prev_time, HYPRE_Real *u_current_iter,
+                        HYPRE_IJMatrix *J_ptr, HYPRE_IJVector *R_ptr,
+                        HYPRE_Real *res_norm)
+{
+   HYPRE_IJMatrix     A;
+   HYPRE_IJVector     b;
+   const HYPRE_Int    Nx = mesh->gdims[0], Ny = mesh->gdims[1], Nz = mesh->gdims[2];
+   const HYPRE_Int    nvx = 2 * Nx - 1, nvy = 2 * Ny - 1, nvz = 2 * Nz - 1;
+   const HYPRE_BigInt Nvel       = (HYPRE_BigInt)nvx * nvy * nvz;
+   const HYPRE_BigInt pbase      = 3 * Nvel;
+   const HYPRE_BigInt dof_ilower = mesh->dof_ilower, dof_iupper = mesh->dof_iupper;
+
+   HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateBegin(hypredrv, "system", -1));
+   HYPRE_IJMatrixCreate(MPI_COMM_WORLD, dof_ilower, dof_iupper, dof_ilower, dof_iupper,
+                        &A);
+   HYPRE_IJVectorCreate(MPI_COMM_WORLD, dof_ilower, dof_iupper, &b);
+   HYPRE_IJMatrixSetObjectType(A, HYPRE_PARCSR);
+   HYPRE_IJVectorSetObjectType(b, HYPRE_PARCSR);
+   HYPRE_Int  ndof_loc = (HYPRE_Int)(dof_iupper - dof_ilower + 1);
+   HYPRE_Int *nnzrow   = (HYPRE_Int *)malloc((size_t)ndof_loc * sizeof(HYPRE_Int));
+   /* velocity rows couple to ~125 vel nodes x3 + 27 p; bound generously */
+   for (HYPRE_Int r = 0; r < ndof_loc; r++) nnzrow[r] = 220;
+   HYPRE_IJMatrixSetRowSizes(A, nnzrow);
+   free(nnzrow);
+   HYPREDRV_IJ_MATRIX_INIT_HOST(A);
+   HYPREDRV_IJ_VECTOR_INIT_HOST(b);
+
+   const HYPRE_Real hx          = params->L[0] / (Nx - 1);
+   const HYPRE_Real hy          = params->L[1] / (Ny - 1);
+   const HYPRE_Real hz          = params->L[2] / (Nz - 1);
+   const HYPRE_Real Jinv[3]     = {2.0 / hx, 2.0 / hy, 2.0 / hz};
+   const HYPRE_Real detJ        = (hx * hy * hz) / 8.0;
+   const HYPRE_Real nu          = 1.0 / params->Re;
+   const HYPRE_Real g           = params->al_gamma;
+   const int        phoff[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                                   {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+
+   for (HYPRE_BigInt ez = 0; ez < Nz - 1; ez++)
+      for (HYPRE_BigInt ey = 0; ey < Ny - 1; ey++)
+         for (HYPRE_BigInt ex = 0; ex < Nx - 1; ex++)
+         {
+            HYPRE_BigInt vd[27][3]; /* velocity dof ids */
+            HYPRE_BigInt pgid[8];   /* pressure dof ids */
+            HYPRE_Real   uvk[27][3], uvn[27][3];
+            for (int n = 0; n < 27; n++)
+            {
+               int          li = n % 3, lj = (n / 3) % 3, lk = n / 9;
+               HYPRE_BigInt vi = vnode3(2 * ex + li, 2 * ey + lj, 2 * ez + lk, nvx, nvy);
+               for (int c = 0; c < 3; c++)
+               {
+                  vd[n][c]  = 3 * vi + c;
+                  uvk[n][c] = u_current_iter[3 * vi + c];
+                  uvn[n][c] = u_prev_time[3 * vi + c];
+               }
+            }
+            for (int m = 0; m < 8; m++)
+            {
+               HYPRE_BigInt pi = grid2idx3d(ex + phoff[m][0], ey + phoff[m][1],
+                                            ez + phoff[m][2], Nx, Ny);
+               pgid[m]         = pbase + pi;
+            }
+
+            HYPRE_Real K[89][89];
+            HYPRE_Real R[89];
+            memset(K, 0, sizeof(K));
+            memset(R, 0, sizeof(R));
+
+            for (int gz = 0; gz < 3; gz++)
+               for (int gy = 0; gy < 3; gy++)
+                  for (int gx = 0; gx < 3; gx++)
+                  {
+                     HYPRE_Real w = gauss3_w[gx] * gauss3_w[gy] * gauss3_w[gz] * detJ;
+                     HYPRE_Real Nv[27], dvr[27], dvs[27], dvt[27];
+                     q2_shape_ref_3d(gauss3_x[gx], gauss3_x[gy], gauss3_x[gz], Nv, dvr,
+                                     dvs, dvt);
+                     HYPRE_Real Np[8], dpr[8], dps[8], dpt[8];
+                     q1_shape_ref_3d(gauss3_x[gx], gauss3_x[gy], gauss3_x[gz], Np, dpr,
+                                     dps, dpt);
+
+                     HYPRE_Real dNv[27][3];
+                     for (int n = 0; n < 27; n++)
+                     {
+                        dNv[n][0] = dvr[n] * Jinv[0];
+                        dNv[n][1] = dvs[n] * Jinv[1];
+                        dNv[n][2] = dvt[n] * Jinv[2];
+                     }
+
+                     HYPRE_Real uq[3] = {0, 0, 0}, un[3] = {0, 0, 0}, gradu[3][3] = {{0}};
+                     for (int n = 0; n < 27; n++)
+                        for (int c = 0; c < 3; c++)
+                        {
+                           uq[c] += Nv[n] * uvk[n][c];
+                           un[c] += Nv[n] * uvn[n][c];
+                           for (int d = 0; d < 3; d++)
+                              gradu[c][d] += dNv[n][d] * uvk[n][c];
+                        }
+                     HYPRE_Real divu = gradu[0][0] + gradu[1][1] + gradu[2][2];
+
+                     /* ---- velocity-velocity block (27x27 nodes, 3x3 comps) ---- */
+                     for (int a = 0; a < 27; a++)
+                     {
+                        HYPRE_Real conv_test =
+                           uq[0] * dNv[a][0] + uq[1] * dNv[a][1] + uq[2] * dNv[a][2];
+                        (void)conv_test;
+                        for (int bb = 0; bb < 27; bb++)
+                        {
+                           HYPRE_Real lap =
+                              nu * (dNv[a][0] * dNv[bb][0] + dNv[a][1] * dNv[bb][1] +
+                                    dNv[a][2] * dNv[bb][2]);
+                           HYPRE_Real conv_trial = uq[0] * dNv[bb][0] +
+                                                   uq[1] * dNv[bb][1] +
+                                                   uq[2] * dNv[bb][2];
+                           HYPRE_Real mass = Nv[a] * Nv[bb];
+                           for (int c = 0; c < 3; c++)
+                              K[3 * a + c][3 * bb + c] +=
+                                 w * (mass / params->dt + lap + conv_trial * Nv[a]);
+                           for (int ci = 0; ci < 3; ci++)
+                              for (int cj = 0; cj < 3; cj++)
+                                 K[3 * a + ci][3 * bb + cj] +=
+                                    w * (Nv[bb] * gradu[ci][cj]) * Nv[a];
+                           if (g > 0.0)
+                              for (int ci = 0; ci < 3; ci++)
+                                 for (int cj = 0; cj < 3; cj++)
+                                    K[3 * a + ci][3 * bb + cj] +=
+                                       w * g * dNv[a][ci] * dNv[bb][cj];
+                        }
+                        /* ---- velocity-pressure coupling (27 vel x 8 pre) ---- */
+                        for (int m = 0; m < 8; m++)
+                        {
+                           for (int c = 0; c < 3; c++)
+                           {
+                              K[3 * a + c][81 + m] -=
+                                 w * dNv[a][c] * Np[m]; /* -p div v */
+                              K[81 + m][3 * a + c] +=
+                                 w * Np[m] * dNv[a][c]; /*  q div u */
+                           }
+                        }
+                        /* ---- velocity residual ---- */
+                        for (int c = 0; c < 3; c++)
+                        {
+                           HYPRE_Real visc =
+                              nu * (dNv[a][0] * gradu[c][0] + dNv[a][1] * gradu[c][1] +
+                                    dNv[a][2] * gradu[c][2]);
+                           HYPRE_Real conv = uq[0] * gradu[c][0] + uq[1] * gradu[c][1] +
+                                             uq[2] * gradu[c][2];
+                           R[3 * a + c] += w * (Nv[a] * (uq[c] - un[c]) / params->dt +
+                                                Nv[a] * conv + visc);
+                           if (g > 0.0) R[3 * a + c] += w * g * divu * dNv[a][c];
+                        }
+                     }
+                     /* pressure residual (continuity) and the -p div v residual part */
+                     HYPRE_Real pk = 0.0;
+                     for (int m = 0; m < 8; m++) pk += Np[m] * u_current_iter[pgid[m]];
+                     for (int a = 0; a < 27; a++)
+                        for (int c = 0; c < 3; c++) R[3 * a + c] -= w * dNv[a][c] * pk;
+                     for (int m = 0; m < 8; m++) R[81 + m] += w * Np[m] * divu;
+                  }
+
+            /* Dirichlet mask for velocity dofs (lid/walls); pressure free */
+            int is_dir[89] = {0};
+            for (int n = 0; n < 27; n++)
+            {
+               int          li = n % 3, lj = (n / 3) % 3, lk = n / 9;
+               HYPRE_BigInt vi = 2 * ex + li, vj = 2 * ey + lj, vk = 2 * ez + lk;
+               int          wall =
+                  (vi == 0 || vi == nvx - 1 || vj == 0 || vj == nvy - 1 || vk == 0);
+               int lid =
+                  (vk == nvz - 1 && vi != 0 && vi != nvx - 1 && vj != 0 && vj != nvy - 1);
+               if (wall || lid)
+                  is_dir[3 * n + 0] = is_dir[3 * n + 1] = is_dir[3 * n + 2] = 1;
+            }
+
+            HYPRE_BigInt edof[89];
+            for (int n = 0; n < 27; n++)
+               for (int c = 0; c < 3; c++) edof[3 * n + c] = vd[n][c];
+            for (int m = 0; m < 8; m++) edof[81 + m] = pgid[m];
+
+            for (int i = 0; i < 89; i++)
+            {
+               if (is_dir[i]) continue;
+               HYPRE_Int    ncols = 0;
+               HYPRE_BigInt cols[89];
+               HYPRE_Real   vals[89];
+               for (int j = 0; j < 89; j++)
+                  if (K[i][j] != 0.0)
+                  {
+                     cols[ncols] = edof[j];
+                     vals[ncols] = K[i][j];
+                     ncols++;
+                  }
+               HYPRE_BigInt row = edof[i];
+               if (ncols > 0) HYPRE_IJMatrixAddToValues(A, 1, &ncols, &row, cols, vals);
+               if (R[i] != 0.0)
+               {
+                  HYPRE_Real rv = -R[i];
+                  HYPRE_IJVectorAddToValues(b, 1, &row, &rv);
+               }
+            }
+         }
+
+   /* Dirichlet velocity rows: identity with Newton RHS (bc - current) */
+   for (HYPRE_BigInt vk = 0; vk < nvz; vk++)
+      for (HYPRE_BigInt vj = 0; vj < nvy; vj++)
+         for (HYPRE_BigInt vi = 0; vi < nvx; vi++)
+         {
+            int wall = (vi == 0 || vi == nvx - 1 || vj == 0 || vj == nvy - 1 || vk == 0);
+            int lid =
+               (vk == nvz - 1 && vi != 0 && vi != nvx - 1 && vj != 0 && vj != nvy - 1);
+            if (!wall && !lid) continue;
+            HYPRE_BigInt vid = vnode3(vi, vj, vk, nvx, nvy);
+            for (int c = 0; c < 3; c++)
+            {
+               HYPRE_BigInt row = 3 * vid + c;
+               HYPRE_Real   one = 1.0, bc = 0.0;
+               if (lid && c == 0)
+               {
+                  bc = LidVelocity(params, (HYPRE_Real)vi / (nvx - 1)) *
+                       LidVelocity(params, (HYPRE_Real)vj / (nvy - 1));
+               }
+               HYPRE_Real rv = bc - u_current_iter[3 * vid + c];
+               HYPRE_Int  nc = 1;
+               HYPRE_IJMatrixSetValues(A, 1, &nc, &row, &row, &one);
+               HYPRE_IJVectorSetValues(b, 1, &row, &rv);
+            }
+         }
+
+   return NewtonSystemFinish(hypredrv, A, b, J_ptr, R_ptr, res_norm);
+}
+
+/*--------------------------------------------------------------------------
+ * PCD (pressure convection-diffusion) auxiliary operators
+ *
+ * Assembles the pressure mass matrix Mp, pressure Laplacian Ap (Neumann BCs
+ * with the same pinned reference node as the flow solver), and the pressure
+ * convection-diffusion matrix Fp = Mp/dt + Np(u_k) + nu*Ap on the pressure
+ * space. The operators are consumed by MGR's PCD coarsest-level solver,
+ * which applies -Mp^{-1} Fp Ap^{-1} by default. The Q1-Q1 and Q2-Q1
+ * inputs use Ap^{-1} Fp Mp^{-1} with a positive sign because the momentum
+ * and continuity equations couple through -B^T and B, respectively.
+ *
+ * IMPORTANT: hypre's MGR numbers coarse (pressure) DOFs by a rank-major scan
+ * of the per-rank coarse DOF counts, preserving local DOF order. This differs
+ * from this driver's cartesian-strip node numbering, so the operators are
+ * assembled directly in MGR's coarse numbering:
+ *    pcd_gid(rank, local_node) = sum_{q < rank} nodes(q) + local_node
+ *--------------------------------------------------------------------------*/
+
+typedef struct
+{
+   HYPRE_BigInt  *coarse_starts; /* per-rank pressure (coarse) row offsets */
+   HYPRE_BigInt   p_ilower;      /* first local pressure row */
+   HYPRE_BigInt   p_iupper;      /* last local pressure row */
+   HYPRE_IJMatrix Mp;            /* pressure mass */
+   HYPRE_IJMatrix Ap;            /* pressure Laplacian */
+   HYPRE_IJMatrix Fp;            /* pressure convection-diffusion */
+   HYPRE_IJMatrix Fp_al;         /* augmented-Lagrangian scaled mass ((nu+gamma) Mp) */
+
+   /* Q2-Q1 only: velocity sampled at the pressure (Q1) nodes, plus its ghost
+    * exchange, so the convection term of Fp can reuse the Q1-Q1 assembly. */
+   HYPRE_Real *u_pres; /* interleaved (u, v, 0) per local pressure node */
+   GhostData  *g_vel;  /* pressure-mesh ghosts of u_pres */
+} PCDOperators;
+
+enum
+{
+   PCD_MATRIX_MASS    = 0,
+   PCD_MATRIX_LAPLACE = 1,
+   PCD_MATRIX_CONVDIF = 2,
+   PCD_MATRIX_AL_FP   = 3 /* augmented-Lagrangian Schur: (nu+gamma) * mass */
+};
+
+/*--------------------------------------------------------------------------
+ * Whether a PCD matrix pins the pressure reference node (identity row).
+ *
+ * The Q2-Q1 flow system does not pin the pressure, so its mass and
+ * convection-diffusion matrices must not either: an identity row is badly scaled
+ * against them and costs linear iterations. The Laplacian is singular without
+ * the pin.
+ *--------------------------------------------------------------------------*/
+static int
+PCDPinsPressureNode(const LidCavityParams *params, int mode)
+{
+   return params->disc != 1 || mode == PCD_MATRIX_LAPLACE;
+}
+
+/*--------------------------------------------------------------------------
+ * Map a node (global grid coordinates) to its MGR coarse-grid row index
+ *--------------------------------------------------------------------------*/
+static HYPRE_BigInt
+NodeToPCDIndex(DistMesh2D *mesh, const HYPRE_BigInt g[2],
+               const HYPRE_BigInt *coarse_starts)
+{
+   HYPRE_Int bc[2];
+   int       owner_rank;
+
+   for (int d = 0; d < 2; d++)
+   {
+      HYPRE_Int     pd = mesh->pdims[d];
+      HYPRE_BigInt *ps = mesh->pstarts[d];
+      HYPRE_Int     bd = 0;
+      while ((bd + 1) < pd && g[d] >= ps[bd + 1]) bd++;
+      bc[d] = bd;
+   }
+   MPI_Cart_rank(mesh->cart_comm, (int[]){(int)bc[0], (int)bc[1]}, &owner_rank);
+
+   HYPRE_BigInt bnx = mesh->pstarts[0][bc[0] + 1] - mesh->pstarts[0][bc[0]];
+   return coarse_starts[owner_rank] + (g[1] - mesh->pstarts[1][bc[1]]) * bnx +
+          (g[0] - mesh->pstarts[0][bc[0]]);
+}
+
+/*--------------------------------------------------------------------------
+ * Gather element velocity values (u, v) including ghost nodes
+ *--------------------------------------------------------------------------*/
+static void
+GatherElementVelocity(DistMesh2D *mesh, const HYPRE_BigInt ng[4][2], HYPRE_Real *u_vec,
+                      GhostData *g_u, HYPRE_Real ue[4][2])
+{
+   const HYPRE_Int *p  = &mesh->coords[0];
+   HYPRE_BigInt   **ps = &mesh->pstarts[0];
+   int              nx = (int)mesh->nlocal[0];
+   int              ny = (int)mesh->nlocal[1];
+
+   for (int a = 0; a < 4; a++)
+   {
+      int lx = (int)(ng[a][0] - ps[0][p[0]]);
+      int ly = (int)(ng[a][1] - ps[1][p[1]]);
+
+      if (lx >= 0 && lx < nx && ly >= 0 && ly < ny)
+      {
+         int idx  = (ly * nx + lx) * 3;
+         ue[a][0] = u_vec[idx + 0];
+         ue[a][1] = u_vec[idx + 1];
+         continue;
+      }
+
+      const HYPRE_Real *src = NULL;
+      int               off = 0;
+      if (lx == -1 && ly >= 0 && ly < ny)
+      {
+         src = g_u->recv_bufs[0];
+         off = ly * 3;
+      }
+      else if (lx == nx && ly >= 0 && ly < ny)
+      {
+         src = g_u->recv_bufs[1];
+         off = ly * 3;
+      }
+      else if (ly == -1 && lx >= 0 && lx < nx)
+      {
+         src = g_u->recv_bufs[2];
+         off = lx * 3;
+      }
+      else if (ly == ny && lx >= 0 && lx < nx)
+      {
+         src = g_u->recv_bufs[3];
+         off = lx * 3;
+      }
+      else if (lx == -1 && ly == -1)
+      {
+         src = g_u->recv_bufs[4];
+      }
+      else if (lx == nx && ly == ny)
+      {
+         src = g_u->recv_bufs[5];
+      }
+      else if (lx == -1 && ly == ny)
+      {
+         src = g_u->recv_bufs[6];
+      }
+      else if (lx == nx && ly == -1)
+      {
+         src = g_u->recv_bufs[7];
+      }
+
+      if (src)
+      {
+         ue[a][0] = src[off + 0];
+         ue[a][1] = src[off + 1];
+      }
+      else
+      {
+         ue[a][0] = 0.0;
+         ue[a][1] = 0.0;
+      }
+   }
+}
+
+/*--------------------------------------------------------------------------
+ * Assemble one pressure-space matrix (mass, Laplacian, or convection-diffusion)
+ *--------------------------------------------------------------------------*/
+static int
+BuildPCDMatrix(DistMesh2D *mesh, LidCavityParams *params, PCDOperators *pcd, int mode,
+               HYPRE_Real *u_now, GhostData *g_u_k, HYPRE_IJMatrix *mat_ptr)
+{
+   const HYPRE_Int *p       = &mesh->coords[0];
+   const HYPRE_Int *gdims   = &mesh->gdims[0];
+   HYPRE_BigInt   **pstarts = &mesh->pstarts[0];
+   const int        pinned  = PCDPinsPressureNode(params, mode);
+   HYPRE_IJMatrix   M;
+
+   HYPRE_IJMatrixCreate(MPI_COMM_WORLD, pcd->p_ilower, pcd->p_iupper, pcd->p_ilower,
+                        pcd->p_iupper, &M);
+   HYPRE_IJMatrixSetObjectType(M, HYPRE_PARCSR);
+
+   HYPRE_Int  local_rows = (HYPRE_Int)(pcd->p_iupper - pcd->p_ilower + 1);
+   HYPRE_Int *nnzrow     = (HYPRE_Int *)malloc((size_t)local_rows * sizeof(HYPRE_Int));
+   for (HYPRE_Int r = 0; r < local_rows; r++) nnzrow[r] = 9;
+   HYPRE_IJMatrixSetRowSizes(M, nnzrow);
+   free(nnzrow);
+
+   HYPREDRV_IJ_MATRIX_INIT_HOST(M);
+
+   HYPRE_Real       hx      = params->L[0] / (gdims[0] - 1);
+   HYPRE_Real       hy      = params->L[1] / (gdims[1] - 1);
+   const HYPRE_Real Jinv[2] = {2.0 / hx, 2.0 / hy};
+   const HYPRE_Real detJ    = (hx * hy) / 4.0;
+   const HYPRE_Real nu      = 1.0 / params->Re;
+
+   HYPRE_BigInt gx_lo = (pstarts[0][p[0]] > 0) ? (pstarts[0][p[0]] - 1) : 0;
+   HYPRE_BigInt gx_hi =
+      (pstarts[0][p[0] + 1] < gdims[0]) ? pstarts[0][p[0] + 1] : (gdims[0] - 1);
+   HYPRE_BigInt gy_lo = (pstarts[1][p[1]] > 0) ? (pstarts[1][p[1]] - 1) : 0;
+   HYPRE_BigInt gy_hi =
+      (pstarts[1][p[1] + 1] < gdims[1]) ? pstarts[1][p[1] + 1] : (gdims[1] - 1);
+
+   for (HYPRE_BigInt gy = gy_lo; gy < gy_hi; gy++)
+   {
+      for (HYPRE_BigInt gx = gx_lo; gx < gx_hi; gx++)
+      {
+         HYPRE_Real   K_elem[4][4] = {{0}};
+         HYPRE_Real   ue[4][2]     = {{0}};
+         HYPRE_BigInt ng[4][2] = {{gx, gy}, {gx + 1, gy}, {gx + 1, gy + 1}, {gx, gy + 1}};
+         HYPRE_BigInt pid[4];
+
+         for (int a = 0; a < 4; a++)
+         {
+            pid[a] = NodeToPCDIndex(mesh, ng[a], pcd->coarse_starts);
+         }
+
+         HYPRE_Real tau_e = 0.0;
+         if (mode == PCD_MATRIX_CONVDIF)
+         {
+            GatherElementVelocity(mesh, ng, u_now, g_u_k, ue);
+
+            if (params->pcd_supg)
+            {
+               /* Same stabilization parameter as the momentum SUPG terms */
+               HYPRE_Real u_mean_e = 0.0, v_mean_e = 0.0;
+               for (int a = 0; a < 4; a++)
+               {
+                  u_mean_e += ue[a][0];
+                  v_mean_e += ue[a][1];
+               }
+               HYPRE_Real u_mag_e = sqrt(u_mean_e * u_mean_e + v_mean_e * v_mean_e) / 4.0;
+               HYPRE_Real he      = sqrt(hx * hx + hy * hy);
+               HYPRE_Real t1      = (2.0 / params->dt) * (2.0 / params->dt);
+               HYPRE_Real t2      = (2.0 * u_mag_e / he) * (2.0 * u_mag_e / he);
+               HYPRE_Real t3      = (4.0 * nu / (he * he)) * (4.0 * nu / (he * he));
+               tau_e              = 1.0 / sqrt(t1 + t2 + t3);
+            }
+         }
+
+         for (int iy = 0; iy < 2; iy++)
+         {
+            for (int ix = 0; ix < 2; ix++)
+            {
+               HYPRE_Real xi  = gauss_x[ix];
+               HYPRE_Real eta = gauss_x[iy];
+               HYPRE_Real w   = gauss_w[ix] * gauss_w[iy] * detJ;
+
+               HYPRE_Real N[4], dN_dxi[4], dN_deta[4];
+               q1_shape_ref_2d(xi, eta, N, dN_dxi, dN_deta);
+
+               HYPRE_Real dN_dx[4], dN_dy[4];
+               for (int a = 0; a < 4; a++)
+               {
+                  dN_dx[a] = dN_dxi[a] * Jinv[0];
+                  dN_dy[a] = dN_deta[a] * Jinv[1];
+               }
+
+               HYPRE_Real u_q = 0.0, v_q = 0.0;
+               if (mode == PCD_MATRIX_CONVDIF)
+               {
+                  for (int a = 0; a < 4; a++)
+                  {
+                     u_q += N[a] * ue[a][0];
+                     v_q += N[a] * ue[a][1];
+                  }
+               }
+
+               for (int a = 0; a < 4; a++)
+               {
+                  for (int b = 0; b < 4; b++)
+                  {
+                     switch (mode)
+                     {
+                        case PCD_MATRIX_MASS:
+                           K_elem[a][b] += w * N[a] * N[b];
+                           break;
+                        case PCD_MATRIX_AL_FP:
+                           /* Scaled pressure mass so that with apply_order 0 and
+                            * Ap = Mp the PCD action Mp^-1 Fp Mp^-1 collapses to
+                            * the augmented-Lagrangian Schur inverse
+                            * S^-1 ~ (nu+gamma) Mp^-1 (Benzi-Olshanskii: the
+                            * augmented Schur S ~ (nu+gamma)^-1 Mp, so its inverse
+                            * carries the +(nu+gamma) factor, not 1/(nu+gamma)). */
+                           K_elem[a][b] += w * N[a] * N[b] * (nu + params->al_gamma);
+                           break;
+                        case PCD_MATRIX_LAPLACE:
+                           K_elem[a][b] +=
+                              w * (dN_dx[a] * dN_dx[b] + dN_dy[a] * dN_dy[b]);
+                           break;
+                        case PCD_MATRIX_CONVDIF:
+                           K_elem[a][b] +=
+                              w * (N[a] * N[b] / params->dt +
+                                   N[a] * (u_q * dN_dx[b] + v_q * dN_dy[b]) +
+                                   nu * (dN_dx[a] * dN_dx[b] + dN_dy[a] * dN_dy[b]));
+                           if (params->pcd_supg)
+                           {
+                              /* Streamline diffusion: tau (u.grad Nb)(u.grad Na) */
+                              K_elem[a][b] += w * tau_e *
+                                              (u_q * dN_dx[b] + v_q * dN_dy[b]) *
+                                              (u_q * dN_dx[a] + v_q * dN_dy[a]);
+                           }
+                           break;
+                     }
+                  }
+               }
+            }
+         }
+
+         /* Accumulate owned rows; a pinned reference node (0,0) is set to
+          * identity after the element loop. */
+         for (int a = 0; a < 4; a++)
+         {
+            if (pid[a] < pcd->p_ilower || pid[a] > pcd->p_iupper) continue;
+            if (pinned && ng[a][0] == 0 && ng[a][1] == 0) continue;
+
+            /* Ap is solved with PCG in the Taylor-Hood recipe. Eliminate
+             * the reference column as well as its row to preserve symmetry. */
+            if (mode == PCD_MATRIX_LAPLACE)
+            {
+               for (int b = 0; b < 4; b++)
+               {
+                  if (ng[b][0] == 0 && ng[b][1] == 0) K_elem[a][b] = 0.0;
+               }
+            }
+            HYPRE_Int ncols = 4;
+            HYPRE_IJMatrixAddToValues(M, 1, &ncols, &pid[a], pid, K_elem[a]);
+         }
+      }
+   }
+
+   /* Pinned pressure reference node: identity row */
+   if (pinned && pstarts[0][p[0]] == 0 && pstarts[1][p[1]] == 0)
+   {
+      HYPRE_BigInt row = NodeToPCDIndex(mesh, (HYPRE_BigInt[]){0, 0}, pcd->coarse_starts);
+      HYPRE_Real   one = 1.0;
+      HYPRE_Int    ncols = 1;
+      HYPRE_IJMatrixSetValues(M, 1, &ncols, &row, &row, &one);
+   }
+
+   HYPRE_IJMatrixAssemble(M);
+   *mat_ptr = M;
+
+   return 0;
+}
+
+/*--------------------------------------------------------------------------
+ * Create PCD operators: coarse numbering + constant matrices (Mp, Ap)
+ *--------------------------------------------------------------------------*/
+int
+CreatePCDOperators(DistMesh2D *mesh, LidCavityParams *params, PCDOperators **pcd_ptr)
+{
+   PCDOperators *pcd = (PCDOperators *)calloc(1, sizeof(PCDOperators));
+   int           num_procs;
+   long long     my_size, *sizes;
+
+   MPI_Comm_size(mesh->cart_comm, &num_procs);
+   sizes   = (long long *)malloc((size_t)num_procs * sizeof(long long));
+   my_size = (long long)mesh->local_size;
+   MPI_Allgather(&my_size, 1, MPI_LONG_LONG, sizes, 1, MPI_LONG_LONG, mesh->cart_comm);
+
+   pcd->coarse_starts =
+      (HYPRE_BigInt *)malloc((size_t)(num_procs + 1) * sizeof(HYPRE_BigInt));
+   pcd->coarse_starts[0] = 0;
+   for (int q = 0; q < num_procs; q++)
+   {
+      pcd->coarse_starts[q + 1] = pcd->coarse_starts[q] + (HYPRE_BigInt)sizes[q];
+   }
+   free(sizes);
+
+   pcd->p_ilower = pcd->coarse_starts[mesh->mypid];
+   pcd->p_iupper = pcd->coarse_starts[mesh->mypid + 1] - 1;
+
+   BuildPCDMatrix(mesh, params, pcd, PCD_MATRIX_MASS, NULL, NULL, &pcd->Mp);
+   BuildPCDMatrix(mesh, params, pcd, PCD_MATRIX_LAPLACE, NULL, NULL, &pcd->Ap);
+   pcd->Fp    = NULL;
+   pcd->Fp_al = NULL;
+
+   /* Augmented-Lagrangian Schur approximation is constant (scaled mass), so
+    * build it once here instead of per Newton step. */
+   if (params->al_gamma > 0.0)
+   {
+      BuildPCDMatrix(mesh, params, pcd, PCD_MATRIX_AL_FP, NULL, NULL, &pcd->Fp_al);
+   }
+
+   *pcd_ptr = pcd;
+   return 0;
+}
+
+/*--------------------------------------------------------------------------
+ * Serial 3D PCD pressure-space matrix (8-node hex). Q1-Q1 shares the velocity
+ * and pressure grids, so the convection velocity is read straight from u_now
+ * (4 dofs/node). Coarse (MGR pressure) numbering equals the node order for the
+ * serial single block, so the PCD row id is just the node global id.
+ *--------------------------------------------------------------------------*/
+static int
+BuildPCDMatrix3D(DistMesh2D *mesh, LidCavityParams *params, PCDOperators *pcd, int mode,
+                 HYPRE_Real *u_now, HYPRE_IJMatrix *mat_ptr)
+{
+   const HYPRE_Int Nx = mesh->gdims[0], Ny = mesh->gdims[1], Nz = mesh->gdims[2];
+   const int       pinned = PCDPinsPressureNode(params, mode);
+   HYPRE_IJMatrix  M;
+
+   HYPRE_IJMatrixCreate(MPI_COMM_WORLD, pcd->p_ilower, pcd->p_iupper, pcd->p_ilower,
+                        pcd->p_iupper, &M);
+   HYPRE_IJMatrixSetObjectType(M, HYPRE_PARCSR);
+   HYPRE_Int  local_rows = (HYPRE_Int)(pcd->p_iupper - pcd->p_ilower + 1);
+   HYPRE_Int *nnzrow     = (HYPRE_Int *)malloc((size_t)local_rows * sizeof(HYPRE_Int));
+   for (HYPRE_Int r = 0; r < local_rows; r++) nnzrow[r] = 27;
+   HYPRE_IJMatrixSetRowSizes(M, nnzrow);
+   free(nnzrow);
+   HYPREDRV_IJ_MATRIX_INIT_HOST(M);
+
+   const HYPRE_Real hx         = params->L[0] / (Nx - 1);
+   const HYPRE_Real hy         = params->L[1] / (Ny - 1);
+   const HYPRE_Real hz         = params->L[2] / (Nz - 1);
+   const HYPRE_Real Jinv[3]    = {2.0 / hx, 2.0 / hy, 2.0 / hz};
+   const HYPRE_Real detJ       = (hx * hy * hz) / 8.0;
+   const HYPRE_Real nu         = 1.0 / params->Re;
+   const int        hoff[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                                  {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+
+   for (HYPRE_BigInt gz = 0; gz < Nz - 1; gz++)
+      for (HYPRE_BigInt gy = 0; gy < Ny - 1; gy++)
+         for (HYPRE_BigInt gx = 0; gx < Nx - 1; gx++)
+         {
+            HYPRE_Real   K_elem[8][8] = {{0}};
+            HYPRE_Real   ue[8][3]     = {{0}};
+            HYPRE_BigInt ng[8][3], pid[8];
+            for (int a = 0; a < 8; a++)
+            {
+               ng[a][0] = gx + hoff[a][0];
+               ng[a][1] = gy + hoff[a][1];
+               ng[a][2] = gz + hoff[a][2];
+               pid[a]   = grid2idx3d(ng[a][0], ng[a][1], ng[a][2], Nx, Ny);
+               if (mode == PCD_MATRIX_CONVDIF && u_now)
+               {
+                  HYPRE_BigInt off = (params->disc == 1)
+                                        ? 3 * vnode3(2 * ng[a][0], 2 * ng[a][1],
+                                                     2 * ng[a][2], 2 * Nx - 1, 2 * Ny - 1)
+                                        : 4 * pid[a];
+                  ue[a][0]         = u_now[off + 0];
+                  ue[a][1]         = u_now[off + 1];
+                  ue[a][2]         = u_now[off + 2];
+               }
+            }
+
+            /* SUPG streamline-diffusion parameter (matches the momentum SUPG) */
+            HYPRE_Real tau_e = 0.0;
+            if (mode == PCD_MATRIX_CONVDIF && params->pcd_supg)
+            {
+               HYPRE_Real um = 0, vm = 0, wm = 0;
+               for (int a = 0; a < 8; a++)
+               {
+                  um += ue[a][0];
+                  vm += ue[a][1];
+                  wm += ue[a][2];
+               }
+               HYPRE_Real umag = sqrt(um * um + vm * vm + wm * wm) / 8.0;
+               HYPRE_Real he   = sqrt(hx * hx + hy * hy + hz * hz);
+               HYPRE_Real t1   = (2.0 / params->dt) * (2.0 / params->dt);
+               HYPRE_Real t2   = (2.0 * umag / he) * (2.0 * umag / he);
+               HYPRE_Real t3   = (4.0 * nu / (he * he)) * (4.0 * nu / (he * he));
+               tau_e           = 1.0 / sqrt(t1 + t2 + t3);
+            }
+
+            for (int iz = 0; iz < 2; iz++)
+               for (int iy = 0; iy < 2; iy++)
+                  for (int ix = 0; ix < 2; ix++)
+                  {
+                     HYPRE_Real w = gauss_w[ix] * gauss_w[iy] * gauss_w[iz] * detJ;
+                     HYPRE_Real N[8], dNr[8], dNs[8], dNt[8];
+                     q1_shape_ref_3d(gauss_x[ix], gauss_x[iy], gauss_x[iz], N, dNr, dNs,
+                                     dNt);
+                     HYPRE_Real dN_dx[8], dN_dy[8], dN_dz[8];
+                     for (int a = 0; a < 8; a++)
+                     {
+                        dN_dx[a] = dNr[a] * Jinv[0];
+                        dN_dy[a] = dNs[a] * Jinv[1];
+                        dN_dz[a] = dNt[a] * Jinv[2];
+                     }
+                     HYPRE_Real uq = 0, vq = 0, wq = 0;
+                     if (mode == PCD_MATRIX_CONVDIF)
+                        for (int a = 0; a < 8; a++)
+                        {
+                           uq += N[a] * ue[a][0];
+                           vq += N[a] * ue[a][1];
+                           wq += N[a] * ue[a][2];
+                        }
+                     for (int a = 0; a < 8; a++)
+                        for (int b = 0; b < 8; b++)
+                        {
+                           switch (mode)
+                           {
+                              case PCD_MATRIX_MASS:
+                                 K_elem[a][b] += w * N[a] * N[b];
+                                 break;
+                              case PCD_MATRIX_AL_FP:
+                                 K_elem[a][b] +=
+                                    w * N[a] * N[b] * (nu + params->al_gamma);
+                                 break;
+                              case PCD_MATRIX_LAPLACE:
+                                 K_elem[a][b] +=
+                                    w * (dN_dx[a] * dN_dx[b] + dN_dy[a] * dN_dy[b] +
+                                         dN_dz[a] * dN_dz[b]);
+                                 break;
+                              case PCD_MATRIX_CONVDIF:
+                                 K_elem[a][b] +=
+                                    w * (N[a] * N[b] / params->dt +
+                                         N[a] * (uq * dN_dx[b] + vq * dN_dy[b] +
+                                                 wq * dN_dz[b]) +
+                                         nu * (dN_dx[a] * dN_dx[b] + dN_dy[a] * dN_dy[b] +
+                                               dN_dz[a] * dN_dz[b]));
+                                 if (params->pcd_supg)
+                                 {
+                                    HYPRE_Real cb =
+                                       uq * dN_dx[b] + vq * dN_dy[b] + wq * dN_dz[b];
+                                    HYPRE_Real ca =
+                                       uq * dN_dx[a] + vq * dN_dy[a] + wq * dN_dz[a];
+                                    K_elem[a][b] += w * tau_e * cb * ca;
+                                 }
+                                 break;
+                           }
+                        }
+                  }
+
+            for (int a = 0; a < 8; a++)
+            {
+               if (pinned && ng[a][0] == 0 && ng[a][1] == 0 && ng[a][2] == 0) continue;
+               if (mode == PCD_MATRIX_LAPLACE)
+               {
+                  for (int b = 0; b < 8; b++)
+                  {
+                     if (ng[b][0] == 0 && ng[b][1] == 0 && ng[b][2] == 0)
+                        K_elem[a][b] = 0.0;
+                  }
+               }
+               HYPRE_Int ncols = 8;
+               HYPRE_IJMatrixAddToValues(M, 1, &ncols, &pid[a], pid, K_elem[a]);
+            }
+         }
+
+   /* Pinned pressure reference node (0,0,0): identity row */
+   if (pinned)
+   {
+      HYPRE_BigInt row   = 0;
+      HYPRE_Real   one   = 1.0;
+      HYPRE_Int    ncols = 1;
+      HYPRE_IJMatrixSetValues(M, 1, &ncols, &row, &row, &one);
+   }
+
+   HYPRE_IJMatrixAssemble(M);
+   *mat_ptr = M;
+   return 0;
+}
+
+int
+CreatePCDOperators3D(DistMesh2D *mesh, LidCavityParams *params, PCDOperators **pcd_ptr)
+{
+   PCDOperators *pcd = (PCDOperators *)calloc(1, sizeof(PCDOperators));
+   /* Serial single block: coarse numbering == node order */
+   pcd->coarse_starts    = (HYPRE_BigInt *)malloc(2 * sizeof(HYPRE_BigInt));
+   pcd->coarse_starts[0] = 0;
+   pcd->coarse_starts[1] = (HYPRE_BigInt)mesh->local_size;
+   pcd->p_ilower         = 0;
+   pcd->p_iupper         = (HYPRE_BigInt)mesh->local_size - 1;
+
+   BuildPCDMatrix3D(mesh, params, pcd, PCD_MATRIX_MASS, NULL, &pcd->Mp);
+   BuildPCDMatrix3D(mesh, params, pcd, PCD_MATRIX_LAPLACE, NULL, &pcd->Ap);
+   pcd->Fp    = NULL;
+   pcd->Fp_al = NULL;
+   if (params->al_gamma > 0.0)
+   {
+      BuildPCDMatrix3D(mesh, params, pcd, PCD_MATRIX_AL_FP, NULL, &pcd->Fp_al);
+   }
+   *pcd_ptr = pcd;
+   return 0;
+}
+
+int
+BuildPCDFp3D(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *u_now,
+             PCDOperators *pcd)
+{
+   if (pcd->Fp)
+   {
+      HYPRE_IJMatrixDestroy(pcd->Fp);
+      pcd->Fp = NULL;
+   }
+   return BuildPCDMatrix3D(mesh, params, pcd, PCD_MATRIX_CONVDIF, u_now, &pcd->Fp);
+}
+
+/*--------------------------------------------------------------------------
+ * (Re)build Fp = Mp/dt + Np(u_k) + nu*Ap for the current Newton state
+ *--------------------------------------------------------------------------*/
+int
+BuildPCDFp(DistMesh2D *mesh, LidCavityParams *params, HYPRE_Real *u_now, GhostData *g_u_k,
+           PCDOperators *pcd)
+{
+   if (pcd->Fp)
+   {
+      HYPRE_IJMatrixDestroy(pcd->Fp);
+      pcd->Fp = NULL;
+   }
+
+   return BuildPCDMatrix(mesh, params, pcd, PCD_MATRIX_CONVDIF, u_now, g_u_k, &pcd->Fp);
+}
+
+/*--------------------------------------------------------------------------
+ * (Re)build Fp for the Q2-Q1 (Taylor-Hood) discretization.
+ *
+ * The convection term needs the velocity at the Q1 pressure nodes. In the
+ * Taylor-Hood layout the pressure node (gpx, gpy) coincides with the Q2
+ * velocity corner node (2*gpx, 2*gpy), which - because the velocity grid
+ * partition is exactly twice the pressure partition (ctx->vps = 2*pstarts) -
+ * is owned by the same rank. We therefore sample the velocity at the local
+ * pressure nodes into an interleaved (u, v, 0) field on the pressure mesh and
+ * reuse the Q1-Q1 convection-diffusion assembly (with the standard
+ * pressure-mesh ghost exchange for partition-boundary elements).
+ *--------------------------------------------------------------------------*/
+int
+BuildPCDFpQ2Q1(DistMesh2D *mesh, LidCavityParams *params, Q2Q1Ctx *ctx, HYPRE_Real *u_now,
+               PCDOperators *pcd)
+{
+   int nx  = (int)mesh->nlocal[0];
+   int ny  = (int)mesh->nlocal[1];
+   int wvx = (int)ctx->wvx; /* local velocity-grid width */
+
+   if (!pcd->u_pres)
+   {
+      pcd->u_pres =
+         (HYPRE_Real *)calloc((size_t)(3 * mesh->local_size), sizeof(HYPRE_Real));
+      CreateGhostData(mesh, &pcd->g_vel);
+   }
+
+   /* Sample the Q2 velocity at each locally-owned pressure (Q1) node. The
+    * velocity dof block occupies the first 2*Wv local entries of u_now, with
+    * node-interleaved components: local dof = 2*lvi + c (see Q2Q1VelDof). */
+   for (int ly = 0; ly < ny; ly++)
+   {
+      for (int lx = 0; lx < nx; lx++)
+      {
+         int          pi         = ly * nx + lx;
+         HYPRE_BigInt lvi        = (HYPRE_BigInt)(2 * ly) * wvx + (2 * lx);
+         pcd->u_pres[3 * pi + 0] = u_now[2 * lvi + 0];
+         pcd->u_pres[3 * pi + 1] = u_now[2 * lvi + 1];
+         pcd->u_pres[3 * pi + 2] = 0.0;
+      }
+   }
+
+   ExchangeVectorGhosts(mesh, pcd->u_pres, pcd->g_vel);
+
+   if (pcd->Fp)
+   {
+      HYPRE_IJMatrixDestroy(pcd->Fp);
+      pcd->Fp = NULL;
+   }
+   return BuildPCDMatrix(mesh, params, pcd, PCD_MATRIX_CONVDIF, pcd->u_pres, pcd->g_vel,
+                         &pcd->Fp);
+}
+
+/*--------------------------------------------------------------------------
+ * Destroy PCD operators
+ *--------------------------------------------------------------------------*/
+int
+DestroyPCDOperators(PCDOperators **pcd_ptr)
+{
+   PCDOperators *pcd = *pcd_ptr;
+   if (!pcd) return 0;
+
+   if (pcd->Mp) HYPRE_IJMatrixDestroy(pcd->Mp);
+   if (pcd->Ap) HYPRE_IJMatrixDestroy(pcd->Ap);
+   if (pcd->Fp) HYPRE_IJMatrixDestroy(pcd->Fp);
+   if (pcd->Fp_al) HYPRE_IJMatrixDestroy(pcd->Fp_al);
+   if (pcd->g_vel) DestroyGhostData(&pcd->g_vel);
+   free(pcd->u_pres);
+   free(pcd->coarse_starts);
+   free(pcd);
+   *pcd_ptr = NULL;
+
+   return 0;
 }
 
 /*--------------------------------------------------------------------------
@@ -2591,11 +4548,15 @@ main(int argc, char *argv[])
    LidCavityParams params;
    DistMesh2D     *mesh;
    Discretization *disc = NULL;
+   PCDOperators   *pcd  = NULL;
    HYPRE_IJMatrix  A;
    HYPRE_IJVector  b;
    HYPRE_IJVector  vec_s[2];
    HYPRE_Real     *u_old;
    HYPRE_Real     *u_now;
+   HYPRE_Complex  *ls_u_saved = NULL;
+   HYPRE_Complex  *ls_du      = NULL;
+   HYPRE_Int       ls_cap     = 0;
 
    MPI_Init(&argc, &argv);
    MPI_Comm_rank(comm, &myid);
@@ -2626,11 +4587,25 @@ main(int argc, char *argv[])
    config_arg =
       params.yaml_file ? params.yaml_file : (char *)DiscretizationDefaultConfig(&params);
 
-   if (params.disc && params.visualize)
+   if (params.use_pcd && !params.yaml_file && !strstr(config_arg, "pcd"))
+   {
+      int selected = 0;
+      for (int i = 0; i < params.hypredrv_argc; i++)
+      {
+         if (strstr(params.hypredrv_argv[i], "pcd")) selected = 1;
+      }
+      if (!selected && !myid)
+      {
+         printf("Warning: the built-in solver does not use the PCD operators; select a "
+                "'pcd' coarsest level with -i, e.g. -i fgmres-mgr-pcd.yml\n");
+      }
+   }
+
+   if ((params.disc || params.dim == 3) && params.visualize)
    {
       if (!myid)
       {
-         printf("Warning: visualization is not supported with -disc q2q1; disabling\n");
+         printf("Warning: visualization supports 2D Q1-Q1 runs only; disabling\n");
       }
       params.visualize = 0;
    }
@@ -2641,9 +4616,15 @@ main(int argc, char *argv[])
       printf("=====================================================\n");
       printf("          Lid-Driven Cavity Problem Setup\n");
       printf("=====================================================\n");
-      printf("Physical dimensions:     %d x %d\n", (int)params.L[0], (int)params.L[1]);
-      printf("Grid dimensions (nodes): %d x %d\n", (int)params.N[0], (int)params.N[1]);
-      printf("Processor topology:      %d x %d\n", (int)params.P[0], (int)params.P[1]);
+      const char *disc_names[] = {"Q1-Q1 stabilized", "Q2-Q1 (Taylor-Hood)",
+                                  "RT0-P0 (H(div))"};
+      printf("Physical dimensions:     %d x %d", (int)params.L[0], (int)params.L[1]);
+      if (params.dim == 3) printf(" x %d", (int)params.L[2]);
+      printf("\nGrid dimensions (nodes): %d x %d", (int)params.N[0], (int)params.N[1]);
+      if (params.dim == 3) printf(" x %d", (int)params.N[2]);
+      printf("\nProcessor topology:      %d x %d", (int)params.P[0], (int)params.P[1]);
+      if (params.dim == 3) printf(" x %d", (int)params.P[2]);
+      printf("\n");
       printf("Reynolds number:         %.1e\n", (double)params.Re);
       printf("Initial time step:       %.1e\n", (double)params.dt);
       printf("Adaptive time stepping:  %s\n", params.adaptive_dt ? "true" : "false");
@@ -2652,8 +4633,7 @@ main(int argc, char *argv[])
          printf("Maximum CFL:             %.1f\n", (double)params.max_cfl);
       }
       printf("Regularized lid BC:      %s\n", params.regularize_bc ? "true" : "false");
-      printf("Discretization:          %s\n",
-             params.disc ? "Q2-Q1 (Taylor-Hood)" : "Q1-Q1 stabilized");
+      printf("Discretization:          %s\n", disc_names[params.disc]);
       printf("Final time:              %.1e\n", (double)params.final_time);
       if (params.visualize)
       {
@@ -2709,8 +4689,22 @@ main(int argc, char *argv[])
       HYPREDRV_SAFE_CALL(HYPREDRV_InputArgsParse(hypredrv_argc, hypredrv_argv, hypredrv));
    }
    /* Create distributed mesh object */
-   CreateDistMesh2D(comm, params.L[0], params.L[1], params.N[0], params.N[1], params.P[0],
-                    params.P[1], &mesh);
+   if (params.dim == 3)
+   {
+      if (CreateDistMesh3D(comm, params.L[0], params.L[1], params.L[2], params.N[0],
+                           params.N[1], params.N[2], params.P[0], params.P[1],
+                           params.P[2], &mesh))
+      {
+         MPI_Finalize();
+         return 1;
+      }
+   }
+   else
+   {
+      CreateDistMesh2D(comm, params.L[0], params.L[1], params.N[0], params.N[1],
+                       params.P[0], params.P[1], &mesh);
+      mesh->dim = 2;
+   }
 
    /* Create the discretization dispatch context (ghost data or Q2-Q1 grids) */
    if (DiscretizationCreate(&params, mesh, &disc))
@@ -2728,15 +4722,76 @@ main(int argc, char *argv[])
    }
    HYPREDRV_SAFE_CALL(HYPREDRV_StateVectorSet(hypredrv, 2, vec_s));
 
+   /* The pressure mesh is fixed. Build Mp and Ap once and update Fp at
+    * each Newton step for both Q1-Q1 and Q2-Q1 (RT0 builds its own operators). */
+   if (params.use_pcd && params.disc != 2 && params.dim == 3)
+   {
+      CreatePCDOperators3D(mesh, &params, &pcd);
+   }
+   else if (params.use_pcd && params.disc != 2)
+   {
+      CreatePCDOperators(mesh, &params, &pcd);
+   }
+
+   if (params.disc == 2)
+   {
+      /* RT0/H(div): register ADS aux operators (G, C, coords) and the AL scaled-mass
+       * PCD Schur operators once; constant in the mesh. */
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT, (HYPRE_Matrix)disc->rt0_G));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_DISCRETE_CURL, (HYPRE_Matrix)disc->rt0_C));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+         hypredrv, HYPREDRV_AUX_VEC_COORD_X, (HYPRE_Vector)disc->rt0_coord[0]));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+         hypredrv, HYPREDRV_AUX_VEC_COORD_Y, (HYPRE_Vector)disc->rt0_coord[1]));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVector(
+         hypredrv, HYPREDRV_AUX_VEC_COORD_Z, (HYPRE_Vector)disc->rt0_coord[2]));
+   }
+
+   /* The scaled-mass Schur operators of the augmented Lagrangian are constant:
+    * with apply_order 0 the PCD action Mp^-1 Fp Mp^-1 equals (nu+gamma) Mp^-1
+    * before the sign. Set them once, since each call forces a new MGR setup. */
+   if (params.disc == 2)
+   {
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_FP, (HYPRE_Matrix)disc->rt0_Fp));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_AP, (HYPRE_Matrix)disc->rt0_Mp));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_MP, (HYPRE_Matrix)disc->rt0_Mp));
+   }
+   else if (params.use_pcd && params.al_gamma > 0.0)
+   {
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_FP, (HYPRE_Matrix)pcd->Fp_al));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_AP, (HYPRE_Matrix)pcd->Mp));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_MP, (HYPRE_Matrix)pcd->Mp));
+   }
+   else if (params.use_pcd)
+   {
+      /* Ap and Mp are constant on the fixed mesh; only Fp updates per Newton step. */
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_AP, (HYPRE_Matrix)pcd->Ap));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+         hypredrv, HYPREDRV_AUX_MAT_PCD_MP, (HYPRE_Matrix)pcd->Mp));
+   }
+
    double  current_time = 0.0;
    double *step_times   = NULL;
    int     step_cap     = 0;
    int     newton_iter, t_step = 0;
 
    /* Time solver loop */
-   for (t_step = 0; current_time < params.final_time; ++t_step)
+   for (t_step = 0;
+        params.nsteps > 0 ? (t_step < params.nsteps)
+                          : ((t_step == 0 && current_time < params.final_time) ||
+                             (params.final_time - current_time > 1.0e-12 * params.dt));
+        ++t_step)
    {
-      if (current_time + params.dt > params.final_time)
+      if (params.nsteps == 0 && current_time + params.dt > params.final_time)
       {
          params.dt = params.final_time - current_time;
       }
@@ -2808,6 +4863,28 @@ main(int argc, char *argv[])
          HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetPrecMatrix(hypredrv, NULL));
          HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemResetInitialGuess(hypredrv));
 
+         /* Rebuild Fp at the current Newton state and pass the PCD operators.
+          * Q1-Q1 uses disc->g_u_k (already exchanged above); Q2-Q1 samples the
+          * Q2 velocity at the Q1 pressure nodes (BuildPCDFpQ2Q1). The constant
+          * RT0 and augmented-Lagrangian operators were set before the time loop. */
+         if (params.use_pcd && params.disc != 2 && params.al_gamma <= 0.0)
+         {
+            if (params.dim == 3)
+            {
+               BuildPCDFp3D(mesh, &params, u_now, pcd);
+            }
+            else if (params.disc)
+            {
+               BuildPCDFpQ2Q1(mesh, &params, disc->q2q1, u_now, pcd);
+            }
+            else
+            {
+               BuildPCDFp(mesh, &params, u_now, disc->g_u_k, pcd);
+            }
+            HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+               hypredrv, HYPREDRV_AUX_MAT_PCD_FP, (HYPRE_Matrix)pcd->Fp));
+         }
+
          if (params.verbose & 0x4)
          {
             if (!myid) printf("Printing linear system...");
@@ -2819,20 +4896,69 @@ main(int argc, char *argv[])
          HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverCreate(hypredrv));
          HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverSetup(hypredrv));
          HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverApply(hypredrv));
+         /* Capture the linear iteration count now: a line search below re-builds
+          * the Newton system for residual evaluation, which resets solver stats. */
+         int ls_num_iter = 0;
+         HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverGetNumIter(hypredrv, &ls_num_iter));
          HYPREDRV_SAFE_CALL(HYPREDRV_LinearSolverDestroy(hypredrv));
 
-         /* U = U + ΔU */
-         HYPREDRV_SAFE_CALL(HYPREDRV_StateVectorApplyCorrection(hypredrv, 0));
+         /* U = U + ΔU, optionally with a backtracking (Armijo) line search for
+          * Newton globalization. At high Re/CFL the full Newton step from a cold
+          * start can overshoot and diverge even with an exact linear solve; the
+          * line search damps the step to keep the nonlinear residual decreasing,
+          * which is a nonlinear-solver concern independent of the preconditioner. */
+         if (!params.linesearch)
+         {
+            HYPREDRV_SAFE_CALL(HYPREDRV_StateVectorApplyCorrection(hypredrv, 0));
+         }
+         else
+         {
+            HYPRE_Int      nloc  = (HYPRE_Int)(mesh->dof_iupper - mesh->dof_ilower + 1);
+            HYPRE_Complex *u_cur = NULL;
+            if (ls_cap < nloc)
+            {
+               free(ls_u_saved);
+               free(ls_du);
+               ls_u_saved = (HYPRE_Complex *)malloc((size_t)nloc * sizeof(HYPRE_Complex));
+               ls_du      = (HYPRE_Complex *)malloc((size_t)nloc * sizeof(HYPRE_Complex));
+               ls_cap     = nloc;
+            }
+            HYPREDRV_SAFE_CALL(HYPREDRV_StateVectorGetValues(hypredrv, 0, &u_cur));
+            for (HYPRE_Int i = 0; i < nloc; i++) ls_u_saved[i] = u_cur[i];
+            HYPREDRV_SAFE_CALL(HYPREDRV_StateVectorApplyCorrection(hypredrv, 0));
+            /* Applying the correction can migrate the state to the device. */
+            HYPREDRV_SAFE_CALL(HYPREDRV_StateVectorGetValues(hypredrv, 0, &u_cur));
+            for (HYPRE_Int i = 0; i < nloc; i++) ls_du[i] = u_cur[i] - ls_u_saved[i];
+
+            /* residual at the full step, then backtrack while it exceeds the
+             * pre-step residual (res_norm) by the Armijo measure */
+            HYPRE_Real alpha = 1.0, res_try = 0.0;
+            for (int bt = 0; bt < 6; bt++)
+            {
+               HYPRE_IJMatrix Als;
+               HYPRE_IJVector bls;
+               DiscretizationExchangeGhosts(disc, u_cur, SOLUTION_CURRENT);
+               DiscretizationBuildNewtonSystem(disc, hypredrv, u_old, u_cur, &Als, &bls,
+                                               &res_try);
+               HYPRE_IJMatrixDestroy(Als);
+               HYPRE_IJVectorDestroy(bls);
+               if (res_try <= (1.0 - 1.0e-4 * alpha) * res_norm || alpha < 0.06) break;
+               alpha *= 0.5;
+               for (HYPRE_Int i = 0; i < nloc; i++)
+                  u_cur[i] = ls_u_saved[i] + alpha * ls_du[i];
+            }
+            if (params.verbose > 0 && alpha < 1.0 && !myid)
+               printf("    [line search] alpha=%.3g (res %.2e -> %.2e)\n", (double)alpha,
+                      (double)res_norm, (double)res_try);
+         }
 
          /* Report running log */
          if (params.verbose > 0)
          {
-            int    num_iterations;
-            double cfl = params.dt / mesh->h[2];
+            int    num_iterations = ls_num_iter;
+            double cfl            = params.dt / mesh->h[2];
             double norm_u, norm_v, norm_p;
 
-            HYPREDRV_SAFE_CALL(
-               HYPREDRV_LinearSolverGetNumIter(hypredrv, &num_iterations));
             DiscretizationComputeNorms(disc, b, &norm_u, &norm_v, &norm_p);
             if (!myid)
             {
@@ -2860,10 +4986,12 @@ main(int argc, char *argv[])
       HYPREDRV_SAFE_CALL(HYPREDRV_AnnotateLevelEnd(hypredrv, 0, "timestep", t_step));
 
       /* Save output */
-      if (params.visualize)
+      if (params.visualize && params.dim != 3)
       {
-         int is_last_timestep = (current_time >= params.final_time);
-         int write_all        = (params.visualize & 0x4) != 0;
+         int is_last_timestep =
+            params.nsteps > 0 ? (t_step + 1 >= params.nsteps)
+                              : (params.final_time - current_time <= 1.0e-12 * params.dt);
+         int write_all = (params.visualize & 0x4) != 0;
          if (write_all || is_last_timestep)
          {
             /* Re-fetch: a Newton pass that hit the iteration cap corrected (and,
@@ -2877,15 +5005,18 @@ main(int argc, char *argv[])
       HYPREDRV_SAFE_CALL(HYPREDRV_StateVectorUpdateAll(hypredrv));
    }
 
-   /* Report a solution observable that is comparable between discretizations */
+   /* StateVectorUpdateAll rotated the completed solution into slot 1. */
    if (params.verbose > 0)
    {
-      HYPREDRV_SAFE_CALL(HYPREDRV_StateVectorGetValues(hypredrv, 0, &u_now));
+      HYPREDRV_SAFE_CALL(HYPREDRV_StateVectorGetValues(hypredrv, 1, &u_now));
       double ke = DiscretizationKineticEnergy(disc, u_now);
       if (!myid) printf("\nFinal kinetic energy: %.6e\n", ke);
    }
 
    /* Free memory */
+   free(ls_u_saved);
+   free(ls_du);
+   DestroyPCDOperators(&pcd);
    DestroyDistMesh2D(&mesh);
    DiscretizationDestroy(&disc);
    for (int i = 0; i < 2; i++)

@@ -225,16 +225,15 @@ they must outlive the session). Indices are zero-based.
    * - Linear system
      - ``linear_system_build!``, ``linear_system_read_matrix!``,
        ``print_linear_system``, ``compute_eigenspectrum!``
-   * - Dofmaps and null spaces
+   * - Dofmaps and auxiliary arrays
      - ``set_interleaved_dofmap!``, ``set_contiguous_dofmap!``, ``read_dofmap!``,
-       ``print_dofmap``, ``set_near_null_space!``, ``set_null_space!``
+       ``print_dofmap``, ``set_aux_vector!``
    * - Data access
      - ``get_solution_values``, ``get_solution_length``, ``get_rhs_values``,
        ``get_matrix_handle``, ``get_rhs_handle``, ``get_solution_handle``
    * - Opaque handles
      - ``set_matrix_handle!``, ``set_prec_matrix_handle!``,
-       ``set_discrete_gradient_handle!``, ``set_discrete_curl_handle!``,
-       ``set_coordinates_handles!``, ``set_coarse_schur_handle!``,
+       ``set_aux_matrix_handle!``, ``set_aux_vector_handle!``,
        ``set_rhs_handle!``, ``set_solution_handle!``,
        ``set_reference_solution_handle!``
    * - State vectors

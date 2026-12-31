@@ -76,13 +76,8 @@ typedef struct PreconOperators_struct
    HYPRE_IJMatrix             G, C;
    HYPRE_IJVector             coord[3];
    const hypredrv_MatrixSlot *coarse_schur;
+   const hypredrv_MatrixSlot *pcd; /* Fp, Ap, Mp */
 } PreconOperators;
-
-typedef enum
-{
-   PRECON_OPERATOR_GRADIENT,
-   PRECON_OPERATOR_CURL
-} hypredrv_DiscreteOperator;
 
 typedef struct precon_args_struct
 {
@@ -124,26 +119,27 @@ typedef struct hypre_Precon_struct
    MPI_Comm                       comm;
    const struct PreconOps_struct *ops;
    HYPRE_Int                      setup_called, operators_ok;
-   HYPRE_Precision                precision;
-   precon_args                   *args;
-   struct Stats_struct           *stats;
-   PreconCopies                   copies;
+   /* The PCD operators changed after the last setup: set up again before the next apply,
+    * whatever the reuse policy decides. */
+   HYPRE_Int            operators_changed;
+   HYPRE_Precision      precision;
+   precon_args         *args;
+   struct Stats_struct *stats;
+   PreconCopies         copies;
    /* Struct/SStruct methods: the preconditioning matrix of the last setup. A Krylov
     * solver hands its own operator to the callbacks, and a Struct/SStruct multigrid
     * apply would rebind its finest level to it, so both use this one. Borrowed. */
    HYPRE_Matrix bound;
-   /* AMS and ADS: the operators of creation, to recreate the object. Borrowed: replacing
-    * one destroys the preconditioner. */
+   /* AMS, ADS and MGR: the operators of creation, to recreate the object or to set it up
+    * again. Borrowed: replacing one destroys the preconditioner, except for the PCD
+    * operators, which are read again at every setup. */
    PreconOperators operators;
 } hypre_Precon;
 
 typedef hypre_Precon *HYPRE_Precon;
 
-uint32_t       hypredrv_PreconSetDiscreteOperator(hypredrv_t *, hypredrv_DiscreteOperator,
-                                                  HYPRE_IJMatrix);
-uint32_t       hypredrv_PreconSetCoordinates(hypredrv_t *, HYPRE_IJVector, HYPRE_IJVector,
-                                             HYPRE_IJVector);
-uint32_t       hypredrv_PreconSetCoarseSchur(hypredrv_t *, int, HYPRE_IJMatrix);
+uint32_t       hypredrv_PreconSetAuxMatrix(hypredrv_t *, const char *, HYPRE_IJMatrix);
+uint32_t       hypredrv_PreconSetAuxVector(hypredrv_t *, const char *, HYPRE_IJVector);
 StrArray       hypredrv_PreconGetValidKeys(void);
 StrIntMapArray hypredrv_PreconGetValidTypeIntMap(void);
 void           hypredrv_PreconSetMethodArgs(precon_t, precon_args *, YAMLnode *);

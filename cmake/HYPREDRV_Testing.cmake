@@ -1060,6 +1060,7 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
     hypredrv_check_hypre_version(30200 0)
     hypredrv_check_hypre_version(30200 1)
     hypredrv_check_hypre_version(30201 5)
+    hypredrv_check_hypre_version(30201 12)
     hypredrv_check_hypre_version(30100 5)
     hypredrv_check_hypre_version(30100 38)
     hypredrv_check_hypre_version(30100 50)
@@ -1161,7 +1162,7 @@ if(HYPREDRV_ENABLE_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DI
             add_hypredrive_test(ex3_flow_1proc 1 ex3-flow.yml)
         endif()
         if (HYPREDRV_HAVE_HYPRE_30000_DEV0)
-            if(HYPREDRV_ENABLE_HIP OR HYPRE_ENABLE_CUDA)
+            if(_hypredrv_gpu_enabled)
                 set(_ex7_tagres_require_contains
                     "Initial L2 norm of residual"
                     "Final L2 norm of residual"

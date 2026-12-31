@@ -1,0 +1,67 @@
+linear_system:
+  dof_labels:
+    v_x: 0
+    v_y: 1
+    p:   2
+
+solver:
+  fgmres:
+    max_iter: 200
+    krylov_dim: 200
+    print_level: 0
+    relative_tol: 1.0e-6
+
+preconditioner:
+  mgr:
+    tolerance: 0.0
+    max_iter: 1
+    print_level: 0
+    level:
+      0:
+        f_dofs: [v_x, v_y]
+        f_relaxation:
+          amg:
+            max_iter: 1
+            tolerance: 0.0
+            # The Q2 momentum block has no convection stabilization, so the
+            # default Gauss-Seidel smoother diverges on it at high Reynolds
+            # numbers and large time steps. ILU on the finest level does not.
+            smoother:
+              type: ilu
+              num_levels: 1
+              num_sweeps: 1
+              ilu:
+                type: bj-iluk
+                fill_level: 1
+        g_relaxation: none
+        restriction_type: injection
+        prolongation_type: blk-absrowsum
+        coarse_level_type: rap
+
+    coarsest_level:
+      pcd:
+        apply_order: 1
+        schur_sign: 1  # The momentum and continuity couplings have opposite signs.
+        reuse_ap: on
+        # A few Jacobi-PCG iterations solve with Mp. Lumping it instead costs
+        # about a third more linear iterations. This does not hold for the
+        # stabilized Q1-Q1 pair, which does better with the lumped mass.
+        mass_solver:
+          pcg:
+            max_iter: 5
+            relative_tol: 0.0
+            print_level: 0
+            preconditioner: jacobi
+        # Ap (pressure Laplacian) is SPD (pinned), so solve it with PCG
+        # preconditioned by a single AMG V-cycle.
+        pcg:
+          max_iter: 5
+          relative_tol: 0.0
+          print_level: 0
+          preconditioner:
+            amg:
+              max_iter: 1
+              relaxation:
+                coarse_type: lu_piv
+              coarsening:
+                strong_th: 0.25

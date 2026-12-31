@@ -19,10 +19,11 @@ struct hypredrv_struct
    IntArray               *dofmap;
    hypredrv_MatrixSlot     mat_A, mat_M;
    const input_args       *precmat_sequence_cache_args;
-   hypredrv_VectorSlot     vec_b, vec_x, vec_x0, vec_xref;
-   HYPRE_IJVector          vec_nn, vec_ns;
+   hypredrv_VectorSlot     vec_b, vec_x, vec_x0, vec_xref, vec_nn;
+   HYPRE_IJVector          vec_ns;
    HYPRE_IJVector         *vec_s;
    hypredrv_MatrixSlot     mat_G, mat_C, mat_coarse_schur[MAX_MGR_LEVELS - 1];
+   hypredrv_MatrixSlot     mat_pcd[3]; /* Fp, Ap, Mp: follows lib_mode, alias-tracked */
    HYPRE_Precon            precon;
    hypredrv_Solver        *solver;
    hypredrv_Solver        *kept_solver;
@@ -54,7 +55,23 @@ hypredrv_IJUpdate(hypredrv_VectorSlot *slot, HYPRE_IJVector vector, bool owned)
                                   HYPREDRV_INTERFACE_IJ};
 }
 
+typedef struct
+{
+   hypredrv_MatrixSlot *slot;
+   HYPRE_Matrix         handle;
+   bool                 owned;
+   hypredrv_Interface   kind;
+} hypredrv_MatrixUpdate;
+
+static inline hypredrv_MatrixUpdate
+hypredrv_IJMatUpdate(hypredrv_MatrixSlot *slot, HYPRE_IJMatrix matrix, bool owned)
+{
+   return (hypredrv_MatrixUpdate){slot, (HYPRE_Matrix)matrix, owned,
+                                  HYPREDRV_INTERFACE_IJ};
+}
+
 void hypredrv_ObjectInstallVectors(hypredrv_t *, int, const hypredrv_VectorUpdate *);
+void hypredrv_ObjectInstallMatrices(hypredrv_t *, int, const hypredrv_MatrixUpdate *);
 void hypredrv_ObjectReplaceMatrix(hypredrv_t *, hypredrv_MatrixSlot *, HYPRE_Matrix, bool,
                                   hypredrv_Interface);
 static inline void
@@ -65,6 +82,7 @@ hypredrv_ObjectReplaceIJMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
                                 HYPREDRV_INTERFACE_IJ);
 }
 bool     hypredrv_ObjectHasAttachments(const hypredrv_t *);
+bool     hypredrv_ObjectHasVectorHandle(const hypredrv_t *, HYPRE_Vector);
 uint32_t hypredrv_ObjectCheckInit(void);
 uint32_t hypredrv_ObjectCheckLive(hypredrv_t *);
 void     hypredrv_ObjectInitialize(void);

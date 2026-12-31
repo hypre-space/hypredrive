@@ -99,6 +99,8 @@ test_HelpPrint_topics_table(void)
        {"Help for solver:mumps:cntl:1", "Configuration value", NULL},
        NULL},
       {"preconditioner:mgr:coarsest_level:mumps", {"MUMPS direct solver", NULL}, NULL},
+      {"preconditioner:mgr:coarsest_level:pcd", {"mass_solver", "reuse_ap", NULL}, NULL},
+      {"preconditioner:mgr:coarsest_level:pcd:mass_solver:pcg", {"max_iter", NULL}, NULL},
       {"preconditioner:mgr:level:0:f_relaxation:dsuperlu",
        {"SuperLU_DIST direct solver", NULL},
        NULL},

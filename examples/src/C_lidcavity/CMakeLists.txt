@@ -108,6 +108,104 @@ if(HYPREDRV_ENABLE_TESTING)
         )
         hypredrv_append_test_environment(lidcavity_test_adaptive_reuse_1proc
             "HYPREDRV_LOG_LEVEL=2")
+        if(HYPREDRV_HAVE_HYPRE_30201_DEV12)
+            # The driver assembles the pressure operators for hypre's PCD solver.
+            add_executable_test(lidcavity_test_mgr_pcd_1proc lidcavity 1
+                ARGS -v 1 -n 12 12 -dt 0.1 -tf 0.3 -pcd
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd.yml
+                RUN_SERIAL
+            )
+            add_executable_test(lidcavity_test_mgr_pcd_4proc lidcavity 4
+                ARGS -v 1 -n 12 12 -P 2 2 -dt 0.1 -tf 0.3 -pcd
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd.yml
+            )
+            # PCD on the Q2-Q1 (Taylor-Hood) discretization, with a PCG(+AMG)
+            # solver for the SPD pressure-Laplacian (Ap) block.
+            add_executable_test(lidcavity_test_mgr_pcd_q2q1_1proc lidcavity 1
+                ARGS -v 1 -disc q2q1 -n 12 12 -dt 0.1 -tf 0.3 -pcd
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-q2q1.yml
+                RUN_SERIAL
+            )
+            add_executable_test(lidcavity_test_mgr_pcd_q2q1_4proc lidcavity 4
+                ARGS -v 1 -disc q2q1 -n 12 12 -P 2 2 -dt 0.1 -tf 0.3 -pcd
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-q2q1.yml
+            )
+            # Convection-dominated velocity block: a velocity solver that is not
+            # robust makes every linear solve after the first hit the iteration limit
+            add_executable_test(lidcavity_test_mgr_pcd_q2q1_re1000_1proc lidcavity 1
+                ARGS -v 1 -disc q2q1 -Re 1000 -n 17 17 -dt 3.125 -tf 3.125 -pcd
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-q2q1.yml
+                RUN_SERIAL FIXED_SIZE
+            )
+            # The augmented Lagrangian solver takes about 10 iterations for each solve
+            add_executable_test(lidcavity_test_mgr_al_q2q1_re1000_1proc lidcavity 1
+                ARGS -v 1 -disc q2q1 -Re 1000 -n 17 17 -dt 3.125 -tf 3.125 -al 0.1
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-al-q2q1.yml
+                RUN_SERIAL FIXED_SIZE
+            )
+            add_executable_test(lidcavity_test_mgr_al_q2q1_re1000_4proc lidcavity 4
+                ARGS -v 1 -disc q2q1 -Re 1000 -n 17 17 -P 2 2 -dt 3.125 -tf 3.125 -al 0.1
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-al-q2q1.yml
+                FIXED_SIZE
+            )
+            add_executable_test(lidcavity_test_mgr_al_q2q1_3d_1proc lidcavity 1
+                ARGS -v 1 --dim 3 -disc q2q1 -Re 1000 -n 5 5 5 -dt 1 -tf 1 -al 0.1
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-al-q2q1-3d.yml
+                RUN_SERIAL FIXED_SIZE
+            )
+            foreach(_al_test IN ITEMS lidcavity_test_mgr_al_q2q1_re1000_1proc
+                    lidcavity_test_mgr_al_q2q1_re1000_4proc
+                    lidcavity_test_mgr_al_q2q1_3d_1proc)
+                if(TEST ${_al_test})
+                    set_property(TEST ${_al_test} APPEND PROPERTY
+                        FAIL_REGULAR_EXPRESSION "Lin:[ \t]*([2-9][0-9]|[0-9][0-9][0-9])")
+                endif()
+            endforeach()
+            add_executable_test(lidcavity_test_mgr_pcd_3d_1proc lidcavity 1
+                ARGS --dim 3 -n 6 6 6 -dt 0.1 -tf 0.1 -pcd
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-3d.yml
+            )
+            add_executable_test(lidcavity_test_mgr_pcd_q2q1_3d_1proc lidcavity 1
+                ARGS -v 1 --dim 3 -disc q2q1 -Re 400 -n 5 5 5 -dt 1 -tf 1 -pcd
+                     -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-pcd-q2q1-3d.yml
+                RUN_SERIAL FIXED_SIZE
+            )
+            if(HYPREDRV_HAVE_HYPRE_30100_DEV50 AND NOT _hypredrv_gpu_enabled)
+                # The energy guards the viscous, convective and lid terms of the operator
+                add_executable_test(lidcavity_test_rt0_1proc lidcavity 1
+                    ARGS --dim 3 -disc rt0 -al 1 -n 7 7 7 -dt 0.1 -tf 0.2 -v 1
+                    REQUIRE_CONTAINS "Final kinetic energy: 5.662"
+                )
+                add_executable_test(lidcavity_test_rt0_4proc lidcavity 4
+                    ARGS --dim 3 -disc rt0 -al 1 -n 7 7 7 -P 2 2 1 -dt 0.1 -tf 0.2 -v 1
+                    REQUIRE_CONTAINS "Final kinetic energy: 5.662"
+                )
+                foreach(_rt0_test IN ITEMS lidcavity_test_rt0_1proc lidcavity_test_rt0_4proc)
+                    if(TEST ${_rt0_test})
+                        set_property(TEST ${_rt0_test} APPEND PROPERTY
+                            FAIL_REGULAR_EXPRESSION "Lin:[ \t]*300")
+                    endif()
+                endforeach()
+                add_executable_test(lidcavity_test_rt0_ads_reuse_1proc lidcavity 1
+                    ARGS --dim 3 -disc rt0 -al 1 -n 5 5 5 -dt 0.1 -tf 0.2
+                         -i ${CMAKE_CURRENT_SOURCE_DIR}/fgmres-mgr-rt0-ads-reuse.yml
+                    REQUIRE_CONTAINS "sets the component up every time"
+                )
+                hypredrv_append_test_environment(lidcavity_test_rt0_ads_reuse_1proc
+                    "HYPREDRV_LOG_LEVEL=2")
+            endif()
+            foreach(_pcd_test IN ITEMS lidcavity_test_mgr_pcd_1proc
+                    lidcavity_test_mgr_pcd_3d_1proc
+                    lidcavity_test_mgr_pcd_q2q1_3d_1proc
+                    lidcavity_test_mgr_pcd_4proc lidcavity_test_mgr_pcd_q2q1_1proc
+                    lidcavity_test_mgr_pcd_q2q1_4proc
+                    lidcavity_test_mgr_pcd_q2q1_re1000_1proc)
+                if(TEST ${_pcd_test})
+                    set_property(TEST ${_pcd_test} APPEND PROPERTY
+                        FAIL_REGULAR_EXPRESSION "Lin:[ \t]*200")
+                endif()
+            endforeach()
+        endif()
         if(HYPREDRV_HAVE_HYPRE_30100_DEV55)
             add_executable_test(lidcavity_test_mgr_schwarz_frelax_iluk_1proc lidcavity 1
                 ARGS -v 1 -n 12 12 -dt 0.1 -tf 0.3

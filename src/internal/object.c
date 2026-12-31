@@ -74,8 +74,8 @@ SlotsSettleOwnership(const Slot *before, Slot *after, int nslots, bool is_matrix
 
 enum
 {
-   OBJ_VEC_SLOTS = 7,
-   OBJ_MAT_SLOTS = MAX_MGR_LEVELS + 3
+   OBJ_VEC_SLOTS = 8,
+   OBJ_MAT_SLOTS = MAX_MGR_LEVELS + 6
 };
 
 void
@@ -83,9 +83,9 @@ hypredrv_ObjectInstallVectors(hypredrv_t *hypredrv, int count,
                               const hypredrv_VectorUpdate *updates)
 {
    hypredrv_VectorSlot *slots[OBJ_VEC_SLOTS] = {
-      &hypredrv->vec_b,       &hypredrv->vec_x,        &hypredrv->vec_x0,
-      &hypredrv->vec_xref,    &hypredrv->vec_coord[0], &hypredrv->vec_coord[1],
-      &hypredrv->vec_coord[2]};
+      &hypredrv->vec_b,        &hypredrv->vec_x,        &hypredrv->vec_x0,
+      &hypredrv->vec_xref,     &hypredrv->vec_coord[0], &hypredrv->vec_coord[1],
+      &hypredrv->vec_coord[2], &hypredrv->vec_nn};
    Slot before[OBJ_VEC_SLOTS], after[OBJ_VEC_SLOTS];
    bool clear_tags = false;
    for (int i = 0; i < OBJ_VEC_SLOTS; i++)
@@ -105,22 +105,31 @@ hypredrv_ObjectInstallVectors(hypredrv_t *hypredrv, int count,
 }
 
 void
-hypredrv_ObjectReplaceMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
-                             HYPRE_Matrix handle, bool owned, hypredrv_Interface kind)
+hypredrv_ObjectInstallMatrices(hypredrv_t *hypredrv, int count,
+                               const hypredrv_MatrixUpdate *updates)
 {
    hypredrv_MatrixSlot *slots[OBJ_MAT_SLOTS] = {&hypredrv->mat_A, &hypredrv->mat_M,
                                                 &hypredrv->mat_G, &hypredrv->mat_C};
    for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
       slots[4 + i] = &hypredrv->mat_coarse_schur[i];
+   for (int i = 0; i < 3; i++)
+      slots[4 + (MAX_MGR_LEVELS - 1) + i] = &hypredrv->mat_pcd[i];
    Slot before[OBJ_MAT_SLOTS], after[OBJ_MAT_SLOTS];
+   bool invalidate = false;
    for (int i = 0; i < OBJ_MAT_SLOTS; i++)
    {
       before[i] = after[i] = (Slot){slots[i]->handle, slots[i]->owned, slots[i]->kind};
-      if (slot == slots[i]) after[i] = (Slot){handle, owned, kind};
+      for (int j = 0; j < count; j++)
+         if (updates[j].slot == slots[i])
+         {
+            after[i]   = (Slot){updates[j].handle, updates[j].owned, updates[j].kind};
+            bool new_M = (bool)(slots[i] == &hypredrv->mat_M &&
+                                slots[i]->handle != updates[j].handle &&
+                                hypredrv_InterfaceIsStructured(updates[j].kind));
+            if (slots[i] == &hypredrv->mat_A || new_M) invalidate = true;
+         }
    }
-   bool new_M = (bool)(slot == &hypredrv->mat_M && slot->handle != handle &&
-                       hypredrv_InterfaceIsStructured(kind));
-   if (slot == &hypredrv->mat_A || new_M)
+   if (invalidate)
    {
       hypredrv_SolverInvalidate(hypredrv->solver);
       /* Struct/SStruct setups borrow the matrix they ran on; the next one binds again. */
@@ -131,6 +140,14 @@ hypredrv_ObjectReplaceMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
       *slots[i] = (hypredrv_MatrixSlot){after[i].handle, after[i].owned, after[i].kind};
 }
 
+void
+hypredrv_ObjectReplaceMatrix(hypredrv_t *hypredrv, hypredrv_MatrixSlot *slot,
+                             HYPRE_Matrix handle, bool owned, hypredrv_Interface kind)
+{
+   const hypredrv_MatrixUpdate upd = {slot, handle, owned, kind};
+   hypredrv_ObjectInstallMatrices(hypredrv, 1, &upd);
+}
+
 bool
 hypredrv_ObjectHasAttachments(const hypredrv_t *hypredrv)
 {
@@ -139,10 +156,25 @@ hypredrv_ObjectHasAttachments(const hypredrv_t *hypredrv)
              hypredrv->vec_x.handle || hypredrv->vec_x0.handle ||
              hypredrv->vec_xref.handle || hypredrv->mat_G.handle ||
              hypredrv->mat_C.handle || hypredrv->vec_coord[0].handle ||
-             hypredrv->vec_coord[1].handle || hypredrv->vec_coord[2].handle);
+             hypredrv->vec_coord[1].handle || hypredrv->vec_coord[2].handle ||
+             hypredrv->mat_pcd[0].handle || hypredrv->mat_pcd[1].handle ||
+             hypredrv->mat_pcd[2].handle);
    for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
       attached = (bool)(attached || hypredrv->mat_coarse_schur[i].handle);
    return attached;
+}
+
+bool
+hypredrv_ObjectHasVectorHandle(const hypredrv_t *hypredrv, HYPRE_Vector handle)
+{
+   if (!handle) return false;
+   const hypredrv_VectorSlot *slots[OBJ_VEC_SLOTS] = {
+      &hypredrv->vec_b,        &hypredrv->vec_x,        &hypredrv->vec_x0,
+      &hypredrv->vec_xref,     &hypredrv->vec_coord[0], &hypredrv->vec_coord[1],
+      &hypredrv->vec_coord[2], &hypredrv->vec_nn};
+   for (int i = 0; i < OBJ_VEC_SLOTS; i++)
+      if (slots[i]->handle == handle) return true;
+   return false;
 }
 
 uint32_t
@@ -369,13 +401,13 @@ DestroyLiveObject(hypredrv_t **live_link)
       hypredrv_MatrixSlotRelease(mats[i]);
    for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
       hypredrv_MatrixSlotRelease(&h->mat_coarse_schur[i]);
+   for (int i = 0; i < 3; i++) hypredrv_MatrixSlotRelease(&h->mat_pcd[i]);
    h->precmat_sequence_cache_args = NULL;
-   hypredrv_VectorSlot *vecs[]    = {&h->vec_xref,    &h->vec_x0,       &h->vec_x,
-                                     &h->vec_b,       &h->vec_coord[0], &h->vec_coord[1],
-                                     &h->vec_coord[2]};
+   hypredrv_VectorSlot *vecs[]    = {&h->vec_xref,     &h->vec_x0,       &h->vec_x,
+                                     &h->vec_b,        &h->vec_coord[0], &h->vec_coord[1],
+                                     &h->vec_coord[2], &h->vec_nn};
    for (size_t i = 0; i < sizeof(vecs) / sizeof(vecs[0]); i++)
       hypredrv_VectorSlotRelease(vecs[i]);
-   if (h->vec_nn) HYPRE_IJVectorDestroy(h->vec_nn);
    if (h->vec_ns) HYPRE_IJVectorDestroy(h->vec_ns);
    hypredrv_IntArrayDestroy(&h->dofmap);
    hypredrv_PreconReuseStateDestroy(&h->precon_reuse_state);
@@ -564,6 +596,11 @@ MigrateSolverSystem(hypredrv_t *hypredrv, HYPRE_IJMatrix matrix, HYPRE_IJVector 
    if (matrix) hypredrv_IJMatrixMigrate(matrix, loc);
    if (rhs) hypredrv_IJVectorMigrate(rhs, loc);
    if (solution) hypredrv_IJVectorMigrate(solution, loc);
+   for (int i = 0; i < 3; i++)
+   {
+      HYPRE_IJMatrix pcd = hypredrv_MatrixSlotIJ(&hypredrv->mat_pcd[i]);
+      if (pcd) hypredrv_IJMatrixMigrate(pcd, loc);
+   }
    hypredrv_HypreConsumeErrors(hypredrv->comm);
    return hypredrv_DistributedErrorStateSync(hypredrv->comm);
 }
@@ -587,7 +624,7 @@ ValidateSolverSystem(hypredrv_t *hypredrv, SolverPreparation op, bool has_pm,
    bool precon_bad =
       (bool)(!hypredrv->precon ||
              (k_req[op].apply && hypredrv->precon->args->method != PRECON_NONE &&
-              !hypredrv->precon_is_setup));
+              (!hypredrv->precon_is_setup || hypredrv->precon->operators_changed)));
    if ((!k_req[op].solver || has_pm) && precon_bad)
       hypredrv_ErrorFail(ERROR_INVALID_PRECON, "%s",
                          k_req[op].apply
@@ -880,6 +917,12 @@ hypredrv_ObjectPreconCreate(hypredrv_t *hypredrv)
       goto cleanup;
    }
    hypredrv_ObjectApplyRuntimeSettings(hypredrv);
+   for (int i = 0; i < 3; i++)
+      hypredrv_ObjectPrepareExecution(hypredrv,
+                                      hypredrv_MatrixSlotIJ(&hypredrv->mat_pcd[i]), 1);
+   hypredrv_ObjectPrepareExecution(hypredrv, hypredrv_VectorSlotIJ(&hypredrv->vec_nn), 0);
+   hypredrv_HypreConsumeErrors(hypredrv->comm);
+   if (hypredrv_DistributedErrorStateSync(hypredrv->comm)) goto cleanup;
    int  next_ls_id    = hypredrv_StatsGetLinearSystemID(hypredrv->stats) + 1;
    bool should_create = hypredrv_PreconReuseDecide(hypredrv, PRECON_REUSE_CREATE);
    if (hypredrv_ErrorCodeActive()) goto cleanup;
@@ -891,9 +934,11 @@ hypredrv_ObjectPreconCreate(hypredrv_t *hypredrv)
                              {hypredrv_VectorSlotIJ(&hypredrv->vec_coord[0]),
                               hypredrv_VectorSlotIJ(&hypredrv->vec_coord[1]),
                               hypredrv_VectorSlotIJ(&hypredrv->vec_coord[2])},
-                             hypredrv->mat_coarse_schur};
-      hypredrv_PreconCreate(hypredrv->comm, pargs, hypredrv->dofmap, hypredrv->vec_nn,
-                            &hypredrv->precon, hypredrv->stats, next_ls_id, &ops);
+                             hypredrv->mat_coarse_schur,
+                             hypredrv->mat_pcd};
+      hypredrv_PreconCreate(hypredrv->comm, pargs, hypredrv->dofmap,
+                            hypredrv_VectorSlotIJ(&hypredrv->vec_nn), &hypredrv->precon,
+                            hypredrv->stats, next_ls_id, &ops);
       if (!hypredrv_ErrorCodeActive() && hypredrv->precon &&
           pargs->method == PRECON_BOOMERAMG)
          hypredrv_AMGSetDofFunc(&pargs->amg, hypredrv->dofmap, hypredrv->precon->main,
@@ -1067,8 +1112,8 @@ hypredrv_ObjectLinearSolverSetup(hypredrv_t *hypredrv)
    int          rerun_mgr =
       hypredrv->precon && pargs->method == PRECON_MGR &&
       hypredrv_MGRComponentReuseSetupMode(&pargs->mgr, hypredrv->stats, next_ls_id);
-   int skip_precon =
-      hypredrv->precon && hypredrv->precon_is_setup && !should_rebuild && !rerun_mgr;
+   int skip_precon = hypredrv->precon && hypredrv->precon_is_setup && !should_rebuild &&
+                     !rerun_mgr && !hypredrv->precon->operators_changed;
    HYPREDRV_LOG_OBJECTF(2, hypredrv,
                         "solver setup decisions: rebuild_precon=%d rerun_mgr_setup=%d "
                         "skip_precon_setup=%d",

@@ -850,51 +850,37 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
         self.check("HYPREDRV_LinearSystemSetPrecMatrix", status)
     }
 
-    /// Set the discrete gradient for AMS/ADS preconditioners (null clears it).
+    /// Set or clear (null) an auxiliary matrix by key (`"discrete_gradient"`,
+    /// `"discrete_curl"`, `"coarse_schur:<level>"`, `"pcd_fp"`, `"pcd_ap"`,
+    /// `"pcd_mp"`).
     ///
     /// # Safety
     ///
     /// A non-null handle must be an assembled ParCSR `HYPRE_IJMatrix` that
-    /// outlives this driver (borrowed in library mode). Call collectively.
-    pub unsafe fn set_discrete_gradient(&mut self, gradient: Matrix) -> Result<(), Error> {
-        let status =
-            unsafe { ffi::HYPREDRV_LinearSystemSetDiscreteGradient(self.handle, gradient) };
-        self.check("HYPREDRV_LinearSystemSetDiscreteGradient", status)
+    /// outlives this driver (borrowed in library mode). Call collectively with
+    /// the same key on every rank.
+    pub unsafe fn set_aux_matrix(&mut self, key: &str, matrix: Matrix) -> Result<(), Error> {
+        let key = self.agreed_cstring("set_aux_matrix", key)?;
+        let status = unsafe {
+            ffi::HYPREDRV_LinearSystemSetAuxMatrix(self.handle, key.as_ptr(), matrix)
+        };
+        self.check("HYPREDRV_LinearSystemSetAuxMatrix", status)
     }
 
-    /// Set the discrete curl for the ADS preconditioner (null clears it).
+    /// Set or clear (null) an auxiliary vector handle by key (`"coord_x"`,
+    /// `"coord_y"`, `"coord_z"`, `"near_nullspace"`, `"nullspace"`).
     ///
     /// # Safety
     ///
-    /// Same requirements as [`Self::set_discrete_gradient`].
-    pub unsafe fn set_discrete_curl(&mut self, curl: Matrix) -> Result<(), Error> {
-        let status = unsafe { ffi::HYPREDRV_LinearSystemSetDiscreteCurl(self.handle, curl) };
-        self.check("HYPREDRV_LinearSystemSetDiscreteCurl", status)
-    }
-
-    /// Set the vertex coordinate vectors for AMS/ADS (null clears one).
-    ///
-    /// # Safety
-    ///
-    /// Non-null handles must be initialized, single-component ParCSR
-    /// `HYPRE_IJVector`s with matching row distributions that outlive this
-    /// driver (borrowed in library mode). Call collectively.
-    pub unsafe fn set_coordinates(&mut self, x: Vector, y: Vector, z: Vector) -> Result<(), Error> {
-        let status = unsafe { ffi::HYPREDRV_LinearSystemSetCoordinates(self.handle, x, y, z) };
-        self.check("HYPREDRV_LinearSystemSetCoordinates", status)
-    }
-
-    /// Provide a user coarse Schur-complement matrix for MGR level `level` (null clears it).
-    ///
-    /// # Safety
-    ///
-    /// A non-null handle must be an assembled ParCSR `HYPRE_IJMatrix` sized
-    /// for that level's coarse DOF set and must outlive this driver. All ranks
-    /// must register the same level.
-    pub unsafe fn set_coarse_schur(&mut self, level: i32, matrix: Matrix) -> Result<(), Error> {
-        let status =
-            unsafe { ffi::HYPREDRV_LinearSystemSetCoarseSchur(self.handle, level, matrix) };
-        self.check("HYPREDRV_LinearSystemSetCoarseSchur", status)
+    /// A non-null handle must be an initialized ParCSR `HYPRE_IJVector` that
+    /// outlives this driver (borrowed in library mode). Call collectively with
+    /// the same key on every rank.
+    pub unsafe fn set_aux_vector(&mut self, key: &str, vector: Vector) -> Result<(), Error> {
+        let key = self.agreed_cstring("set_aux_vector", key)?;
+        let status = unsafe {
+            ffi::HYPREDRV_LinearSystemSetAuxVector(self.handle, key.as_ptr(), vector)
+        };
+        self.check("HYPREDRV_LinearSystemSetAuxVector", status)
     }
 
     /// Attach a raw RHS vector (null constructs one from the YAML input).
@@ -1102,41 +1088,33 @@ impl<'a, C: Communicator> HypreDrive<'a, C> {
         self.check("HYPREDRV_LinearSystemPrint", status)
     }
 
-    /// Install near-null-space modes (for example rigid-body modes).
+    /// Install auxiliary vector modes from a host slice (`"near_nullspace"` or
+    /// `"nullspace"`).
     ///
     /// `values` holds `num_components` contiguous blocks of `num_entries`
     /// values (component-major) and is copied. `num_entries` must match the
     /// local matrix column range and `num_components` must agree on all ranks.
-    pub fn set_near_null_space(
+    /// Passing `num_components == 0` with empty `values` clears the modes.
+    pub fn set_aux_vector_from_array(
         &mut self,
+        key: &str,
         num_entries: usize,
         num_components: usize,
         values: &[f64],
     ) -> Result<(), Error> {
+        let key = self.agreed_cstring("set_aux_vector_from_array", key)?;
         let (entries, components, data) =
-            self.agreed_modes("set_near_null_space", num_entries, num_components, values)?;
+            self.agreed_modes("set_aux_vector_from_array", num_entries, num_components, values)?;
         let status = unsafe {
-            ffi::HYPREDRV_LinearSystemSetNearNullSpace(self.handle, entries, components, data)
+            ffi::HYPREDRV_LinearSystemSetAuxVectorFromArray(
+                self.handle,
+                key.as_ptr(),
+                entries,
+                components,
+                data,
+            )
         };
-        self.check("HYPREDRV_LinearSystemSetNearNullSpace", status)
-    }
-
-    /// Install exact null-space modes projected out of every solution.
-    ///
-    /// Layout and validation match [`Self::set_near_null_space`]. Passing
-    /// `num_components == 0` with empty `values` clears the modes.
-    pub fn set_null_space(
-        &mut self,
-        num_entries: usize,
-        num_components: usize,
-        values: &[f64],
-    ) -> Result<(), Error> {
-        let (entries, components, data) =
-            self.agreed_modes("set_null_space", num_entries, num_components, values)?;
-        let status = unsafe {
-            ffi::HYPREDRV_LinearSystemSetNullSpace(self.handle, entries, components, data)
-        };
-        self.check("HYPREDRV_LinearSystemSetNullSpace", status)
+        self.check("HYPREDRV_LinearSystemSetAuxVectorFromArray", status)
     }
 
     fn agreed_modes(

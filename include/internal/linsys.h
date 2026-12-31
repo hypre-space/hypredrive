@@ -193,6 +193,9 @@ void hypredrv_PrintSystemDestroyArgs(PrintSystem_args *);
 void hypredrv_PrintSystemSetArgs(void *, YAMLnode *);
 int  hypredrv_PrintSystemNeedsTimestepSchedule(const PrintSystem_args *);
 
+uint32_t hypredrv_LinearSystemSetAuxVectorFromArray(hypredrv_t *, const char *, int, int,
+                                                    const HYPRE_Complex *);
+uint32_t hypredrv_LinearSystemSetNullSpaceFromVector(hypredrv_t *, HYPRE_IJVector);
 uint32_t hypredrv_LinearSystemSetNullSpaceModes(hypredrv_t *, bool, int, int,
                                                 const HYPRE_Complex *);
 void     hypredrv_LinearSystemProjectOutNullSpace(HYPRE_IJVector, int, HYPRE_IJVector);

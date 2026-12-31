@@ -651,6 +651,10 @@ enum
    HYPREDRV_MATLAB_SLOT_COORD_X,
    HYPREDRV_MATLAB_SLOT_COORD_Y,
    HYPREDRV_MATLAB_SLOT_COORD_Z,
+   HYPREDRV_MATLAB_SLOT_NEAR_NULLSPACE,
+   HYPREDRV_MATLAB_SLOT_PCD_FP,
+   HYPREDRV_MATLAB_SLOT_PCD_AP,
+   HYPREDRV_MATLAB_SLOT_PCD_MP,
    HYPREDRV_MATLAB_SLOT_COARSE_SCHUR = 1000,   /* + MGR level */
    HYPREDRV_MATLAB_SLOT_STATE        = 1 << 20 /* + state index */
 };
@@ -1648,10 +1652,6 @@ HYPREDRV_MatlabCmdLinearSystemSetMatrix(int nlhs, mxArray *plhs[], int na,
 
 HD_DEF_DRV_MATRIX(HYPREDRV_MatlabCmdLinearSystemSetPrecMatrix,
                   HYPREDRV_LinearSystemSetPrecMatrix, HYPREDRV_MATLAB_SLOT_PREC_MATRIX)
-HD_DEF_DRV_MATRIX(HYPREDRV_MatlabCmdLinearSystemSetDiscreteGradient,
-                  HYPREDRV_LinearSystemSetDiscreteGradient, HYPREDRV_MATLAB_SLOT_GRADIENT)
-HD_DEF_DRV_MATRIX(HYPREDRV_MatlabCmdLinearSystemSetDiscreteCurl,
-                  HYPREDRV_LinearSystemSetDiscreteCurl, HYPREDRV_MATLAB_SLOT_CURL)
 HD_DEF_DRV_VECTOR(HYPREDRV_MatlabCmdLinearSystemSetRHS, HYPREDRV_LinearSystemSetRHS,
                   HYPREDRV_MATLAB_SLOT_RHS)
 HD_DEF_DRV_VECTOR(HYPREDRV_MatlabCmdLinearSystemSetInitialGuess,
@@ -1701,42 +1701,56 @@ HYPREDRV_MatlabCmdSetRhsFromArray(int nlhs, mxArray *plhs[], int na, const mxArr
    HD_CHECK(HYPREDRV_LinearSystemSetRHSFromArray(drv, 0, row_end, (const HYPRE_Real *)b));
 }
 
-static void
-HYPREDRV_MatlabCmdLinearSystemSetCoordinates(int nlhs, mxArray *plhs[], int na,
-                                             const mxArray *a[])
+static int
+HYPREDRV_MatlabAuxMatrixSlot(const char *key)
 {
-   HD_UNUSED;
-   HYPREDRV_t drv = HYPREDRV_MatlabArgDriver(a[0]);
-   uint64_t   ids[3] = {0, 0, 0};
-   void      *x =
-      HYPREDRV_MatlabArgObject(a[1], HYPREDRV_MATLAB_KIND_VECTOR, a[0], 0, &ids[0]);
-   void *y = (na > 2) ? HYPREDRV_MatlabArgObject(a[2], HYPREDRV_MATLAB_KIND_VECTOR, a[0],
-                                                 1, &ids[1])
-                      : NULL;
-   void *z = (na > 3) ? HYPREDRV_MatlabArgObject(a[3], HYPREDRV_MATLAB_KIND_VECTOR, a[0],
-                                                 1, &ids[2])
-                      : NULL;
-   HD_CHECK(HYPREDRV_LinearSystemSetCoordinates(drv, (HYPRE_Vector)x, (HYPRE_Vector)y,
-                                                (HYPRE_Vector)z));
-   uint64_t did = HYPREDRV_MatlabHandleId(a[0]);
-   HYPREDRV_MatlabAttach(did, HYPREDRV_MATLAB_SLOT_COORD_X, ids[0]);
-   HYPREDRV_MatlabAttach(did, HYPREDRV_MATLAB_SLOT_COORD_Y, ids[1]);
-   HYPREDRV_MatlabAttach(did, HYPREDRV_MATLAB_SLOT_COORD_Z, ids[2]);
+   if (!strcmp(key, "discrete_gradient")) return HYPREDRV_MATLAB_SLOT_GRADIENT;
+   if (!strcmp(key, "discrete_curl")) return HYPREDRV_MATLAB_SLOT_CURL;
+   if (!strcmp(key, "pcd_fp")) return HYPREDRV_MATLAB_SLOT_PCD_FP;
+   if (!strcmp(key, "pcd_ap")) return HYPREDRV_MATLAB_SLOT_PCD_AP;
+   if (!strcmp(key, "pcd_mp")) return HYPREDRV_MATLAB_SLOT_PCD_MP;
+   if (!strcmp(key, "coarse_schur")) return HYPREDRV_MATLAB_SLOT_COARSE_SCHUR;
+   if (!strncmp(key, "coarse_schur:", 13))
+      return HYPREDRV_MATLAB_SLOT_COARSE_SCHUR + (int)strtol(key + 13, NULL, 10);
+   return 0;
+}
+
+static int
+HYPREDRV_MatlabAuxVectorSlot(const char *key)
+{
+   if (!strcmp(key, "coord_x")) return HYPREDRV_MATLAB_SLOT_COORD_X;
+   if (!strcmp(key, "coord_y")) return HYPREDRV_MATLAB_SLOT_COORD_Y;
+   if (!strcmp(key, "coord_z")) return HYPREDRV_MATLAB_SLOT_COORD_Z;
+   if (!strcmp(key, "near_nullspace")) return HYPREDRV_MATLAB_SLOT_NEAR_NULLSPACE;
+   return 0;
 }
 
 static void
-HYPREDRV_MatlabCmdLinearSystemSetCoarseSchur(int nlhs, mxArray *plhs[], int na,
-                                             const mxArray *a[])
+HYPREDRV_MatlabCmdLinearSystemSetAuxMatrix(int nlhs, mxArray *plhs[], int na,
+                                           const mxArray *a[])
 {
    HD_UNUSED;
-   HYPREDRV_t drv = HYPREDRV_MatlabArgDriver(a[0]);
-   int        lvl = HYPREDRV_MatlabArgInt(a[1], "level");
-   uint64_t   id  = 0;
+   HYPREDRV_t  drv = HYPREDRV_MatlabArgDriver(a[0]);
+   const char *key = HYPREDRV_MatlabArgString(a[1], "key");
+   uint64_t    id  = 0;
    void *m = HYPREDRV_MatlabArgObject(a[2], HYPREDRV_MATLAB_KIND_MATRIX, a[0], 1, &id);
-   HD_CHECK(HYPREDRV_LinearSystemSetCoarseSchur(drv, lvl, (HYPRE_Matrix)m));
-   /* The native call validated lvl, so the slot index cannot overflow. */
-   HYPREDRV_MatlabAttach(HYPREDRV_MatlabHandleId(a[0]),
-                         HYPREDRV_MATLAB_SLOT_COARSE_SCHUR + lvl, id);
+   HD_CHECK(HYPREDRV_LinearSystemSetAuxMatrix(drv, key, (HYPRE_Matrix)m));
+   int slot = HYPREDRV_MatlabAuxMatrixSlot(key);
+   if (slot) HYPREDRV_MatlabAttach(HYPREDRV_MatlabHandleId(a[0]), slot, id);
+}
+
+static void
+HYPREDRV_MatlabCmdLinearSystemSetAuxVector(int nlhs, mxArray *plhs[], int na,
+                                           const mxArray *a[])
+{
+   HD_UNUSED;
+   HYPREDRV_t  drv = HYPREDRV_MatlabArgDriver(a[0]);
+   const char *key = HYPREDRV_MatlabArgString(a[1], "key");
+   uint64_t    id  = 0;
+   void *v = HYPREDRV_MatlabArgObject(a[2], HYPREDRV_MATLAB_KIND_VECTOR, a[0], 1, &id);
+   HD_CHECK(HYPREDRV_LinearSystemSetAuxVector(drv, key, (HYPRE_Vector)v));
+   int slot = HYPREDRV_MatlabAuxVectorSlot(key);
+   if (slot) HYPREDRV_MatlabAttach(HYPREDRV_MatlabHandleId(a[0]), slot, id);
 }
 
 static void
@@ -1790,25 +1804,17 @@ HYPREDRV_MatlabArgModes(const mxArray *arg, int *num_entries, int *num_component
 }
 
 static void
-HYPREDRV_MatlabCmdLinearSystemSetNearNullSpace(int nlhs, mxArray *plhs[], int na,
-                                               const mxArray *a[])
+HYPREDRV_MatlabCmdLinearSystemSetAuxVectorFromArray(int nlhs, mxArray *plhs[], int na,
+                                                    const mxArray *a[])
 {
    HD_UNUSED;
-   HYPREDRV_t drv = HYPREDRV_MatlabArgDriver(a[0]);
-   int        ne = 0, nc = 0;
-   const double *v = HYPREDRV_MatlabArgModes(a[1], &ne, &nc);
-   HD_CHECK(HYPREDRV_LinearSystemSetNearNullSpace(drv, ne, nc, (const HYPRE_Complex *)v));
-}
-
-static void
-HYPREDRV_MatlabCmdLinearSystemSetNullSpace(int nlhs, mxArray *plhs[], int na,
-                                           const mxArray *a[])
-{
-   HD_UNUSED;
-   HYPREDRV_t drv = HYPREDRV_MatlabArgDriver(a[0]);
-   int        ne = 0, nc = 0;
-   const double *v = HYPREDRV_MatlabArgModes(a[1], &ne, &nc);
-   HD_CHECK(HYPREDRV_LinearSystemSetNullSpace(drv, ne, nc, (const HYPRE_Complex *)v));
+   HYPREDRV_t    drv = HYPREDRV_MatlabArgDriver(a[0]);
+   const char   *key = HYPREDRV_MatlabArgString(a[1], "key");
+   int           ne = 0, nc = 0;
+   const double *v = NULL;
+   if (!mxIsEmpty(a[2])) v = HYPREDRV_MatlabArgModes(a[2], &ne, &nc);
+   HD_CHECK(HYPREDRV_LinearSystemSetAuxVectorFromArray(drv, key, ne, nc,
+                                                       (const HYPRE_Complex *)v));
 }
 
 static void
@@ -2161,10 +2167,10 @@ static const HYPREDRV_MatlabCommand HYPREDRV_matlab_commands[] = {
    HD_CMD("set_matrix", HYPREDRV_MatlabCmdLinearSystemSetMatrix, 2, 2),
    HD_CMD("set_matrix_csr", HYPREDRV_MatlabCmdSetMatrixFromCsr, 2, 2),
    HD_CMD("set_prec_matrix", HYPREDRV_MatlabCmdLinearSystemSetPrecMatrix, 2, 2),
-   HD_CMD("set_discrete_gradient", HYPREDRV_MatlabCmdLinearSystemSetDiscreteGradient, 2, 2),
-   HD_CMD("set_discrete_curl", HYPREDRV_MatlabCmdLinearSystemSetDiscreteCurl, 2, 2),
-   HD_CMD("set_coordinates", HYPREDRV_MatlabCmdLinearSystemSetCoordinates, 2, 4),
-   HD_CMD("set_coarse_schur", HYPREDRV_MatlabCmdLinearSystemSetCoarseSchur, 3, 3),
+   HD_CMD("set_aux_matrix", HYPREDRV_MatlabCmdLinearSystemSetAuxMatrix, 3, 3),
+   HD_CMD("set_aux_vector", HYPREDRV_MatlabCmdLinearSystemSetAuxVector, 3, 3),
+   HD_CMD("set_aux_vector_from_array",
+          HYPREDRV_MatlabCmdLinearSystemSetAuxVectorFromArray, 3, 3),
    HD_CMD("set_rhs", HYPREDRV_MatlabCmdLinearSystemSetRHS, 2, 2),
    HD_CMD("set_rhs_array", HYPREDRV_MatlabCmdSetRhsFromArray, 2, 2),
    HD_CMD("set_initial_guess", HYPREDRV_MatlabCmdLinearSystemSetInitialGuess, 2, 2),
@@ -2177,8 +2183,6 @@ static const HYPREDRV_MatlabCommand HYPREDRV_matlab_commands[] = {
    HD_CMD("read_dofmap", HYPREDRV_MatlabCmdLinearSystemReadDofmap, 1, 1),
    HD_CMD("print_dofmap", HYPREDRV_MatlabCmdLinearSystemPrintDofmap, 2, 2),
    HD_CMD("print", HYPREDRV_MatlabCmdLinearSystemPrint, 1, 1),
-   HD_CMD("set_near_null_space", HYPREDRV_MatlabCmdLinearSystemSetNearNullSpace, 2, 2),
-   HD_CMD("set_null_space", HYPREDRV_MatlabCmdLinearSystemSetNullSpace, 2, 2),
    HD_CMD("compute_eigenspectrum", HYPREDRV_MatlabCmdLinearSystemComputeEigenspectrum, 1, 1),
    HD_CMD("get_matrix", HYPREDRV_MatlabCmdLinearSystemGetMatrix, 1, 1),
    HD_CMD("get_rhs", HYPREDRV_MatlabCmdLinearSystemGetRHS, 1, 1),

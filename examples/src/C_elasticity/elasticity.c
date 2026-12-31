@@ -101,7 +101,7 @@
  *              conditioned, so a single coarse cycle suffices.
  * The driver assembles Mhat (over MGR's compressed coarse numbering) and supplies
  * it automatically for the built-in recipe; see BuildMixedTwoMaterialSystem and
- * HYPREDRV_LinearSystemSetCoarseSchur. Targets hypre >= 3.1.0 with MGR
+ * HYPREDRV_LinearSystemSetAuxMatrix("coarse_schur", ...). Targets hypre >= 3.1.0 with MGR
  * coarse_grid_method 6 (user); older releases can run a user file via -i.
  *--------------------------------------------------------------------------*/
 #if ELASTICITY_HAVE_MGR_USER_COARSE
@@ -2900,11 +2900,11 @@ main(int argc, char *argv[])
       if (params.coarse_schur)
       {
          /* Library mode borrows the level-0 coarse (Schur) operator. */
-         HYPREDRV_SAFE_CALL(
-            HYPREDRV_LinearSystemSetCoarseSchur(hypredrv, 0, (HYPRE_Matrix)S_coarse));
+         HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxMatrix(
+            hypredrv, HYPREDRV_AUX_MAT_COARSE_SCHUR, (HYPRE_Matrix)S_coarse));
       }
-      HYPREDRV_SAFE_CALL(
-         HYPREDRV_LinearSystemSetNearNullSpace(hypredrv, (int)local_rows, 6, rbms));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+         hypredrv, HYPREDRV_AUX_VEC_NEAR_NULLSPACE, (int)local_rows, 6, rbms));
    }
    else
    {
@@ -2915,8 +2915,8 @@ main(int argc, char *argv[])
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetRHS(hypredrv, (HYPRE_Vector)b));
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetInitialGuess(hypredrv, NULL));
       HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetPrecMatrix(hypredrv, NULL));
-      HYPREDRV_SAFE_CALL(
-         HYPREDRV_LinearSystemSetNearNullSpace(hypredrv, 3 * mesh->local_size, 6, rbms));
+      HYPREDRV_SAFE_CALL(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+         hypredrv, HYPREDRV_AUX_VEC_NEAR_NULLSPACE, 3 * mesh->local_size, 6, rbms));
    }
 
    if (params.verbose & 0x4)

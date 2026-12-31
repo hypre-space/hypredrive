@@ -30,7 +30,9 @@ typedef enum
    MGR_METHOD_SPDIRECT = 2,
    MGR_METHOD_FSAI     = 3,
    MGR_METHOD_SCHWARZ  = 4,
-   MGR_METHOD_COUNT    = 5
+   MGR_METHOD_ADS      = 5,
+   MGR_METHOD_PCD      = 6,
+   MGR_METHOD_COUNT    = 7
 } MGRManagedMethod;
 
 typedef struct MGRMethodSpec_struct
@@ -92,6 +94,10 @@ void         hypredrv_MGRNestedFRelaxDestroy(HYPRE_Solver *);
 #if HYPRE_CHECK_MIN_VERSION(30100, 0)
 HYPRE_Solver hypredrv_MGRFRelaxEquilWrapperCreate(MPI_Comm, HYPRE_Solver);
 HYPRE_Int    hypredrv_MGRFRelaxEquilWrapperDestroy(HYPRE_Solver);
+#endif
+#if HYPRE_CHECK_MIN_VERSION(30100, 50)
+HYPRE_Solver hypredrv_MGRADSWrapperCreate(const MGR_args *, const ADS_args *);
+HYPRE_Int    hypredrv_MGRADSWrapperDestroy(HYPRE_Solver);
 #endif
 int  hypredrv_MGRFRelaxAttach(MGR_args *, HYPRE_Solver, int, int, const Stats *, int);
 void hypredrv_MGRFRelaxDestroySlot(MGR_args *, int, int);

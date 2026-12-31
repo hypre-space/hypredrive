@@ -1329,7 +1329,8 @@ the input dimensions :math:`L=(L_x, L_y, L_z)` and zeros clamped DOFs:
    /* rbm layout (SoA): [Tx block | Ty block | Tz block | Rx block | Ry block | Rz block] */
 
    /* Tell libHYPREDRV about the near-nullspace modes (data is copied internally; free rbm afterwards) */
-   HYPREDRV_LinearSystemSetNearNullSpace(hdrv, num_entries, num_components, rbm);
+   HYPREDRV_LinearSystemSetAuxVectorFromArray(hdrv, HYPREDRV_AUX_VEC_NEAR_NULLSPACE,
+                                              num_entries, num_components, rbm);
    free(rbm);
 
 Using RBMs in libHYPREDRV
@@ -1366,8 +1367,9 @@ Using RBMs in libHYPREDRV
     after the call returns.
 
 .. note::
-   Near-null-space modes are different from the *exact* null-space modes that
-   ``HYPREDRV_LinearSystemSetNullSpace`` sets. Near-null-space modes inform the
+   Near-null-space modes are different from the *exact* null-space modes registered with
+   key ``"nullspace"`` via ``HYPREDRV_LinearSystemSetAuxVectorFromArray()`` (or
+   ``HYPREDRV_LinearSystemSetAuxVector()``). Near-null-space modes inform the
    preconditioner, and `hypredrive` does not project them from the solution. In contrast,
    it projects exact modes from each solution to fix the gauge. See the Q2-Q1 cavity
    example below. A clamped elastic body's RBMs are near modes, not exact modes.
@@ -2523,18 +2525,96 @@ local pressure block follows them on each rank. ``HYPREDRV_LinearSystemSetDofmap
 
 This mode does not pin pressure. The enclosed flow determines pressure only up to a
 constant. The driver registers this constant mode with
-``HYPREDRV_LinearSystemSetNullSpace``. `hypredrive` projects the mode from each solution
-and fixes the pressure gauge.
+``HYPREDRV_LinearSystemSetAuxVectorFromArray()`` (key ``"nullspace"``). `hypredrive`
+projects the mode from each solution and fixes the pressure gauge.
 
 By default, Q2-Q1 uses a two-level MGR preconditioner. The velocity DOF types are F
 points, and pressure is the C point. Prolongation uses ``blk-absrowsum``. The Q2-Q1 path
 runs in serial or in parallel with ``-P Px Py``. This MGR configuration requires `hypre`
 3.1 or newer.
 
-``examples/src/C_lidcavity/compare.sh`` compares the two discretizations at the same
-velocity resolution. It sweeps the Reynolds and CFL numbers. It reports time steps,
-nonlinear iterations, linear iterations, final kinetic energy, and elapsed times. The
-driver prints kinetic energy as a comparable solution value.
+The two discretizations can be compared side by side with the ``--compare`` mode of
+``examples/src/C_lidcavity/reproduce.sh``, which sweeps Reynolds and CFL numbers at
+matched velocity resolution and reports time steps, nonlinear/linear iteration counts, the
+final kinetic energy (a solution observable printed by the driver and comparable between
+the discretizations), and wall times. For each discretization the table reports both the
+built-in default solver and an MGR-PCD variant (rows labelled ``q1q1-pcd`` and
+``q2q1-pcd``), enabled with the ``-pcd`` option and the ``fgmres-mgr-pcd.yml`` /
+``fgmres-mgr-pcd-q2q1.yml`` configurations; for Q2-Q1 the SPD pressure Laplacian is solved
+with PCG preconditioned by AMG and the pressure mass matrix with a few Jacobi-PCG
+iterations. The velocity AMG uses an ILU smoother because the unstabilized Q2 momentum
+block makes Gauss-Seidel diverge at high Reynolds numbers.
+
+At high Reynolds numbers with large time steps, the augmented Lagrangian option
+``-al 0.1`` with ``fgmres-mgr-al-q2q1.yml`` takes far fewer outer iterations than PCD in
+2D Q2-Q1 runs: about 10 to 15, nearly independent of the mesh. Each one is more
+expensive, because inner GMRES iterations solve with the velocity block, so PCD can still
+be faster where it converges well. The option adds a grad-div term to the momentum
+equations, which changes the discrete solution slightly; the difference vanishes with
+mesh refinement.
+
+3D Q2-Q1 runs (serial only) have their own inputs: ``fgmres-mgr-pcd-q2q1-3d.yml`` with
+``-pcd`` and ``fgmres-mgr-al-q2q1-3d.yml`` with ``-al 0.1``. At large time
+steps, the second is faster and takes fewer iterations; at small ones, PCD does. The grids
+that fit in a serial run are coarse, so the grad-div term changes the solution more than
+in 2D. Without it, Newton's method can diverge at high Reynolds numbers unless the time
+step is small.
+
+The sweep is configurable through environment overrides
+(``N``, ``TF``, ``RE_LIST``, ``CFL_LIST``, ``PGRID``, ``MPI_RANKS``, ``EXEC``):
+
+.. code-block:: bash
+
+   # default sweep: 128x128 Q2-Q1 pressure grid (255x255 velocity), Re in
+   # {100, 400}, CFL caps in {1, 10, 50}, on 16 ranks
+   EXEC=../../../build-cpu-relwithdebinfo/lidcavity ./reproduce.sh --compare
+
+   # custom sweep
+   N=64 TF=4 RE_LIST="100 1000" CFL_LIST="10 50" ./reproduce.sh --compare
+
+The time step ramps up from CFL 0.1, so a cap is only reached if the final time ``TF``
+leaves room for it. The ``reached`` column lists the largest CFL of each run. Runs with a
+linear solve above the tolerance are marked ``NOT-CONVERGED``.
+
+The CFL sweep is the key robustness probe. At low CFL (small effective time step) the
+linearized systems are well conditioned and the inexpensive default preconditioners
+converge in a handful of iterations, so PCD's extra per-iteration work (a pressure
+Laplacian solve and a convection-diffusion matvec) does not pay off. As the CFL number
+grows toward 100 and 1000 the implicit operator becomes strongly convection-dominated and
+the pressure Schur complement much harder. The iteration counts of all solvers then grow,
+including those of MGR-PCD, but MGR-PCD needs the fewest iterations and the least time at
+large CFL, which is the regime that matters for taking large implicit time steps (see the
+CFL study below).
+
+The ``--cfl-study`` mode quantifies this directly: for each preconditioner it sweeps the
+CFL number with a *fixed* time step (:math:`\Delta t = \text{CFL} \cdot h`, no adaptive
+stepping, so every run sits exactly at the target CFL) and reports the average linear
+iterations and solver time per solve. The two figures below summarize the study on a
+256×256 Q1-Q1 grid at :math:`Re = 100`:
+
+.. code-block:: bash
+
+   EXEC=../../../build-cpu-relwithdebinfo/lidcavity ./reproduce.sh --cfl-study
+
+.. list-table::
+   :widths: 50 50
+   :header-rows: 0
+
+   * - |cfl_iters|
+     - |cfl_time|
+
+.. |cfl_iters| image:: figures/lidcavity_cfl_iters.png
+   :alt: Average linear iterations per solve versus CFL for each preconditioner
+   :width: 100%
+
+.. |cfl_time| image:: figures/lidcavity_cfl_time.png
+   :alt: Average solver time per solve versus CFL for each preconditioner
+   :width: 100%
+
+Both axes are logarithmic. MGR-SIMPLEC is the best at CFL 1 but degrades quickly. MGR-PCD
+overtakes it by CFL :math:`\sim 10` and is the lowest at the high-CFL end in both
+iterations and solver time. Its iteration count is not flat, though: it grows by about a
+factor of four between CFL 1 and CFL 1000, compared with about nine for MGR-SIMPLEC.
 
 Temporal Discretization
 ^^^^^^^^^^^^^^^^^^^^^^^
@@ -2765,15 +2845,27 @@ strategies:
 
    EXEC=/path/to/build/lidcavity ./reproduce.sh --solvers
 
-This script runs the simulation with five solver configurations and generates
-performance comparison plots. The ``examples/src/C_lidcavity/`` directory contains
-these configurations:
+This script runs the simulation with six different solver configurations and
+generates performance comparison plots. The tested configurations are stored in
+the ``examples/src/C_lidcavity/`` directory and are listed below:
 
 - **ILUK(0)**: Block Jacobi ILU with zero fill level (``fgmres-ilu0.yml``)
 - **ILUK(1)**: Block Jacobi ILU with fill level 1 (``fgmres-ilu1.yml``)
 - **ILUT(1e-2)**: Block Jacobi ILUT with drop tolerance 1.0e-2 (``fgmres-ilut_1e-2.yml``)
 - **AMG**: Algebraic multigrid preconditioner (``fgmres-amg.yml``)
-- **MGR**: MGR with absolute block rowsum prolongation (``fgmres-mgr.yml``)
+- **MGR-SIMPLEC**: MGR with absolute block rowsum prolongation (``fgmres-mgr.yml``).
+  The lumped (absolute-row-sum) approximation of the velocity-block inverse used to form
+  the Galerkin coarse grid makes the resulting pressure Schur-complement approximation a
+  SIMPLEC-type pressure correction, hence the label.
+- **MGR-PCD**: MGR with a pressure convection-diffusion (PCD) coarsest-level
+  solver (``fgmres-mgr-pcd.yml``); requires running the driver with the
+  ``-pcd`` option so that the pressure operators :math:`M_p`, :math:`A_p`, and
+  :math:`F_p` are assembled and passed via
+  ``HYPREDRV_LinearSystemSetAuxMatrix()`` (keys ``"pcd_fp"``, ``"pcd_ap"``,
+  ``"pcd_mp"``). By default, :math:`F_p` has the
+  SUPG (streamline diffusion) term, except with 2D Q2-Q1
+  (``-pcd-supg`` and ``-pcd-galerkin`` select a variant). PCD needs the fewest FGMRES iterations
+  at large CFL numbers.
 
 All configurations use flexible GMRES (FGMRES) with a relative tolerance of
 1.0e-6. The comparison uses a 256×256 grid with 16 MPI ranks, running from
@@ -2931,6 +3023,8 @@ time stepping, partitioning, and visualization.
      -i <file>         : YAML configuration file for solver settings (Opt.)
      -a|--args ...     : Hypredrive YAML overrides, e.g. -a --solver:gmres:max_iter 100
                          (applies to -i file or built-in config; must come last)
+     --dim <2|3>       : Default 2. In 3D supply three values for -n, -P and -L.
+                         Nodal 3D runs require one rank. Use -disc rt0 for parallel 3D.
      -n <nx> <ny>      : Global grid dimensions in nodes (32 32)
      -P <Px> <Py>      : Processor grid dimensions (1 1)
      -L <Lx> <Ly>      : Physical dimensions (1 1)
@@ -2941,11 +3035,22 @@ time stepping, partitioning, and visualization.
      -adt              : Adapt subsequent time steps to the Newton iteration count
      -cfl <val>        : Cap subsequent steps at CFL times the minimum grid spacing (0=off)
      -reg              : Use regularized lid BC (smooth corners)
-     -disc <type>      : Discretization: q1q1 (stabilized, default) or
-                         q2q1 (Taylor-Hood). With q2q1, -n gives the pressure
+     -disc <type>      : Discretization: q1q1 (stabilized, default), q2q1
+                         (Taylor-Hood) or rt0 (H(div) velocity, piecewise
+                         constant pressure; needs --dim 3, does not support
+                         -reg). With q2q1, -n gives the pressure
                          grid; the velocity grid is (2*nx - 1) x (2*ny - 1),
                          the pressure is not pinned, and its constant null
                          space mode is projected out by hypredrive
+     -al <gamma>       : Add grad-div stabilization and use scaled pressure mass
+                         (gamma >= 0; 0 turns it off)
+     -pcd              : Build PCD pressure operators (Mp, Ap, Fp) for
+                            MGR's 'pcd' coarsest-level solver. Fp uses
+                            SUPG (streamline diffusion) stabilization,
+                            except with 2D q2q1
+     -pcd-supg         : Like -pcd, with SUPG in Fp
+     -pcd-galerkin     : Like -pcd, with plain Galerkin Fp (no SUPG)
+     -ls               : Enable the Newton line search
      -br <n>           : Batch rows for matrix assembly (128)
      -vis <m>          : Q1-Q1 visualization mode bitset (0)
                             Any nonzero value enables visualization
@@ -3117,9 +3222,10 @@ AMS accelerates the edge system by mapping curl-free error components into nodal
 
 - The **discrete gradient** :math:`G` is an edge-by-node incidence matrix. Its edge row
   contains :math:`-1` at the tail and :math:`+1` at the head. Pass it with
-  ``HYPREDRV_LinearSystemSetDiscreteGradient()``.
+  ``HYPREDRV_LinearSystemSetAuxMatrix()`` (key ``"discrete_gradient"``).
 - The **vertex coordinate vectors** :math:`x,y,z`, passed with
-  ``HYPREDRV_LinearSystemSetCoordinates()``.
+  ``HYPREDRV_LinearSystemSetAuxVector()`` (keys ``"coord_x"``, ``"coord_y"``,
+  ``"coord_z"``).
 
 The example assembles :math:`G` as an ``HYPRE_IJMatrix`` (edges :math:`\times` nodes) and
 the coordinates as three nodal ``HYPRE_IJVector`` objects. Note that these inputs are
@@ -3135,11 +3241,14 @@ The driver builds the IJ objects itself and hands them to HYPREDRV in library mo
 
    HYPREDRV_LinearSystemSetMatrix(hypredrv, (HYPRE_Matrix) A);
    HYPREDRV_LinearSystemSetRHS(hypredrv, (HYPRE_Vector) b);
-   HYPREDRV_LinearSystemSetDiscreteGradient(hypredrv, (HYPRE_Matrix) G);
-   HYPREDRV_LinearSystemSetCoordinates(hypredrv,
-                                       (HYPRE_Vector) xcoord,
-                                       (HYPRE_Vector) ycoord,
-                                       (HYPRE_Vector) zcoord);
+   HYPREDRV_LinearSystemSetAuxMatrix(hypredrv, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT,
+                                     (HYPRE_Matrix) G);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_X,
+                                     (HYPRE_Vector) xcoord);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_Y,
+                                     (HYPRE_Vector) ycoord);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_Z,
+                                     (HYPRE_Vector) zcoord);
 
 The ``examples/src/C_maxwell/pcg-ams.yml`` file configures the PCG solver and AMS
 preconditioner. Run a typical case with this command:
@@ -3362,11 +3471,12 @@ the *nodal* space. It therefore needs the **whole discrete de Rham sequence**
 operator inputs in addition to the system matrix:
 
 - The **discrete gradient** :math:`G` (edge :math:`\times` node), passed with
-  ``HYPREDRV_LinearSystemSetDiscreteGradient()``.
+  ``HYPREDRV_LinearSystemSetAuxMatrix()`` (key ``"discrete_gradient"``).
 - The **discrete curl** :math:`C` (face :math:`\times` edge incidence with right-hand-rule
-  signs), passed with ``HYPREDRV_LinearSystemSetDiscreteCurl()``.
+  signs), passed with ``HYPREDRV_LinearSystemSetAuxMatrix()`` (key ``"discrete_curl"``).
 - The **vertex coordinate vectors**, passed with
-  ``HYPREDRV_LinearSystemSetCoordinates()``.
+  ``HYPREDRV_LinearSystemSetAuxVector()`` (keys ``"coord_x"``, ``"coord_y"``,
+  ``"coord_z"``).
 
 The example constructs :math:`G` and :math:`C` to satisfy :math:`C\,G=0`
 exactly. This identity means that the discrete curl of a gradient is zero. ADS
@@ -3381,12 +3491,16 @@ Linear System Creation
 
    HYPREDRV_LinearSystemSetMatrix(hypredrv, (HYPRE_Matrix) A);
    HYPREDRV_LinearSystemSetRHS(hypredrv, (HYPRE_Vector) b);
-   HYPREDRV_LinearSystemSetDiscreteGradient(hypredrv, (HYPRE_Matrix) G);
-   HYPREDRV_LinearSystemSetDiscreteCurl(hypredrv, (HYPRE_Matrix) C);
-   HYPREDRV_LinearSystemSetCoordinates(hypredrv,
-                                       (HYPRE_Vector) xcoord,
-                                       (HYPRE_Vector) ycoord,
-                                       (HYPRE_Vector) zcoord);
+   HYPREDRV_LinearSystemSetAuxMatrix(hypredrv, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT,
+                                     (HYPRE_Matrix) G);
+   HYPREDRV_LinearSystemSetAuxMatrix(hypredrv, HYPREDRV_AUX_MAT_DISCRETE_CURL,
+                                     (HYPRE_Matrix) C);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_X,
+                                     (HYPRE_Vector) xcoord);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_Y,
+                                     (HYPRE_Vector) ycoord);
+   HYPREDRV_LinearSystemSetAuxVector(hypredrv, HYPREDRV_AUX_VEC_COORD_Z,
+                                     (HYPRE_Vector) zcoord);
 
 The solver/preconditioner come from ``examples/src/C_graddiv/pcg-ads.yml`` (PCG + ADS):
 

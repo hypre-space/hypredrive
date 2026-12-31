@@ -62,10 +62,19 @@ def test_native_handles_and_values(base_options):
         # Re-attaching our own borrowed handles is allowed.
         drv.set_reference_solution_handle(None)
         drv.set_prec_matrix_handle(None)
-        drv.set_coarse_schur_handle(0, None)
-        drv.set_coordinates_handle(None, None, None)
-        drv.set_discrete_gradient_handle(None)
-        drv.set_discrete_curl_handle(None)
+        drv.set_aux_matrix_handle("coarse_schur:0", None)
+        drv.set_aux_matrix_handle("discrete_gradient", None)
+        drv.set_aux_matrix_handle("discrete_curl", None)
+        drv.set_aux_vector_handle("coord_x", None)
+        drv.set_aux_vector_handle("coord_y", None)
+        drv.set_aux_vector_handle("coord_z", None)
+        # The solver above does not use these: any assembled matrix is accepted.
+        for key in ("pcd_fp", "pcd_ap", "pcd_mp"):
+            drv.set_aux_matrix_handle(key, drv.get_matrix_handle())
+            drv.set_aux_matrix_handle(key, None)
+        with pytest.raises(hd.HypreDriveError):
+            drv.set_aux_matrix_handle("unknown_key", None)
+        hd.clear_error()
 
 
 def test_native_handle_setters_refresh_rows(base_options):
@@ -176,18 +185,18 @@ def test_null_spaces_validation(base_options):
     modes = np.ones((1, n))
     with hd.HypreDrive(options=base_options) as drv:
         drv.set_matrix_from_csr(A)
-        drv.set_near_null_space(modes)
-        drv.set_null_space(modes.reshape(-1), num_components=1)
-        drv.set_null_space(None)
+        drv.set_aux_vector("near_nullspace", modes)
+        drv.set_aux_vector("nullspace", modes.reshape(-1), num_components=1)
+        drv.set_aux_vector("nullspace", None)
         drv.set_rhs(np.ones(n))
         drv.solve()
         x = drv.get_solution()
         rounding = 4 * np.finfo(x.dtype).eps * np.abs(x).max()
         np.testing.assert_allclose(A @ x, np.ones(n), atol=max(1e-6, rounding))
         with pytest.raises(TypeError):
-            drv.set_null_space(np.ones(n))
+            drv.set_aux_vector("nullspace", np.ones(n))
         with pytest.raises(ValueError):
-            drv.set_null_space(np.ones(n), num_components=3)
+            drv.set_aux_vector("nullspace", np.ones(n), num_components=3)
 
 
 def test_dofmap_variants_and_printing(base_options, tmp_path):

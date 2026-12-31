@@ -557,6 +557,11 @@ hypredrv_MGRArgsForcePrecision(MGR_args *args, HYPRE_Precision precision)
    args->precision                    = precision;
    args->coarsest_level.amg.precision = precision;
    MGRForceKrylovPrecision(args->coarsest_level.krylov, precision);
+   if (hypredrv_MGRUsesPCD(args))
+   {
+      MGRForceKrylovPrecision(args->coarsest_level.pcd.krylov, precision);
+      MGRForceKrylovPrecision(args->coarsest_level.pcd.mass_solver, precision);
+   }
    for (int i = 0; i < MAX_MGR_LEVELS - 1; i++)
    {
       MGRlvl_args *level                = &args->level[i];

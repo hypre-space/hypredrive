@@ -515,7 +515,7 @@ test_struct_matrices(void)
    test_struct_system_create(12, &sys);
    HYPRE_StructMatrix M =
       test_struct_matrix_create(sys.grid, sys.stencil, sys.n, 5.0, -1.0);
-   HYPREDRV_t         obj = structured_create(YAML_STRUCT("solver: pfmg\n"));
+   HYPREDRV_t obj = structured_create(YAML_STRUCT("solver: pfmg\n"));
    struct_attach(obj, &sys, 1);
    ASSERT_PTR_EQ(obj->mat_A.handle, obj->mat_M.handle);
    ASSERT_FALSE(obj->mat_M.owned);
@@ -777,9 +777,9 @@ test_struct_distinct_precmat(void)
    /* Same layout, different coefficients. */
    HYPRE_StructMatrix M =
       test_struct_matrix_create(sys.grid, sys.stencil, sys.n, 4.5, -1.0);
-   HYPREDRV_t         obj = structured_create(
+   HYPREDRV_t obj = structured_create(
       YAML_STRUCT("solver:\n  pcg:\n    relative_tol: 1.0e-10\n    print_level: 0\n"
-                                  "preconditioner: pfmg\n"));
+                  "preconditioner: pfmg\n"));
    struct_attach(obj, &sys, 1);
    STRUCTURED_OK(HYPREDRV_LinearSystemSetPrecMatrix(obj, (HYPRE_Matrix)M));
    ASSERT_TRUE(obj->mat_A.handle != obj->mat_M.handle);
@@ -1097,15 +1097,19 @@ test_unsupported_entry_points(void)
    STRUCTURED_FAILS(HYPREDRV_LinearSystemGetSolutionNorm(obj, "L1", &norm));
    STRUCTURED_FAILS(HYPREDRV_LinearSystemSetDofmap(obj, 1, dofmap));
    STRUCTURED_FAILS(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, 1, 1));
-   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetNullSpace(obj, 1, 1, buffer));
-   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, buffer));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+      obj, HYPREDRV_AUX_VEC_NULLSPACE, 1, 1, buffer));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+      obj, HYPREDRV_AUX_VEC_NEAR_NULLSPACE, 1, 1, buffer));
    STRUCTURED_FAILS(
       HYPREDRV_LinearSystemSetMatrixFromCSR(obj, 0, -1, indptr, NULL, NULL));
    STRUCTURED_FAILS(HYPREDRV_LinearSystemSetRHSFromArray(obj, 0, -1, NULL));
-   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetDiscreteGradient(obj, (HYPRE_Matrix)sys.A));
-   STRUCTURED_FAILS(
-      HYPREDRV_LinearSystemSetCoordinates(obj, (HYPRE_Vector)sys.b, NULL, NULL));
-   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetCoarseSchur(obj, 0, (HYPRE_Matrix)sys.A));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetAuxMatrix(
+      obj, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT, (HYPRE_Matrix)sys.A));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_X,
+                                                      (HYPRE_Vector)sys.b));
+   STRUCTURED_FAILS(HYPREDRV_LinearSystemSetAuxMatrix(obj, HYPREDRV_AUX_MAT_COARSE_SCHUR,
+                                                      (HYPRE_Matrix)sys.A));
    STRUCTURED_FAILS(HYPREDRV_LinearSystemBuild(obj));
    STRUCTURED_FAILS(HYPREDRV_LinearSystemReadMatrix(obj));
    STRUCTURED_FAILS(HYPREDRV_LinearSystemPrint(obj));
@@ -1487,15 +1491,18 @@ test_struct_rejects_ij_calls(void)
    NEEDS_IJ(HYPREDRV_StateVectorGetValues(obj, 0, &data));
    NEEDS_IJ(HYPREDRV_StateVectorCopy(obj, 0, 0));
    NEEDS_IJ(HYPREDRV_StateVectorUpdateAll(obj));
-   NEEDS_IJ(HYPREDRV_LinearSystemSetDiscreteGradient(obj, NULL));
-   NEEDS_IJ(HYPREDRV_LinearSystemSetDiscreteCurl(obj, NULL));
-   NEEDS_IJ(HYPREDRV_LinearSystemSetCoordinates(obj, NULL, NULL, NULL));
+   NEEDS_IJ(
+      HYPREDRV_LinearSystemSetAuxMatrix(obj, HYPREDRV_AUX_MAT_DISCRETE_GRADIENT, NULL));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetAuxMatrix(obj, HYPREDRV_AUX_MAT_DISCRETE_CURL, NULL));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetAuxVector(obj, HYPREDRV_AUX_VEC_COORD_X, NULL));
    NEEDS_IJ(HYPREDRV_LinearSystemSetContiguousDofmap(obj, 1, 1));
    NEEDS_IJ(HYPREDRV_LinearSystemSetInterleavedDofmap(obj, 1, 1));
    NEEDS_IJ(HYPREDRV_LinearSystemReadDofmap(obj));
    NEEDS_IJ(HYPREDRV_LinearSystemPrintDofmap(obj, "unused"));
-   NEEDS_IJ(HYPREDRV_LinearSystemSetNearNullSpace(obj, 1, 1, &value));
-   NEEDS_IJ(HYPREDRV_LinearSystemSetNullSpace(obj, 1, 1, &value));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+      obj, HYPREDRV_AUX_VEC_NEAR_NULLSPACE, 1, 1, &value));
+   NEEDS_IJ(HYPREDRV_LinearSystemSetAuxVectorFromArray(obj, HYPREDRV_AUX_VEC_NULLSPACE, 1,
+                                                       1, &value));
    NEEDS_IJ(HYPREDRV_LinearSystemCopySolutionValues(obj, 1, &value));
    NEEDS_IJ(HYPREDRV_LinearSystemGetSolutionLength(obj, &length));
 #undef NEEDS_IJ
@@ -2005,14 +2012,16 @@ test_struct_drops_null_space(void)
                                                     "solver: pcg\npreconditioner: amg\n");
    HYPRE_Complex mode[4] = {1.0, 1.0, 1.0, 1.0};
    STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, (HYPRE_Matrix)ij_A));
-   STRUCTURED_OK(HYPREDRV_LinearSystemSetNullSpace(obj, 4, 1, mode));
-   STRUCTURED_OK(HYPREDRV_LinearSystemSetNearNullSpace(obj, 4, 1, mode));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+      obj, HYPREDRV_AUX_VEC_NULLSPACE, 4, 1, mode));
+   STRUCTURED_OK(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+      obj, HYPREDRV_AUX_VEC_NEAR_NULLSPACE, 4, 1, mode));
    STRUCTURED_OK(HYPREDRV_LinearSystemSetMatrix(obj, NULL));
    ASSERT_NOT_NULL(obj->vec_ns);
    char *argv[1] = {YAML_STRUCT("solver: pcg\npreconditioner: pfmg\n")};
    STRUCTURED_OK(HYPREDRV_InputArgsParse(1, argv, obj));
    ASSERT_NULL(obj->vec_ns);
-   ASSERT_NULL(obj->vec_nn);
+   ASSERT_NULL(obj->vec_nn.handle);
    ASSERT_EQ(obj->num_ns, 0);
    ASSERT_EQ(HYPREDRV_Destroy(&obj), ERROR_NONE);
    ASSERT_EQ(HYPRE_IJMatrixDestroy(ij_A), 0);

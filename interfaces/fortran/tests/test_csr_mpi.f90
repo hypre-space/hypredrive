@@ -92,7 +92,8 @@ program test_csr_mpi
    call HYPREDRV_Check(HYPREDRV_LinearSystemPrintDofmap(drv, 'fortran_test_dofmap'//c_null_char))
    allocate (near_null(local_n))
    near_null = 1.0_c_double
-   call HYPREDRV_Check(HYPREDRV_LinearSystemSetNearNullSpace(drv, int(local_n, c_int), 1_c_int, near_null))
+   call HYPREDRV_Check(HYPREDRV_LinearSystemSetAuxVectorFromArray(drv, 'near_nullspace'//c_null_char, &
+                                                                  int(local_n, c_int), 1_c_int, near_null))
    deallocate (near_null)
    call HYPREDRV_Check(HYPREDRV_LinearSystemSetInitialGuess(drv, c_null_ptr))
    call HYPREDRV_Check(HYPREDRV_LinearSystemSetReferenceSolution(drv, c_null_ptr))

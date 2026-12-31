@@ -817,91 +817,144 @@ extern "C"
    HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSystemSetMatrix(HYPREDRV_t   hypredrv,
                                                                   HYPRE_Matrix mat_A);
 
-   /**
-    * @brief Set the discrete gradient operator (G) for the AMS/ADS preconditioners.
-    *
-    * AMS and ADS require the discrete gradient matrix (mapping the nodal/vertex space
-    * to the edge space) in addition to the system matrix. This operator must be set
-    * before the preconditioner setup.
-    *
-    * Registration is collective on the object's communicator and works before
-    * parsing. Non-NULL inputs must be assembled ParCSR IJMatrices; NULL clears the
-    * gradient. Failure preserves installed operators and consumers. Changing the
-    * handle invalidates an existing AMS or ADS preconditioner and its Krylov solver
-    * on every rank. Reattaching the same handle preserves them and its ownership.
-    *
-    * @param hypredrv The HYPREDRV_t object.
-    * @param G The HYPRE_Matrix object for the discrete gradient.
-    *
-    * @return Returns an error code with 0 indicating success. Any non-zero value
-    * indicates a failure, and the error code can be further described using
-    * HYPREDRV_ErrorCodeDescribe(error_code).
-    *
-    * @note Ownership for non-NULL \e G: borrowed in library mode
-    * (HYPREDRV_SetLibraryMode), transferred to HYPREDRV otherwise.
-    */
+/* Canonical keys for HYPREDRV_LinearSystemSetAuxMatrix */
+#define HYPREDRV_AUX_MAT_DISCRETE_GRADIENT "discrete_gradient"
+#define HYPREDRV_AUX_MAT_DISCRETE_CURL "discrete_curl"
+#define HYPREDRV_AUX_MAT_COARSE_SCHUR "coarse_schur"
+#define HYPREDRV_AUX_MAT_PCD_FP "pcd_fp"
+#define HYPREDRV_AUX_MAT_PCD_AP "pcd_ap"
+#define HYPREDRV_AUX_MAT_PCD_MP "pcd_mp"
 
-   HYPREDRV_EXPORT_SYMBOL uint32_t
-   HYPREDRV_LinearSystemSetDiscreteGradient(HYPREDRV_t hypredrv, HYPRE_Matrix G);
+/* Canonical keys for HYPREDRV_LinearSystemSetAuxVector and
+ * HYPREDRV_LinearSystemSetAuxVectorFromArray */
+#define HYPREDRV_AUX_VEC_COORD_X "coord_x"
+#define HYPREDRV_AUX_VEC_COORD_Y "coord_y"
+#define HYPREDRV_AUX_VEC_COORD_Z "coord_z"
+#define HYPREDRV_AUX_VEC_NEAR_NULLSPACE "near_nullspace"
+#define HYPREDRV_AUX_VEC_NULLSPACE "nullspace"
 
    /**
-    * @brief Set the discrete curl operator (C) for the ADS preconditioner.
+    * @brief Set or clear an auxiliary matrix associated with a HYPREDRV object.
     *
-    * ADS requires the discrete curl matrix (mapping the edge space to the face space)
-    * in addition to the discrete gradient. This operator must be set before the
-    * preconditioner setup.
+    * Auxiliary matrices supply additional ParCSR operators required by specific
+    * preconditioners without expanding the public C API per method. Supported keys:
+    * - `"discrete_gradient"` (HYPREDRV_AUX_MAT_DISCRETE_GRADIENT): discrete gradient
+    *   operator \f$G\f$ for AMS, ADS, and MGR ADS F-relaxation.
+    * - `"discrete_curl"` (HYPREDRV_AUX_MAT_DISCRETE_CURL): discrete curl operator
+    *   \f$C\f$ for ADS and MGR ADS F-relaxation.
+    * - `"coarse_schur"` (level 0) or `"coarse_schur:<level>"`
+    *   (HYPREDRV_AUX_MAT_COARSE_SCHUR): application-assembled coarse Schur-complement
+    *   operator for MGR level `<level>` (`coarse_level_type: user`). The same matrix
+    *   handle may not be registered at multiple MGR levels.
+    * - `"pcd_fp"` (HYPREDRV_AUX_MAT_PCD_FP), `"pcd_ap"` (HYPREDRV_AUX_MAT_PCD_AP),
+    *   `"pcd_mp"` (HYPREDRV_AUX_MAT_PCD_MP): pressure convection-diffusion, Laplacian,
+    *   and mass operators for MGR's `pcd` coarsest-level solver (requires hypre > 3.2.1,
+    *   develop >= 12).
     *
-    * Registration is collective on the object's communicator and works before
-    * parsing. Non-NULL inputs must be assembled ParCSR IJMatrices; NULL clears the
-    * curl. Failure preserves installed operators and consumers. Changing the handle
-    * invalidates an existing ADS preconditioner and its Krylov solver on every rank.
-    * Reattaching the same handle preserves them and its ownership.
+    * Registration is collective on the object's communicator, works before parsing,
+    * and requires the `ij` interface. Every rank must supply the same key. Non-NULL
+    * inputs must be assembled ParCSR IJMatrices; NULL clears the key. Failure
+    * preserves installed matrices and consumers.
+    *
+    * Changing `"discrete_gradient"`, `"discrete_curl"`, or `"coarse_schur:<level>"`
+    * invalidates any existing preconditioner and Krylov solver that consumes it;
+    * reattaching the same handle preserves them and its ownership. Updating any
+    * `"pcd_*"` key marks an existing MGR-PCD preconditioner to rerun setup before the
+    * next solve (supporting in-place entry updates without rebuilding the outer
+    * preconditioner).
     *
     * @param hypredrv The HYPREDRV_t object.
-    * @param C The HYPRE_Matrix object for the discrete curl.
+    * @param key      Canonical auxiliary matrix key.
+    * @param mat      Assembled ParCSR HYPRE_Matrix handle, or NULL to clear.
     *
-    * @return Returns an error code with 0 indicating success. Any non-zero value
-    * indicates a failure, and the error code can be further described using
-    * HYPREDRV_ErrorCodeDescribe(error_code).
+    * @return Returns an error code with 0 indicating success.
     *
-    * @note Ownership for non-NULL \e C: borrowed in library mode, transferred to
-    * HYPREDRV otherwise.
+    * @note Ownership for non-NULL \e mat follows library mode: borrowed when
+    * HYPREDRV_SetLibraryMode() is active, transferred to HYPREDRV otherwise. Shared
+    * handles retain their ownership and remain alive while any attachment uses them.
     */
 
-   HYPREDRV_EXPORT_SYMBOL uint32_t
-   HYPREDRV_LinearSystemSetDiscreteCurl(HYPREDRV_t hypredrv, HYPRE_Matrix C);
+   HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSystemSetAuxMatrix(HYPREDRV_t  hypredrv,
+                                                                     const char *key,
+                                                                     HYPRE_Matrix mat);
 
    /**
-    * @brief Set the vertex coordinate vectors for the AMS/ADS preconditioners.
+    * @brief Set or clear an auxiliary HYPRE_Vector associated with a HYPREDRV object.
     *
-    * AMS and ADS use the vertex (nodal) coordinate vectors to build their auxiliary
-    * space hierarchy. The three vectors hold the x, y, and z coordinates of the mesh
-    * vertices. They must be set before the preconditioner setup.
+    * Supported keys:
+    * - `"coord_x"` (HYPREDRV_AUX_VEC_COORD_X), `"coord_y"` (HYPREDRV_AUX_VEC_COORD_Y),
+    *   `"coord_z"` (HYPREDRV_AUX_VEC_COORD_Z): vertex coordinate vectors for AMS, ADS,
+    *   and MGR ADS F-relaxation. Supplied vectors must be initialized, single-component
+    *   ParCSR IJVectors with matching row distributions; completeness is checked when
+    *   the preconditioner is used. Changing any handle invalidates existing AMS, ADS,
+    *   or MGR-ADS solvers.
+    * - `"near_nullspace"` (HYPREDRV_AUX_VEC_NEAR_NULLSPACE): initialized single- or
+    *   multi-component ParCSR IJVector providing near-nullspace modes (e.g., elastic
+    *   rigid-body modes) for AMG/MGR preconditioner construction.
+    * - `"nullspace"` (HYPREDRV_AUX_VEC_NULLSPACE): initialized single- or
+    *   multi-component ParCSR IJVector providing exact nullspace modes projected out
+    *   of every solution. The system matrix must be set first; modes are validated,
+    *   orthonormalized, and copied into internal storage.
     *
-    * Registration is collective on the object's communicator and works before
-    * parsing. Supplied vectors must be initialized, single-component ParCSR
-    * IJVectors with matching row distributions. NULL clears an individual coordinate;
-    * completeness is checked when the preconditioner is used. A rejected tuple
-    * preserves installed coordinates and consumers. Changing any handle invalidates
-    * an existing AMS or ADS preconditioner and its Krylov solver on every rank.
-    * Duplicate handles are allowed. Aliases with other vector attachments retain
-    * their original ownership and remain alive while any attachment uses them.
+    * Registration is collective on the object's communicator and requires the `ij`
+    * interface. Every rank must supply the same key. Passing NULL clears the key.
+    * Failure preserves installed vectors and consumers.
     *
     * @param hypredrv The HYPREDRV_t object.
-    * @param x The HYPRE_Vector with the x coordinates of the vertices.
-    * @param y The HYPRE_Vector with the y coordinates of the vertices.
-    * @param z The HYPRE_Vector with the z coordinates of the vertices.
+    * @param key      Canonical auxiliary vector key.
+    * @param vec      Initialized ParCSR HYPRE_Vector handle, or NULL to clear.
     *
-    * @return Returns an error code with 0 indicating success. Any non-zero value
-    * indicates a failure, and the error code can be further described using
-    * HYPREDRV_ErrorCodeDescribe(error_code).
+    * @return Returns an error code with 0 indicating success.
     *
-    * @note Ownership for non-NULL vectors: borrowed in library mode, transferred to
-    * HYPREDRV otherwise.
+    * @note Ownership for non-NULL \e vec follows library mode: borrowed when
+    * HYPREDRV_SetLibraryMode() is active, transferred to HYPREDRV otherwise. Aliases
+    * with other vector attachments retain their original ownership.
     */
 
-   HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSystemSetCoordinates(
-      HYPREDRV_t hypredrv, HYPRE_Vector x, HYPRE_Vector y, HYPRE_Vector z);
+   HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSystemSetAuxVector(HYPREDRV_t  hypredrv,
+                                                                     const char *key,
+                                                                     HYPRE_Vector vec);
+
+   /**
+    * @brief Set or clear an auxiliary vector from a caller-owned host array.
+    *
+    * Supported keys:
+    * - `"near_nullspace"` (HYPREDRV_AUX_VEC_NEAR_NULLSPACE): near-nullspace modes
+    *   (e.g., rigid-body modes) used to inform preconditioner construction (not
+    *   projected out of solutions). Near-null-space interpolation requires hypre >=
+    *   2.26.0; a NULL @p values pointer with positive @p num_components generates
+    *   zero modes.
+    * - `"nullspace"` (HYPREDRV_AUX_VEC_NULLSPACE): linearly independent exact
+    *   nullspace modes orthonormalized and projected out of every solution after
+    *   HYPREDRV_LinearSolverApply() and HYPREDRV_PreconApply(). Multiple modes require
+    *   hypre >= 2.26.0.
+    *
+    * The input array must contain @p num_components contiguous blocks
+    * (component-major/SoA), each of length @p num_entries, stored back-to-back. The
+    * data is copied into internal storage owned and freed by HYPREDRV; the caller
+    * retains ownership of @p values. The system matrix must be set first and
+    * @p num_entries must match its local column range. Passing @p num_components = 0
+    * (with @p values = NULL) clears the installed modes.
+    *
+    * Registration is collective on the object's communicator and requires the `ij`
+    * interface. Every rank must supply the same key and @p num_components. Failure
+    * preserves previously installed modes.
+    *
+    * @param hypredrv       The HYPREDRV_t object.
+    * @param key            Canonical auxiliary vector key (`"near_nullspace"` or
+    *                       `"nullspace"`).
+    * @param num_entries    Number of local entries.
+    * @param num_components Number of mode components (0 to clear).
+    * @param values         Contiguous component-major data (length =
+    *                       `num_entries * num_components`), or NULL when clearing or
+    *                       generating zero near-nullspace modes.
+    *
+    * @return Returns an error code with 0 indicating success.
+    */
+
+   HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSystemSetAuxVectorFromArray(
+      HYPREDRV_t hypredrv, const char *key, int num_entries, int num_components,
+      const HYPRE_Complex *values);
 
    /**
     * @brief Set the linear system right-hand side (RHS) vector for a HYPREDRV object.
@@ -1445,116 +1498,6 @@ extern "C"
     */
 
    HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSystemPrint(HYPREDRV_t hypredrv);
-
-   /**
-    * @brief Set near-nullspace modes for the current linear system (e.g., elastic RBMs).
-    *
-    * The input array must contain num_components contiguous blocks (component-major/SoA),
-    * each of length num_entries, stored back-to-back (not interleaved). The data is
-    * copied into internal storage owned and freed by HYPREDRV; the caller retains
-    * ownership of its input buffer and is responsible for freeing it after the call
-    * returns. The matrix must be set first. The call is collective: num_components
-    * must be positive and equal on every rank, and num_entries must match the local
-    * matrix column range (zero is allowed on empty ranks). Values must be finite;
-    * a NULL values pointer generates zero modes. Near-null-space interpolation
-    * requires hypre >= 2.26.0; older versions accept the input but do not use it
-    * when constructing the preconditioner. A failed replacement preserves the
-    * previously installed modes.
-    *
-    * Typical use for linear elasticity: provide 6 rigid-body modes with num_entries = 3 *
-    * num_local_nodes.
-    *
-    * @param hypredrv        The HYPREDRV_t object.
-    * @param num_entries     Number of local entries.
-    * @param num_components  Number of components per entry (modes).
-    * @param values          Pointer to contiguous data (length = num_entries *
-    * num_components).
-    *
-    * @return 0 on success; nonzero error code otherwise.
-    */
-
-   HYPREDRV_EXPORT_SYMBOL uint32_t
-   HYPREDRV_LinearSystemSetNearNullSpace(HYPREDRV_t hypredrv, int num_entries,
-                                         int num_components, const HYPRE_Complex *values);
-
-   /**
-    * @brief Provide an application-assembled coarse (Schur-complement) operator
-    *        for a given MGR level, used when that level's coarse_level_type is
-    *        "user". MGR uses it as the coarse-grid operator instead of the Galerkin
-    *        RAP product. The matrix must be sized to that level's compressed coarse
-    *        (C-point) DOF set. Call once per level as needed.
-    *
-    *        In standalone/driver mode ownership transfers to HYPREDRV. In library
-    *        mode the matrix is borrowed and the application retains ownership,
-    *        matching the other external matrix setters. Replacing a registered
-    *        matrix invalidates an existing MGR preconditioner and its Krylov solver
-    *        on every rank. Reattaching the same handle preserves them and ownership.
-    *
-    *        Registration is collective on the object's communicator and works before
-    *        parsing. All ranks must register the same level. A non-NULL input must be
-    *        an assembled ParCSR IJMatrix; NULL clears the level. The same matrix may
-    *        not be registered at multiple MGR levels. Failure preserves installed
-    *        operators and consumers.
-    *
-    * @param hypredrv The HYPREDRV object.
-    * @param level    The MGR reduction level the operator applies to (0-based).
-    * @param mat_S    The coarse Schur-complement matrix (HYPRE_Matrix), or NULL.
-    * @return uint32_t error code (0 on success).
-    */
-   HYPREDRV_EXPORT_SYMBOL uint32_t HYPREDRV_LinearSystemSetCoarseSchur(
-      HYPREDRV_t hypredrv, int level, HYPRE_Matrix mat_S);
-
-   /**
-    * @brief Set exact null space modes for the current linear system.
-    *
-    * The modes are orthonormalized and projected out of the computed solution at the
-    * end of every HYPREDRV_LinearSolverApply() and HYPREDRV_PreconApply() call. This
-    * fixes the gauge of solutions that are defined up to a null space contribution,
-    * such as the constant pressure mode of enclosed incompressible flows or the rigid
-    * body modes of floating elastic bodies.
-    *
-    * The input array must contain num_components contiguous blocks (component-major/SoA),
-    * each of length num_entries, stored back-to-back (not interleaved) — the same layout
-    * used by HYPREDRV_LinearSystemSetNearNullSpace(). The data is copied into internal
-    * storage owned and freed by HYPREDRV; the caller retains ownership of its input
-    * buffer. The modes must be linearly independent and the matrix must be set before
-    * calling this function. Values must be finite. The call is collective:
-    * num_components must agree on every rank, and num_entries must match the local
-    * matrix column range. A failed replacement preserves the previously installed
-    * modes and projection.
-    *
-    * @note These modes are distinct from the near null space modes set with
-    * HYPREDRV_LinearSystemSetNearNullSpace(): near null space modes inform the
-    * preconditioner construction and are NOT projected out of the solution, while the
-    * exact null space modes set here are only used for the projection. For example,
-    * the rigid body modes of a clamped elastic body are near null space modes but not
-    * exact ones.
-    *
-    * @note The right hand side is not modified; it is the caller's responsibility to
-    * provide a consistent right hand side (orthogonal to the left null space).
-    *
-    * @note Calling this function again replaces any previously set modes. Passing
-    * num_components = 0 (with values = NULL) clears the modes and disables the
-    * projection. The modes persist across solves and matrix updates; if the size or
-    * parallel distribution of the linear system changes, subsequent solves fail with
-    * an error until the modes are set again or cleared. On ranks that own no entries,
-    * values may be NULL.
-    *
-    * @note Setting more than one mode requires hypre >= 2.26.0 (multi-component
-    * IJVector support); a single mode is supported with any hypre version.
-    *
-    * @param hypredrv        The HYPREDRV_t object.
-    * @param num_entries     Number of local entries.
-    * @param num_components  Number of components per entry (modes).
-    * @param values          Pointer to contiguous data (length = num_entries *
-    * num_components).
-    *
-    * @return 0 on success; nonzero error code otherwise.
-    */
-
-   HYPREDRV_EXPORT_SYMBOL uint32_t
-   HYPREDRV_LinearSystemSetNullSpace(HYPREDRV_t hypredrv, int num_entries,
-                                     int num_components, const HYPRE_Complex *values);
 
    /**
     * @brief Borrow the native local solution pointer and its memory location.

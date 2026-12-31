@@ -138,17 +138,6 @@
       return hypredrv_PresetRegisterTyped(name, yaml_text, help, (kind)); \
    }
 
-#define HYPREDRV_NS_SET(fn, exact)                                                  \
-   uint32_t fn(HYPREDRV_t hypredrv, int num_entries, int num_components,            \
-               const HYPRE_Complex *values)                                         \
-   {                                                                                \
-      HYPREDRV_API_ENTER();                                                         \
-      HYPREDRV_REQUIRE_IJ();                                                        \
-      HYPREDRV_CHECK_ARGS();                                                        \
-      return hypredrv_LinearSystemSetNullSpaceModes(hypredrv, (exact), num_entries, \
-                                                    num_components, values);        \
-   }
-
 #define HYPREDRV_SOLVER_QUERY(fn, out_t, param, h_t, call)                               \
    uint32_t fn(HYPREDRV_t hypredrv, out_t *param)                                        \
    {                                                                                     \
@@ -355,17 +344,17 @@ HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemReadMatrix(HYPREDRV_t hypredrv),
                 hypredrv_LinearSystemReadMatrix(hypredrv))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetMatrix(HYPREDRV_t hypredrv, HYPRE_Matrix mat_A),
              hypredrv_LinearSystemSetMatrix(hypredrv, mat_A))
-HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetDiscreteGradient(HYPREDRV_t   hypredrv,
-                                                         HYPRE_Matrix G),
-                hypredrv_PreconSetDiscreteOperator(hypredrv, PRECON_OPERATOR_GRADIENT,
-                                                   (HYPRE_IJMatrix)G))
-HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetDiscreteCurl(HYPREDRV_t hypredrv, HYPRE_Matrix C),
-                hypredrv_PreconSetDiscreteOperator(hypredrv, PRECON_OPERATOR_CURL,
-                                                   (HYPRE_IJMatrix)C))
-HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetCoordinates(HYPREDRV_t hypredrv, HYPRE_Vector x,
-                                                    HYPRE_Vector y, HYPRE_Vector z),
-                hypredrv_PreconSetCoordinates(hypredrv, (HYPRE_IJVector)x,
-                                              (HYPRE_IJVector)y, (HYPRE_IJVector)z))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetAuxMatrix(HYPREDRV_t hypredrv, const char *key,
+                                                  HYPRE_Matrix mat),
+                hypredrv_PreconSetAuxMatrix(hypredrv, key, (HYPRE_IJMatrix)mat))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetAuxVector(HYPREDRV_t hypredrv, const char *key,
+                                                  HYPRE_Vector vec),
+                hypredrv_PreconSetAuxVector(hypredrv, key, (HYPRE_IJVector)vec))
+HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetAuxVectorFromArray(
+                   HYPREDRV_t hypredrv, const char *key, int num_entries,
+                   int num_components, const HYPRE_Complex *values),
+                hypredrv_LinearSystemSetAuxVectorFromArray(hypredrv, key, num_entries,
+                                                           num_components, values))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetRHS(HYPREDRV_t hypredrv, HYPRE_Vector vec),
              hypredrv_LinearSystemSetRHS(hypredrv, vec))
 HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetMatrixFromCSR(
@@ -378,9 +367,6 @@ HYPREDRV_FWD_IJ(
    HYPREDRV_LinearSystemSetRHSFromArray(HYPREDRV_t hypredrv, HYPRE_BigInt row_start,
                                         HYPRE_BigInt row_end, const HYPRE_Real *values),
    hypredrv_LinearSystemSetRHSFromArray(hypredrv, row_start, row_end, values))
-HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetCoarseSchur(HYPREDRV_t hypredrv, int level,
-                                                    HYPRE_Matrix mat_S),
-                hypredrv_PreconSetCoarseSchur(hypredrv, level, (HYPRE_IJMatrix)mat_S))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetInitialGuess(HYPREDRV_t hypredrv, HYPRE_Vector vec),
              hypredrv_LinearSystemSetInitialGuess(hypredrv, GUESS_REPLACE, vec))
 HYPREDRV_FWD(HYPREDRV_LinearSystemSetSolution(HYPREDRV_t hypredrv, HYPRE_Vector vec),
@@ -408,8 +394,6 @@ HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemSetContiguousDofmap(HYPREDRV_t hypredrv,
                                                num_local_blocks, num_dof_types, NULL))
 HYPREDRV_FWD_IJ(HYPREDRV_LinearSystemReadDofmap(HYPREDRV_t hypredrv),
                 hypredrv_LinearSystemSetDofmap(hypredrv, DOFMAP_FROM_INPUT, 0, 0, NULL))
-HYPREDRV_NS_SET(HYPREDRV_LinearSystemSetNearNullSpace, false)
-HYPREDRV_NS_SET(HYPREDRV_LinearSystemSetNullSpace, true)
 
 uint32_t
 HYPREDRV_LinearSystemGetSolutionValues(HYPREDRV_t hypredrv, HYPRE_Complex **sol_data,

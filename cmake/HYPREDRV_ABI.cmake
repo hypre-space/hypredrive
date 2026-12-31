@@ -5,7 +5,7 @@
 
 # Independent of the package version: increment when an exported calling
 # convention changes or a public symbol is removed. Keep configure.ac aligned.
-set(HYPREDRV_ABI_VERSION 1)
+set(HYPREDRV_ABI_VERSION 2)
 
 function(hypredrv_set_library_abi target)
     set_target_properties(${target} PROPERTIES
